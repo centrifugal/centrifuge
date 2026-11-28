@@ -1783,11 +1783,21 @@ func (c *Client) close(disconnect Disconnect) error {
 	// teardown, which is what we are trying to keep the teardown clear of. Only
 	// close() takes both mutexes, so this connectMu -> presenceMu order cannot
 	// invert against anything else.
+	//
+	// connectMu is held for the status change only: connect() checks the
+	// status under it, so once closed here no ConnectHandler runs after this
+	// close began. Held on through the writer's flush and the transport's
+	// Close, it deadlocked a unidirectional transport that writes only once
+	// its connect returned (a handler calling ProtocolConnect and then
+	// starting its write loop): a close during the connect (after the
+	// connect-time subscriptions were made) waited in the flush for the write
+	// loop, while the connect waited in connect() for connectMu - the client
+	// never got its connect reply nor the disconnect.
 	c.connectMu.Lock()
-	defer c.connectMu.Unlock()
 	c.mu.Lock()
 	if c.status == statusClosed {
 		c.mu.Unlock()
+		c.connectMu.Unlock()
 		return nil
 	}
 	prevStatus := c.status
@@ -1808,6 +1818,7 @@ func (c *Client) close(disconnect Disconnect) error {
 		channels[channel] = channelContext
 	}
 	c.mu.Unlock()
+	c.connectMu.Unlock()
 
 	// Tear the transport down FIRST, before the per-channel cleanup below.
 	// Presence removal and leave publishing (in the unsubscribe loop) are
