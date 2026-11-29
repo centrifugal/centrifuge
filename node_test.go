@@ -674,7 +674,7 @@ func newFakeConn(b testing.TB, node *Node, channel string, protoType ProtocolTyp
 	transport.setProtocolVersion(protoVersion)
 	transport.setSink(sink)
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "test"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(b, newCtx, node, transport)
 	connectClientV2(b, client)
 	rwWrapper := testReplyWriterWrapper()
 	client.channels[channel] = ChannelContext{}

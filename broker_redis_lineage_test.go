@@ -750,6 +750,7 @@ func testLineageACLUserLimitedToPrefix(t *testing.T, tt lineageRedisTest, detect
 	}
 	mb, err := NewRedisMapBroker(node, mapConf)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = mb.Close(context.Background()) })
 	_, err = mb.Publish(ctx, ch, "k", MapPublishOptions{Data: []byte("v")})
 	require.NoError(t, err)
 	state, err := mb.ReadState(ctx, ch, MapReadStateOptions{Limit: 100})
@@ -826,6 +827,7 @@ func TestRedisLineage_WithInfoAloneTurnsDetectionOn(t *testing.T) {
 		DetectLostWritesWithInfo: true,
 	})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close(context.Background()) })
 	require.True(t, b.config.DetectLostWrites)
 	require.NotNil(t, b.watermarks)
 
@@ -835,6 +837,7 @@ func TestRedisLineage_WithInfoAloneTurnsDetectionOn(t *testing.T) {
 		DetectLostWritesWithInfo: true,
 	})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
 	require.True(t, e.conf.DetectLostWrites)
 	require.NotNil(t, e.watermarks)
 }

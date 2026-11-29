@@ -94,6 +94,7 @@ func BenchmarkMemoryMapBroker_PublishMapStateOrdered(b *testing.B) {
 	}
 	broker, _ := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	_ = broker.RegisterEventHandler(nil)
+	b.Cleanup(func() { _ = broker.Close(context.Background()) })
 	b.Cleanup(func() {
 		_ = node.Shutdown(context.Background())
 	})
@@ -273,6 +274,7 @@ func BenchmarkMemoryMapBroker_ReadStateOrdered(b *testing.B) {
 	}
 	broker, _ := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	_ = broker.RegisterEventHandler(nil)
+	b.Cleanup(func() { _ = broker.Close(context.Background()) })
 	b.Cleanup(func() {
 		_ = node.Shutdown(context.Background())
 	})

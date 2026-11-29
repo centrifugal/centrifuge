@@ -983,6 +983,7 @@ func TestMemoryMapBroker_CleanupPreservesTags(t *testing.T) {
 	require.NoError(t, err)
 	err = broker.RegisterEventHandler(handler)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
 	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
 
 	ctx := context.Background()
@@ -1935,6 +1936,7 @@ func TestMemoryMapBroker_Delta(t *testing.T) {
 	require.NoError(t, err)
 	err = e.RegisterEventHandler(handler)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
 	t.Cleanup(func() {
 		_ = node.Shutdown(context.Background())
 	})
@@ -2255,6 +2257,7 @@ func TestMemoryMapBroker_ClientInfoDelivery(t *testing.T) {
 	require.NoError(t, err)
 	err = broker.RegisterEventHandler(handler)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
 	t.Cleanup(func() {
 		_ = node.Shutdown(context.Background())
 	})
@@ -3180,6 +3183,7 @@ func TestMemoryMapBroker_KeyTTLExpiration(t *testing.T) {
 	require.NoError(t, err)
 	err = e.RegisterEventHandler(handler)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
 	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
 
 	ctx := context.Background()
@@ -3867,6 +3871,7 @@ func TestMemoryMapBroker_EventHandler(t *testing.T) {
 	require.NoError(t, err)
 	err = e.RegisterEventHandler(handler)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
 	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
 
 	ctx := context.Background()

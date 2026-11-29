@@ -4075,7 +4075,7 @@ func TestMapSubscribe_EpochInFirstPublication(t *testing.T) {
 	transport := newTestTransport(func() {})
 	transport.sink = make(chan []byte, 100)
 	newCtx := SetCredentials(context.Background(), &Credentials{UserID: "user1"})
-	client, err := newClient(newCtx, node, transport)
+	client, err := newClient(t, newCtx, node, transport)
 	require.NoError(t, err)
 	connectClientV2(t, client)
 
@@ -4577,7 +4577,7 @@ func TestMapSubscribe_ServerTagsFilter_LiveDelivery(t *testing.T) {
 	transport.sink = make(chan []byte, 100)
 	transport.setProtocolVersion(ProtocolVersion2)
 	newCtx := SetCredentials(context.Background(), &Credentials{UserID: "user1"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 	connectClientV2(t, client)
 
 	result := subscribeMapClient(t, client, &protocol.SubscribeRequest{
@@ -4645,7 +4645,7 @@ func TestMapSubscribe_ServerTagsFilter_DeltaNotNegotiated(t *testing.T) {
 	transport.setProtocolVersion(ProtocolVersion2)
 	transport.setProtocolType(ProtocolTypeJSON)
 	newCtx := SetCredentials(context.Background(), &Credentials{UserID: "user1"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 	connectClientV2(t, client)
 
 	result := subscribeMapClient(t, client, &protocol.SubscribeRequest{
@@ -4760,7 +4760,7 @@ func TestMapSubscribe_ServerTagsFilter_RemovalFiltering(t *testing.T) {
 	transport.sink = make(chan []byte, 100)
 	transport.setProtocolVersion(ProtocolVersion2)
 	newCtx := SetCredentials(context.Background(), &Credentials{UserID: "user1"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 	connectClientV2(t, client)
 
 	result := subscribeMapClient(t, client, &protocol.SubscribeRequest{
@@ -5268,7 +5268,7 @@ func TestMapUserPresence_AnonymousSkipped(t *testing.T) {
 	t.Cleanup(cancelFn)
 	transport := newTestTransport(cancelFn)
 	transport.setProtocolVersion(ProtocolVersion2)
-	client, err := newClient(SetCredentials(ctx, &Credentials{UserID: ""}), node, transport)
+	client, err := newClient(t, SetCredentials(ctx, &Credentials{UserID: ""}), node, transport)
 	require.NoError(t, err)
 	require.Equal(t, "", client.user, "test setup expects empty user")
 
@@ -5780,7 +5780,7 @@ func TestMapSubscribe_Recovery_FossilDelta(t *testing.T) {
 	transport.setProtocolVersion(ProtocolVersion2)
 	transport.setProtocolType(ProtocolTypeProtobuf)
 	newCtx := SetCredentials(context.Background(), &Credentials{UserID: "user1"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 	connectClientV2(t, client)
 
 	rwWrapper := testReplyWriterWrapper()

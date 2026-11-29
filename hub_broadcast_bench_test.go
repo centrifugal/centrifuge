@@ -240,7 +240,7 @@ func BenchmarkPublishDuringRecoveringConnects(b *testing.B) {
 				transport := newTestTransport(func() {})
 				transport.sink = nil
 				ctx := SetCredentials(context.Background(), &Credentials{UserID: "connecting"})
-				c, err := newClient(ctx, n, transport)
+				c, err := newClient(b, ctx, n, transport)
 				if err != nil {
 					panic(err)
 				}

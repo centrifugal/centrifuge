@@ -192,7 +192,7 @@ func TestConnectSubscriptionsInvalidServerTagsFilterRefused(t *testing.T) {
 
 	transport := newTestTransport(func() {})
 	ctx := SetCredentials(context.Background(), &Credentials{UserID: "42"})
-	client, _ := newClient(ctx, node, transport)
+	client, _ := newClient(t, ctx, node, transport)
 	rw := testReplyWriterWrapper()
 	err := client.connectCmd(&protocol.ConnectRequest{}, &protocol.Command{}, time.Now(), rw.rw)
 	require.Equal(t, ErrorInternal, err)

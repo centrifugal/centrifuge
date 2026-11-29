@@ -253,14 +253,13 @@ func (f redisMapBrokerFactory) makeCustom(tb testing.TB, n *Node, h BrokerEventH
 	if h != nil {
 		require.NoError(tb, e.RegisterEventHandler(h))
 	}
-	// Order of teardown matters: Node.Shutdown calls broker.Close (sets closeCh)
-	// but does NOT close the underlying rueidis client. The shard owns the client
-	// and we created it here, so we must close it explicitly. Otherwise the
-	// broker's cleanup goroutines (spawned by runCleanupCycle with
-	// context.Background()) keep running against the live client and leak across
-	// tests — which becomes a hang at scale once the variant table triples the
-	// number of brokers per run.
+	// The broker is closed here, not by Node.Shutdown: Shutdown closes the node's
+	// own map broker, which this one is only if the test set it. Unclosed, its
+	// cleanup workers (started by NewRedisMapBroker) run until the process ends
+	// and keep the broker, its node and its shard in memory. The shard owns the
+	// rueidis client, created here, so it is closed explicitly too.
 	tb.Cleanup(func() {
+		_ = e.Close(context.Background())
 		_ = n.Shutdown(context.Background())
 		shard.Close()
 	})
@@ -3868,6 +3867,7 @@ func TestRedisMapBroker_UsePrecomputedPartitionTags_ClusterE2E(t *testing.T) {
 		UsePrecomputedPartitionTags: true,
 	})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
 	require.NotNil(t, broker.partitionTags, "partitionTags must be loaded when option is enabled")
 	require.Len(t, broker.partitionTags, 16)
 
@@ -4106,6 +4106,7 @@ func TestRedisMapBrokerPublishEphemeralKeyless(t *testing.T) {
 	require.NoError(t, err)
 	broker, err := NewRedisMapBroker(node, RedisMapBrokerConfig{Shards: []*RedisShard{shard}})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
 	require.NoError(t, broker.RegisterEventHandler(nil))
 
 	res, err := broker.Publish(context.Background(), "ephemeral-fast-"+randString(4), "", MapPublishOptions{
@@ -4137,6 +4138,7 @@ func TestRedisMapBrokerPublishEphemeralRejectsCASAndVersion(t *testing.T) {
 	require.NoError(t, err)
 	broker, err := NewRedisMapBroker(node, RedisMapBrokerConfig{Shards: []*RedisShard{shard}})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
 	require.NoError(t, broker.RegisterEventHandler(nil))
 
 	channel := "ephemeral-strict-" + randString(4)
@@ -4707,6 +4709,7 @@ func testMapBrokerACLUserLimitedToPrefix(t *testing.T, conf RedisShardConfig) {
 	}
 	broker, err := NewRedisMapBroker(node, brokerConf)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
 	t.Cleanup(func() {
 		_ = node.Shutdown(context.Background())
 		shard.Close()

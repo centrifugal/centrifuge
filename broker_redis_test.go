@@ -2958,7 +2958,7 @@ func TestSharedPollPublish_CrossNodeDelivery_TwoNodes(t *testing.T) {
 			sink := make(chan []byte, 100)
 			transport.sink = sink
 			credCtx := SetCredentials(ctx, &Credentials{UserID: "user1"})
-			client, err := newClient(credCtx, node1, transport)
+			client, err := newClient(t, credCtx, node1, transport)
 			require.NoError(t, err)
 			connectClientV2(t, client)
 

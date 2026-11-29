@@ -72,7 +72,7 @@ func TestClientSubscribeReceivePublication_ChannelBatching_Delay(t *testing.T) {
 	transport.sink = make(chan []byte, 100)
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	connectClientV2(t, client)
 
@@ -118,7 +118,7 @@ func TestClientSubscribeReceivePublication_ChannelBatching_BatchSize(t *testing.
 	transport.sink = make(chan []byte, 100)
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	connectClientV2(t, client)
 
@@ -165,7 +165,7 @@ func TestClientSubscribeReceivePublication_ChannelBatching_FlushLatestOnly(t *te
 	transport.sink = make(chan []byte, 100)
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	connectClientV2(t, client)
 

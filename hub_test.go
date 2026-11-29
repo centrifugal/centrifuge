@@ -170,7 +170,7 @@ func TestHub(t *testing.T) {
 	require.NoError(t, err)
 
 	h := newHub(nil, m, 0)
-	c, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
 	require.NoError(t, err)
 	c.user = "test"
 	removed := h.remove(c)
@@ -413,7 +413,7 @@ func TestHubOperationsWithSessionID(t *testing.T) {
 	transport.setProtocolVersion(ProtocolVersion2)
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "12"})
-	client, _ := newClient(newCtx, n, transport)
+	client, _ := newClient(t, newCtx, n, transport)
 	connectClientV2(t, client)
 
 	transport2 := newTestTransport(func() {})
@@ -421,7 +421,7 @@ func TestHubOperationsWithSessionID(t *testing.T) {
 	transport2.setProtocolVersion(ProtocolVersion2)
 	ctx2 := context.Background()
 	newCtx2 := SetCredentials(ctx2, &Credentials{UserID: "12"})
-	clientToKeep, _ := newClient(newCtx2, n, transport2)
+	clientToKeep, _ := newClient(t, newCtx2, n, transport2)
 	connectClientV2(t, clientToKeep)
 
 	require.Len(t, n.hub.UserConnections("12"), 2)
@@ -1076,7 +1076,7 @@ func TestHubShutdown(t *testing.T) {
 	err = h.shutdown(context.Background())
 	require.NoError(t, err)
 	h = newHub(nil, m, 0)
-	c, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
 	require.NoError(t, err)
 	h.add(c)
 
@@ -1096,7 +1096,7 @@ func TestHubSubscriptions(t *testing.T) {
 	})
 	require.NoError(t, err)
 	h := newHub(nil, m, 0)
-	c, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
 	require.NoError(t, err)
 
 	_, _, _ = h.addSub("test1", subInfo{client: c, deltaType: ""})
@@ -1142,7 +1142,7 @@ func TestUserConnections(t *testing.T) {
 	})
 	require.NoError(t, err)
 	h := newHub(nil, m, 0)
-	c, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
 	require.NoError(t, err)
 	h.add(c)
 
@@ -1165,7 +1165,7 @@ func TestHubSharding(t *testing.T) {
 
 	for j := 0; j < 2; j++ { // two connections from the same user.
 		for i := 0; i < numUsers; i++ {
-			c, err := newClient(context.Background(), n, newTestTransport(func() {}))
+			c, err := newClient(t, context.Background(), n, newTestTransport(func() {}))
 			require.NoError(t, err)
 			c.user = strconv.Itoa(i)
 			require.NoError(t, err)
@@ -1595,7 +1595,7 @@ func TestSubIDUniquenessAcrossShards(t *testing.T) {
 	// Create test clients for different shards
 	clients := make([]*Client, 0)
 	for i := 0; i < 10; i++ {
-		c, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+		c, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
 		require.NoError(t, err)
 		clients = append(clients, c)
 	}
@@ -1679,7 +1679,7 @@ func TestSubIDShardDistribution(t *testing.T) {
 	// We'll create enough channels to test multiple IDs per shard
 	channelsPerShard := 3
 
-	client, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	client, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
 	require.NoError(t, err)
 
 	// Track IDs by shard index

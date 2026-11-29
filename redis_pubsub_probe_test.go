@@ -1035,6 +1035,7 @@ func TestRedisMapBrokerWrappedResubscribes(t *testing.T) {
 	require.NoError(t, err)
 	mb, err := NewRedisMapBroker(node, RedisMapBrokerConfig{Prefix: prefix, Shards: []*RedisShard{s}})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = mb.Close(context.Background()) })
 	node.SetBroker(b)
 	node.SetMapBroker(testWrappedMapBroker{mb})
 	node.OnConnect(func(client *Client) {
