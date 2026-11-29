@@ -160,7 +160,7 @@ func TestSetCredentials(t *testing.T) {
 
 func TestNewClient(t *testing.T) {
 	t.Parallel()
-	node := defaultTestNode()
+	node := defaultTestNodeT(t)
 	transport := newTestTransport(func() {})
 	client, err := newClient(t, context.Background(), node, transport)
 	require.NoError(t, err)

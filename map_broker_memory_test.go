@@ -17,7 +17,11 @@ func newTestMemoryMapBroker(tb testing.TB, n *Node) *MemoryMapBroker {
 	require.NoError(tb, err)
 	err = e.RegisterEventHandler(nil)
 	require.NoError(tb, err)
+	// Closed here, not by n.Shutdown: Shutdown closes the node's own map
+	// broker, which this one is not. Unclosed, its workers run until the
+	// process ends and keep it and its node in memory.
 	tb.Cleanup(func() {
+		_ = e.Close(context.Background())
 		_ = n.Shutdown(context.Background())
 	})
 	return e
@@ -4171,7 +4175,10 @@ func newMapBrokerNoOptions(t *testing.T) (*Node, *MemoryMapBroker) {
 	require.NoError(t, err)
 	require.NoError(t, broker.RegisterEventHandler(nil))
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	t.Cleanup(func() {
+		_ = broker.Close(context.Background())
+		_ = node.Shutdown(context.Background())
+	})
 	return node, broker
 }
 

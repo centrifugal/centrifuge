@@ -120,6 +120,7 @@ func TestNodeInfoMetricsGatherError(t *testing.T) {
 		Metrics:    MetricsConfig{RegistererGatherer: reg},
 	})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
 	require.EqualError(t, n.Run(), "gather failed", "the initial snapshot fails Run")
 }
 

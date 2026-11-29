@@ -358,6 +358,7 @@ func TestRedisBrokerPublishNoPubSub(t *testing.T) {
 		SkipPubSub: true,
 	})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(b)
 	err = node.Run()
 	require.NoError(t, err)

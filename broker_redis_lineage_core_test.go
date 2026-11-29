@@ -244,6 +244,7 @@ func TestRedisLineage_LoadSHA1(t *testing.T) {
 		DetectLostWrites: true,
 	})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(b)
 	require.NoError(t, node.Run())
 	t.Cleanup(func() { _ = node.Shutdown(context.Background()); stopRedisBroker(b) })

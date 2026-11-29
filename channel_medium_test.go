@@ -635,6 +635,7 @@ func newSharedSyncTest(t *testing.T, isMap bool) *sharedSyncTest {
 	if isMap {
 		mapBroker, err := NewMemoryMapBroker(s.node, MemoryMapBrokerConfig{})
 		require.NoError(t, err)
+		closeReplaced(s.node.mapBroker)
 		s.node.SetMapBroker(mapBroker)
 	}
 	read := func() (StreamPosition, error) {

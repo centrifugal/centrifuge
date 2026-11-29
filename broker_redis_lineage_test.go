@@ -69,6 +69,7 @@ func newLineageTestBrokerProbe(t *testing.T, tt lineageRedisTest, allowInfo bool
 		DetectLostWritesWithInfo: allowInfo,
 	})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(b)
 	require.NoError(t, node.Run())
 	t.Cleanup(func() {
@@ -725,6 +726,7 @@ func testLineageACLUserLimitedToPrefix(t *testing.T, tt lineageRedisTest, detect
 		DetectLostWrites: detect,
 	})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(b)
 	require.NoError(t, node.Run())
 	t.Cleanup(func() {

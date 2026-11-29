@@ -170,7 +170,7 @@ func TestHub(t *testing.T) {
 	require.NoError(t, err)
 
 	h := newHub(nil, m, 0)
-	c, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 	require.NoError(t, err)
 	c.user = "test"
 	removed := h.remove(c)
@@ -1076,7 +1076,7 @@ func TestHubShutdown(t *testing.T) {
 	err = h.shutdown(context.Background())
 	require.NoError(t, err)
 	h = newHub(nil, m, 0)
-	c, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 	require.NoError(t, err)
 	h.add(c)
 
@@ -1096,7 +1096,7 @@ func TestHubSubscriptions(t *testing.T) {
 	})
 	require.NoError(t, err)
 	h := newHub(nil, m, 0)
-	c, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 	require.NoError(t, err)
 
 	_, _, _ = h.addSub("test1", subInfo{client: c, deltaType: ""})
@@ -1142,7 +1142,7 @@ func TestUserConnections(t *testing.T) {
 	})
 	require.NoError(t, err)
 	h := newHub(nil, m, 0)
-	c, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 	require.NoError(t, err)
 	h.add(c)
 
@@ -1595,7 +1595,7 @@ func TestSubIDUniquenessAcrossShards(t *testing.T) {
 	// Create test clients for different shards
 	clients := make([]*Client, 0)
 	for i := 0; i < 10; i++ {
-		c, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
+		c, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 		require.NoError(t, err)
 		clients = append(clients, c)
 	}
@@ -1679,7 +1679,7 @@ func TestSubIDShardDistribution(t *testing.T) {
 	// We'll create enough channels to test multiple IDs per shard
 	channelsPerShard := 3
 
-	client, err := newClient(t, context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	client, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 	require.NoError(t, err)
 
 	// Track IDs by shard index

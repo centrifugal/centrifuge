@@ -213,6 +213,7 @@ func setupPairHook(t *testing.T, p failoverPair, noLineage bool, hook func(*Redi
 	}
 	br, err := NewRedisBroker(node, RedisBrokerConfig{Prefix: prefix, Shards: []*RedisShard{s}, DetectLostWrites: !noLineage})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(br)
 	require.NoError(t, node.Run())
 	t.Cleanup(func() {
@@ -386,6 +387,7 @@ func TestRedisFailover_ClusterFailover(t *testing.T) {
 	require.NoError(t, err)
 	br, err := NewRedisBroker(node, RedisBrokerConfig{Prefix: getUniquePrefix(), Shards: []*RedisShard{s}, DetectLostWrites: true})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(br)
 	require.NoError(t, node.Run())
 	t.Cleanup(func() { _ = node.Shutdown(context.Background()); stopRedisBroker(br) })

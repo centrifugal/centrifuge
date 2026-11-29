@@ -316,6 +316,7 @@ func TestRedisBrokerPubSubProbeIdleConnection(t *testing.T) {
 		pubSubProbeInterval: 150 * time.Millisecond,
 	})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(b)
 	t.Cleanup(func() {
 		_ = node.Shutdown(context.Background())
@@ -437,6 +438,7 @@ func TestRedisBrokerControlPubSubProbeIdle(t *testing.T) {
 		pubSubProbeInterval: 150 * time.Millisecond,
 	})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(b)
 	t.Cleanup(func() {
 		_ = node.Shutdown(context.Background())
@@ -572,6 +574,7 @@ func TestRedisBrokerPubSubProbeShardedIdle(t *testing.T) {
 		pubSubProbeInterval:        150 * time.Millisecond,
 	})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(b)
 	t.Cleanup(func() {
 		_ = node.Shutdown(context.Background())
@@ -736,6 +739,7 @@ func TestRedisBrokerPubSubRestartRestoresSharedPollKeyChannels(t *testing.T) {
 		Shards: []*RedisShard{s},
 	})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(b)
 	// The manager is normally created by Node.Run when shared poll is
 	// configured; construct it directly to keep the test at broker level.
