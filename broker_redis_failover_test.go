@@ -72,7 +72,7 @@ func newTCPProxy(t *testing.T, target string) *tcpProxy {
 			go p.serve(c)
 		}
 	}()
-	t.Cleanup(func() { _ = ln.Close(); p.closeAll() })
+	addCleanup(t, func() { _ = ln.Close(); p.closeAll() })
 	return p
 }
 
@@ -129,7 +129,7 @@ type adminRedis struct {
 func newAdmin(t *testing.T, addr string) *adminRedis {
 	c, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{addr}, DisableCache: true, ForceSingleClient: true})
 	require.NoError(t, err)
-	t.Cleanup(c.Close)
+	addCleanup(t, c.Close)
 	return &adminRedis{t: t, addr: addr, c: c}
 }
 
@@ -216,7 +216,7 @@ func setupPairHook(t *testing.T, p failoverPair, noLineage bool, hook func(*Redi
 	closeReplaced(node.broker)
 	node.SetBroker(br)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(br)
 		a.promote()
@@ -390,7 +390,7 @@ func TestRedisFailover_ClusterFailover(t *testing.T) {
 	closeReplaced(node.broker)
 	node.SetBroker(br)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()); stopRedisBroker(br) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()); stopRedisBroker(br) })
 
 	// A previous run's failback may still be in progress: wait for a cluster
 	// where every primary serving slots has a replica.

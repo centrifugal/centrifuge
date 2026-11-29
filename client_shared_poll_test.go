@@ -50,7 +50,7 @@ func newTestNodeWithSharedPoll(t *testing.T, opts ...SharedPollChannelOptions) *
 	err = node.Run()
 	require.NoError(t, err)
 
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -5504,7 +5504,7 @@ func TestSharedPollTrackKeys_RollbackDoesNotOrphanConcurrentTrack(t *testing.T) 
 
 	node.SetBroker(ctrlBroker)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	opts := SharedPollChannelOptions{
 		Mode:                 SharedPollModeVersioned,
@@ -5663,7 +5663,7 @@ func TestSharedPollTrackKeys_LimitRollback_DoesNotOrphanConcurrentHubJoin(t *tes
 
 	node.SetBroker(ctrlBroker)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	opts := SharedPollChannelOptions{
 		Mode:                 SharedPollModeVersioned,
@@ -5815,7 +5815,7 @@ func TestSharedPollRevokeKeys_UnsubscribesBroker(t *testing.T) {
 	require.NoError(t, err)
 	node.SetBroker(memBroker)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	channel := "test:revoke_broker"
 	key := "key1"
@@ -5919,7 +5919,7 @@ func TestSharedPollSubscribeToBrokerKeys_PublishDuringWindow(t *testing.T) {
 
 	node.SetBroker(ctrlBroker)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	opts := SharedPollChannelOptions{
 		Mode:                 SharedPollModeVersioned,
@@ -6031,7 +6031,7 @@ func TestSharedPollPublish_RoutesToBrokerWithoutLocalTrack(t *testing.T) {
 	}
 	node.SetBroker(ctrlBroker)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	// Sanity: no channel state, no local track, no broker subscription.
 	channel := "test:publish_no_local_track"
@@ -6097,7 +6097,7 @@ func TestSharedPollPublish_LocalOnlyDoesNotUseBroker(t *testing.T) {
 	}
 	node.SetBroker(ctrlBroker)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	require.NoError(t, node.SharedPollPublish(
 		context.Background(), "test:local_only", "key1", 1, "", []byte(`"x"`),
@@ -6150,7 +6150,7 @@ func TestSharedPollTrackKeys_PublishEnabledDrift(t *testing.T) {
 	require.NoError(t, err)
 	node.SetBroker(memBroker)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	channel := "test:opts_drift"
 
@@ -6236,7 +6236,7 @@ func TestSharedPollRevokeKeys_PartialUserFilter_KeepsBrokerSubscribed(t *testing
 	require.NoError(t, err)
 	node.SetBroker(memBroker)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	channel := "test:revoke_partial"
 	key := "shared"

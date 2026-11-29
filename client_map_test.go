@@ -42,7 +42,7 @@ func newTestNodeWithMapBroker(t *testing.T) (*Node, *MemoryMapBroker) {
 	err = node.Run()
 	require.NoError(t, err)
 
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -1480,7 +1480,7 @@ func TestMapSubscribe_StateToLive_DirectTransition(t *testing.T) {
 
 	err = node.Run()
 	require.NoError(t, err)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -1556,7 +1556,7 @@ func TestMapSubscribe_StateToLive_WithStreamPublications(t *testing.T) {
 
 	err = node.Run()
 	require.NoError(t, err)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -1628,7 +1628,7 @@ func TestMapSubscribe_StateToLive_Pagination_LastPageGoesLive(t *testing.T) {
 
 	err = node.Run()
 	require.NoError(t, err)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -1722,7 +1722,7 @@ func TestMapSubscribe_StateToLive_PublishDuringPagination(t *testing.T) {
 
 	err = node.Run()
 	require.NoError(t, err)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -1833,7 +1833,7 @@ func TestMapSubscribe_StateToLive_PublishDuringPagination_ManyPublishes(t *testi
 
 	err = node.Run()
 	require.NoError(t, err)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -2450,7 +2450,7 @@ func TestMapSubscribe_RecoveryMaxPublicationLimit(t *testing.T) {
 
 	err = node.Run()
 	require.NoError(t, err)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -3334,7 +3334,7 @@ func TestMapSubscribe_CatchUpTimeout_SweptDuringStateRead(t *testing.T) {
 	blocking := &blockingStateMapBroker{MemoryMapBroker: mapBroker, blockChannel: "ch_a", entered: make(chan struct{}), release: make(chan struct{})}
 	node.SetMapBroker(blocking)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	ctx := context.Background()
 	for _, ch := range []string{"ch_a", "ch_b"} {
 		_, err := mapBroker.Publish(ctx, ch, "key1", MapPublishOptions{Data: []byte(`{"v":"data"}`)})
@@ -3984,7 +3984,7 @@ func TestMapSubscribe_StateToLive_EpochFlipDuringPagination(t *testing.T) {
 
 	err = node.Run()
 	require.NoError(t, err)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -4371,7 +4371,7 @@ func TestSharedPollSubscribe_WithMapPresence(t *testing.T) {
 
 	err = node.Run()
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	node.OnConnecting(func(ctx context.Context, e ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{}, nil
@@ -5265,7 +5265,7 @@ func TestMapUserPresence_AnonymousSkipped(t *testing.T) {
 	node, _ := newTestNodeWithMapBroker(t)
 	// Anonymous client (no user ID).
 	ctx, cancelFn := context.WithCancel(context.Background())
-	t.Cleanup(cancelFn)
+	addCleanup(t, cancelFn)
 	transport := newTestTransport(cancelFn)
 	transport.setProtocolVersion(ProtocolVersion2)
 	client, err := newClient(t, SetCredentials(ctx, &Credentials{UserID: ""}), node, transport)

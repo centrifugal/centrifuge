@@ -102,7 +102,7 @@ func newProbeTestSentinelBroker(tb testing.TB, probeInterval time.Duration, name
 		},
 	})
 	require.NoError(tb, err)
-	tb.Cleanup(func() {
+	addCleanup(tb, func() {
 		logMu.Lock()
 		logClosed = true
 		logMu.Unlock()
@@ -125,7 +125,7 @@ func newProbeTestSentinelBroker(tb testing.TB, probeInterval time.Duration, name
 	})
 	require.NoError(tb, err)
 	node.SetBroker(b)
-	tb.Cleanup(func() {
+	addCleanup(tb, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -199,7 +199,7 @@ func waitDelivery(tb testing.TB, b *RedisBroker, received chan string, channel s
 func detachReplica(tb testing.TB, addr string) {
 	tb.Helper()
 	require.NoError(tb, probeTestRedisDo(tb, addr, "REPLICAOF", "NO", "ONE").Error())
-	tb.Cleanup(func() {
+	addCleanup(tb, func() {
 		// Restore topology for other tests.
 		_ = probeTestRedisDo(tb, addr, "REPLICAOF", probeTestMasterHost, probeTestMasterPort).Error()
 	})
@@ -318,7 +318,7 @@ func TestRedisBrokerPubSubProbeIdleConnection(t *testing.T) {
 	require.NoError(t, err)
 	closeReplaced(node.broker)
 	node.SetBroker(b)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -440,7 +440,7 @@ func TestRedisBrokerControlPubSubProbeIdle(t *testing.T) {
 	require.NoError(t, err)
 	closeReplaced(node.broker)
 	node.SetBroker(b)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -576,7 +576,7 @@ func TestRedisBrokerPubSubProbeShardedIdle(t *testing.T) {
 	require.NoError(t, err)
 	closeReplaced(node.broker)
 	node.SetBroker(b)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -744,7 +744,7 @@ func TestRedisBrokerPubSubRestartRestoresSharedPollKeyChannels(t *testing.T) {
 	// The manager is normally created by Node.Run when shared poll is
 	// configured; construct it directly to keep the test at broker level.
 	node.sharedPollManager = newSharedPollManager(node)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -843,7 +843,7 @@ func TestRedisBrokersResubscribeOnlyOwnChannels(t *testing.T) {
 		})
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -920,7 +920,7 @@ func TestRedisBrokersResubscribeOnlyRoutedChannels(t *testing.T) {
 	})
 	require.NoError(t, node.Run())
 	require.NoError(t, b2.RegisterBrokerEventHandler(node))
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b1)
 		stopRedisBroker(b2)
@@ -980,7 +980,7 @@ func TestRedisBrokerWrappedResubscribes(t *testing.T) {
 		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) { cb(SubscribeReply{}, nil) })
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -1039,7 +1039,7 @@ func TestRedisMapBrokerWrappedResubscribes(t *testing.T) {
 	require.NoError(t, err)
 	mb, err := NewRedisMapBroker(node, RedisMapBrokerConfig{Prefix: prefix, Shards: []*RedisShard{s}})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = mb.Close(context.Background()) })
+	addCleanup(t, func() { _ = mb.Close(context.Background()) })
 	node.SetBroker(b)
 	node.SetMapBroker(testWrappedMapBroker{mb})
 	node.OnConnect(func(client *Client) {
@@ -1048,7 +1048,7 @@ func TestRedisMapBrokerWrappedResubscribes(t *testing.T) {
 		})
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -1104,7 +1104,7 @@ func TestRedisBrokerFailedSubscribeNotResubscribed(t *testing.T) {
 	b, err := NewRedisBroker(node, RedisBrokerConfig{Prefix: prefix, Shards: []*RedisShard{s}})
 	require.NoError(t, err)
 	node.SetBroker(b)
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})

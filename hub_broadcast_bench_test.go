@@ -46,7 +46,7 @@ func benchSubscribedClients(b *testing.B, n *Node, numSubs int, ch string, proto
 		transport.setProtocolType(proto(i))
 		transport.sink = nil
 		ctx, cancel := context.WithCancel(context.Background())
-		b.Cleanup(cancel)
+		addCleanup(b, cancel)
 		c := newTestConnectedClientWithTransport(b, ctx, n, transport, "user"+strconv.Itoa(i))
 		subscribeClientV2(b, c, ch)
 		clients = append(clients, c)
@@ -107,7 +107,7 @@ func BenchmarkHubBroadcastManyChannels(b *testing.B) {
 			transport := newTestTransport(func() {})
 			transport.sink = nil
 			ctx, cancel := context.WithCancel(context.Background())
-			b.Cleanup(cancel)
+			addCleanup(b, cancel)
 			c := newTestConnectedClientWithTransport(b, ctx, n, transport, "u"+strconv.Itoa(i)+"_"+strconv.Itoa(j))
 			subscribeClientV2(b, c, channels[i])
 			clients = append(clients, c)

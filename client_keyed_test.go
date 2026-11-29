@@ -469,7 +469,7 @@ func keyedOrphanInHubScenario(t *testing.T, trigger func(client *Client, channel
 			time.Sleep(100 * time.Millisecond)
 		})
 	}
-	t.Cleanup(func() { testHookKeyedHubRemoveStart = nil })
+	addCleanup(t, func() { testHookKeyedHubRemoveStart = nil })
 
 	// Drive the cleanup path under test.
 	trigger(client, channel, key)
@@ -698,7 +698,7 @@ func TestKeyed_UnsubscribeRechecksTrackBeforeRemoval(t *testing.T) {
 		})
 	}
 	testBeforeUnsubscribeRemoval.Store(&hook)
-	t.Cleanup(func() { testBeforeUnsubscribeRemoval.Store(nil) })
+	addCleanup(t, func() { testBeforeUnsubscribeRemoval.Store(nil) })
 
 	unsubscribed := make(chan struct{})
 	go func() {

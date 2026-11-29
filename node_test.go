@@ -283,7 +283,7 @@ func defaultTestNode() *Node {
 // defaultTestNodeT is defaultTestNode shut down when the test ends.
 func defaultTestNodeT(tb testing.TB) *Node {
 	n := defaultTestNode()
-	tb.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+	addCleanup(tb, func() { _ = n.Shutdown(context.Background()) })
 	return n
 }
 
@@ -376,7 +376,7 @@ func TestNode_SetBroker(t *testing.T) {
 	t.Parallel()
 	n, _ := New(Config{})
 	broker := testMemoryBroker()
-	t.Cleanup(func() { _ = broker.node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = broker.node.Shutdown(context.Background()) })
 	n.SetBroker(broker)
 	require.Equal(t, n.broker, broker)
 }
@@ -429,7 +429,7 @@ func TestNode_SetPresenceManager(t *testing.T) {
 	t.Parallel()
 	n, _ := New(Config{})
 	presenceManager := testMemoryPresenceManager(t)
-	t.Cleanup(func() { _ = presenceManager.node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = presenceManager.node.Shutdown(context.Background()) })
 	n.SetPresenceManager(presenceManager)
 	require.Equal(t, n.presenceManager, presenceManager)
 }
@@ -1710,7 +1710,7 @@ func TestGetMapBroker(t *testing.T) {
 	customBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
 	_ = customBroker.RegisterEventHandler(nil)
-	t.Cleanup(func() { _ = customBroker.Close(context.Background()) })
+	addCleanup(t, func() { _ = customBroker.Close(context.Background()) })
 
 	// Set default broker
 	closeReplaced(node.mapBroker)
@@ -2838,7 +2838,7 @@ func TestNodeAddSubscriptionRollbackUnsubscribesBroker(t *testing.T) {
 func TestNode_LineagePeersWaitFromRun(t *testing.T) {
 	node, err := New(Config{})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	start := time.Now()
 	node.awaitLineagePeers(context.Background())

@@ -518,7 +518,7 @@ type pendingWriteTestClient struct {
 func newPendingWriteTestClient(t *testing.T, channel string, presenceManager *holdRemovePresenceManager, onPendingWrite func()) *pendingWriteTestClient {
 	setIsInTest(t)
 	testSyncPointDelay.Store(int64(time.Millisecond))
-	t.Cleanup(func() { testSyncPointDelay.Store(0) })
+	addCleanup(t, func() { testSyncPointDelay.Store(0) })
 	var once sync.Once
 	node, err := New(Config{
 		LogLevel: LogLevelTrace,
@@ -537,7 +537,7 @@ func newPendingWriteTestClient(t *testing.T, channel string, presenceManager *ho
 		node.SetPresenceManager(presenceManager)
 	}
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	node.OnConnect(func(client *Client) {
 		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
 			cb(SubscribeReply{Options: SubscribeOptions{EnableRecovery: true, EmitPresence: presenceManager != nil}}, nil)
@@ -552,7 +552,7 @@ func newPendingWriteTestClient(t *testing.T, channel string, presenceManager *ho
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	addCleanup(t, cancel)
 	transport := newTestTransport(cancel)
 	transport.sink = make(chan []byte, 100)
 	transport.setProtocolType(ProtocolTypeJSON)

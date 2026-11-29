@@ -2632,7 +2632,7 @@ func TestSubShard_UpdateServerTagsFilter_NotFound(t *testing.T) {
 	// both "channel not in subs" and "client not in chSubs" — distinguishing
 	// them externally requires no extra assertion; the branch is what we want.
 	client := newTestSubscribedClientV2(t, node, "u-tags", "test-tags-channel")
-	t.Cleanup(func() { _ = client.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = client.close(DisconnectForceNoReconnect) })
 
 	client.mu.RLock()
 	subGen := client.channels["test-tags-channel"].subGen
@@ -2667,7 +2667,7 @@ func TestSubShard_UpdateServerTagsFilter_GenMismatch(t *testing.T) {
 	defer func() { _ = node.Shutdown(context.Background()) }()
 
 	client := newTestSubscribedClientV2(t, node, "u-tags", "test-tags-channel")
-	t.Cleanup(func() { _ = client.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = client.close(DisconnectForceNoReconnect) })
 
 	client.mu.RLock()
 	subGen := client.channels["test-tags-channel"].subGen
@@ -2701,7 +2701,7 @@ func TestHubSubscribe_ClientIDFilter(t *testing.T) {
 
 	c1 := newTestConnectedClientV2(t, node, "u-multi")
 	c2 := newTestConnectedClientV2(t, node, "u-multi")
-	t.Cleanup(func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
 
 	// Subscribe only c1 by clientID.
 	err := node.Subscribe("u-multi", "ch-1", WithSubscribeClient(c1.uid))
@@ -2725,7 +2725,7 @@ func TestHubRefresh_ClientIDFilter(t *testing.T) {
 
 	c1 := newTestConnectedClientV2(t, node, "u-refresh")
 	c2 := newTestConnectedClientV2(t, node, "u-refresh")
-	t.Cleanup(func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
 
 	// Refresh only c1 by clientID.
 	err := node.Refresh("u-refresh", WithRefreshClient(c1.uid))
@@ -2782,7 +2782,7 @@ func TestHubUnsubscribe_LabelFilter(t *testing.T) {
 	c2 := newTestSubscribedClientV2(t, node, "u-lf-u", "ch")
 	c1.labels = map[string]string{"tier": "premium"}
 	c2.labels = map[string]string{"tier": "free"}
-	t.Cleanup(func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
 
 	err := node.Unsubscribe("u-lf-u", "ch", WithUnsubscribeLabelFilter(labelFilterEQ("tier", "premium")))
 	require.NoError(t, err)
@@ -2800,7 +2800,7 @@ func TestHubSubscribe_LabelFilter(t *testing.T) {
 	c2 := newTestConnectedClientV2(t, node, "u-lf-s")
 	c1.labels = map[string]string{"region": "us-east"}
 	c2.labels = map[string]string{"region": "eu-west"}
-	t.Cleanup(func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
 
 	err := node.Subscribe("u-lf-s", "ch-only-us", WithSubscribeLabelFilter(labelFilterEQ("region", "us-east")))
 	require.NoError(t, err)
@@ -2818,7 +2818,7 @@ func TestHubRefresh_LabelFilter(t *testing.T) {
 	c2 := newTestConnectedClientV2(t, node, "u-lf-r")
 	c1.labels = map[string]string{"tier": "premium"}
 	c2.labels = map[string]string{"tier": "free"}
-	t.Cleanup(func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
 
 	err := node.Refresh("u-lf-r", WithRefreshLabelFilter(labelFilterEQ("tier", "premium")))
 	require.NoError(t, err)
@@ -2833,7 +2833,7 @@ func TestHubDisconnect_LabelFilter_NoMatch(t *testing.T) {
 
 	c := newTestConnectedClientV2(t, node, "u-lf-nm")
 	c.labels = map[string]string{"region": "us-east"}
-	t.Cleanup(func() { _ = c.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c.close(DisconnectForceNoReconnect) })
 
 	err := node.Disconnect("u-lf-nm", WithDisconnectLabelFilter(labelFilterEQ("region", "ap-south")))
 	require.NoError(t, err)
@@ -2851,7 +2851,7 @@ func TestHubDisconnect_LabelFilter_NilLabels(t *testing.T) {
 
 	c := newTestConnectedClientV2(t, node, "u-lf-nil")
 	// c.labels intentionally left nil.
-	t.Cleanup(func() { _ = c.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c.close(DisconnectForceNoReconnect) })
 
 	err := node.Disconnect("u-lf-nil", WithDisconnectLabelFilter(labelFilterEQ("region", "us-east")))
 	require.NoError(t, err)
@@ -2991,7 +2991,7 @@ func TestHubConnections_NonEmpty(t *testing.T) {
 	defer func() { _ = node.Shutdown(context.Background()) }()
 
 	c := newTestConnectedClientV2(t, node, "u-conn")
-	t.Cleanup(func() { _ = c.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c.close(DisconnectForceNoReconnect) })
 
 	conns := node.hub.Connections()
 	require.GreaterOrEqual(t, len(conns), 1)

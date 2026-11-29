@@ -160,10 +160,10 @@ func dialWireOpts(t *testing.T, url string, req *protocol.ConnectRequest, permes
 	t.Helper()
 	conn, resp, _, err := (&websocket.Dialer{EnableCompression: permessageDeflate}).Dial(url, nil)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = resp.Body.Close() })
+	addCleanup(t, func() { _ = resp.Body.Close() })
 	// Closed before the server is, otherwise httptest waits out the open
 	// connection on every test.
-	t.Cleanup(func() { _ = conn.Close() })
+	addCleanup(t, func() { _ = conn.Close() })
 	w := &wireClient{t: t, conn: conn}
 	if req.Dict != "" {
 		w.held = testDictionary()
@@ -287,7 +287,7 @@ func newCompressionNodeCfg(t *testing.T, e DictionaryCompression, onConnecting f
 		c.OnSubscribe(func(ev SubscribeEvent, cb SubscribeCallback) { cb(SubscribeReply{}, nil) })
 	})
 	require.NoError(t, n.Run())
-	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = n.Shutdown(context.Background()) })
 
 	// A raw client does not answer pings, and a pong with no preceding ping is
 	// itself grounds for disconnect, so move pings past the test.
@@ -295,7 +295,7 @@ func newCompressionNodeCfg(t *testing.T, e DictionaryCompression, onConnecting f
 	mux := http.NewServeMux()
 	mux.Handle("/connection/websocket", NewWebsocketHandler(n, cfg))
 	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
+	addCleanup(t, srv.Close)
 	return n, "ws" + strings.TrimPrefix(srv.URL, "http") + "/connection/websocket"
 }
 
@@ -430,14 +430,14 @@ func TestClientProfileAccessor(t *testing.T) {
 	})
 	n.OnConnect(func(c *Client) { got <- c.Profile() })
 	require.NoError(t, n.Run())
-	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = n.Shutdown(context.Background()) })
 
 	mux := http.NewServeMux()
 	mux.Handle("/connection/websocket", NewWebsocketHandler(n, WebsocketConfig{
 		PingPongConfig: PingPongConfig{PingInterval: 10 * time.Minute, PongTimeout: time.Minute},
 	}))
 	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
+	addCleanup(t, srv.Close)
 
 	w := dialWire(t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/connection/websocket",
 		&protocol.ConnectRequest{Profile: "ignored"})
@@ -568,8 +568,8 @@ func TestWarmConnectReplyIsPlainAndTheNextFrameIsCompressed(t *testing.T) {
 	// cannot decide how to read a reply before reading it.
 	conn, resp, _, err := (&websocket.Dialer{}).Dial(url, nil)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = resp.Body.Close() })
-	t.Cleanup(func() { _ = conn.Close() })
+	addCleanup(t, func() { _ = resp.Body.Close() })
+	addCleanup(t, func() { _ = conn.Close() })
 	data, err := protocol.NewJSONCommandEncoder().Encode(&protocol.Command{
 		Id: 1, Connect: &protocol.ConnectRequest{
 			Flag: ConnectionFlagDictionaryCompression, Dict: first.Dict.Id,
@@ -600,8 +600,8 @@ func dialAdvertising(t *testing.T, url, held string) []byte {
 	t.Helper()
 	conn, resp, _, err := (&websocket.Dialer{}).Dial(url, nil)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = resp.Body.Close() })
-	t.Cleanup(func() { _ = conn.Close() })
+	addCleanup(t, func() { _ = resp.Body.Close() })
+	addCleanup(t, func() { _ = conn.Close() })
 
 	data, err := protocol.NewJSONCommandEncoder().Encode(&protocol.Command{
 		Id: 1, Connect: &protocol.ConnectRequest{
@@ -664,12 +664,12 @@ func TestTransportThatCannotCompressIsLeftAlone(t *testing.T) {
 		return ConnectReply{Credentials: &Credentials{UserID: "u"}}, nil
 	})
 	require.NoError(t, n.Run())
-	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = n.Shutdown(context.Background()) })
 
 	mux := http.NewServeMux()
 	mux.Handle("/connection/http_stream", NewHTTPStreamHandler(n, HTTPStreamConfig{}))
 	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
+	addCleanup(t, srv.Close)
 
 	cmd, err := protocol.NewJSONCommandEncoder().Encode(&protocol.Command{
 		Id: 1, Connect: &protocol.ConnectRequest{Flag: ConnectionFlagDictionaryCompression},
@@ -677,7 +677,7 @@ func TestTransportThatCannotCompressIsLeftAlone(t *testing.T) {
 	require.NoError(t, err)
 	resp, err := http.Post(srv.URL+"/connection/http_stream", "application/json", bytes.NewReader(cmd))
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = resp.Body.Close() })
+	addCleanup(t, func() { _ = resp.Body.Close() })
 
 	line, err := bufio.NewReader(resp.Body).ReadBytes('\n')
 	require.NoError(t, err)
@@ -741,13 +741,13 @@ func newBlockedConnectNode(t *testing.T, e DictionaryCompression) (*Node, *block
 		}, nil
 	})
 	require.NoError(t, n.Run())
-	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = n.Shutdown(context.Background()) })
 	mux := http.NewServeMux()
 	mux.Handle("/connection/websocket", NewWebsocketHandler(n, WebsocketConfig{
 		PingPongConfig: PingPongConfig{PingInterval: 10 * time.Minute, PongTimeout: time.Minute},
 	}))
 	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
+	addCleanup(t, srv.Close)
 	return n, b, "ws" + strings.TrimPrefix(srv.URL, "http") + "/connection/websocket"
 }
 
@@ -872,13 +872,13 @@ func TestSendFromConnectCommandProcessedHandler(t *testing.T) {
 		}
 	})
 	require.NoError(t, n.Run())
-	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = n.Shutdown(context.Background()) })
 	mux := http.NewServeMux()
 	mux.Handle("/connection/websocket", NewWebsocketHandler(n, WebsocketConfig{
 		PingPongConfig: PingPongConfig{PingInterval: 10 * time.Minute, PongTimeout: time.Minute},
 	}))
 	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
+	addCleanup(t, srv.Close)
 
 	w := dialWire(t, wsURL(srv), &protocol.ConnectRequest{})
 	var got []*protocol.Reply

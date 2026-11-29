@@ -31,7 +31,7 @@ func newMetricsTestNode(t *testing.T, c Config) *Node {
 		})
 	})
 	require.NoError(t, n.Run())
-	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = n.Shutdown(context.Background()) })
 	return n
 }
 
@@ -120,7 +120,7 @@ func TestNodeInfoMetricsGatherError(t *testing.T) {
 		Metrics:    MetricsConfig{RegistererGatherer: reg},
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = n.Shutdown(context.Background()) })
 	require.EqualError(t, n.Run(), "gather failed", "the initial snapshot fails Run")
 }
 
@@ -134,7 +134,7 @@ func TestNodeInfoMetricsFailedSnapshot(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, n.Run())
-	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = n.Shutdown(context.Background()) })
 
 	// Snapshots fail for a while - none is ready to send.
 	reg.fail.Store(true)

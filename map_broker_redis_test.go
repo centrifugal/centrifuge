@@ -258,7 +258,7 @@ func (f redisMapBrokerFactory) makeCustom(tb testing.TB, n *Node, h BrokerEventH
 	// cleanup workers (started by NewRedisMapBroker) run until the process ends
 	// and keep the broker, its node and its shard in memory. The shard owns the
 	// rueidis client, created here, so it is closed explicitly too.
-	tb.Cleanup(func() {
+	addCleanup(tb, func() {
 		_ = e.Close(context.Background())
 		_ = n.Shutdown(context.Background())
 		shard.Close()
@@ -3867,7 +3867,7 @@ func TestRedisMapBroker_UsePrecomputedPartitionTags_ClusterE2E(t *testing.T) {
 		UsePrecomputedPartitionTags: true,
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+	addCleanup(t, func() { _ = broker.Close(context.Background()) })
 	require.NotNil(t, broker.partitionTags, "partitionTags must be loaded when option is enabled")
 	require.Len(t, broker.partitionTags, 16)
 
@@ -4099,14 +4099,14 @@ func TestRedisMapBrokerPublishEphemeralKeyless(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	redisConf := testSingleRedisConf(6379)
 	shard, err := NewRedisShard(node, redisConf)
 	require.NoError(t, err)
 	broker, err := NewRedisMapBroker(node, RedisMapBrokerConfig{Shards: []*RedisShard{shard}})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+	addCleanup(t, func() { _ = broker.Close(context.Background()) })
 	require.NoError(t, broker.RegisterEventHandler(nil))
 
 	res, err := broker.Publish(context.Background(), "ephemeral-fast-"+randString(4), "", MapPublishOptions{
@@ -4131,14 +4131,14 @@ func TestRedisMapBrokerPublishEphemeralRejectsCASAndVersion(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	redisConf := testSingleRedisConf(6379)
 	shard, err := NewRedisShard(node, redisConf)
 	require.NoError(t, err)
 	broker, err := NewRedisMapBroker(node, RedisMapBrokerConfig{Shards: []*RedisShard{shard}})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+	addCleanup(t, func() { _ = broker.Close(context.Background()) })
 	require.NoError(t, broker.RegisterEventHandler(nil))
 
 	channel := "ephemeral-strict-" + randString(4)
@@ -4569,14 +4569,14 @@ func newClusterMapBrokerForCleanupTest(t *testing.T, prefix string, numPartition
 			},
 		},
 	})
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	shard, err := NewRedisShard(node, RedisShardConfig{
 		ClusterAddresses: []string{"127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003"},
 		IOTimeout:        10 * time.Second,
 		ConnectTimeout:   10 * time.Second,
 	})
 	require.NoError(t, err)
-	t.Cleanup(shard.Close)
+	addCleanup(t, shard.Close)
 	skipIfNoShardedPubSub(t, shard, "centrifuge-test-skip-probe-"+randString(4))
 	broker, err := NewRedisMapBroker(node, RedisMapBrokerConfig{
 		Prefix:                      prefix,
@@ -4684,7 +4684,7 @@ func testMapBrokerACLUserLimitedToPrefix(t *testing.T, conf RedisShardConfig) {
 		require.NoError(t, c.Do(ctx, c.B().AclSetuser().Username(user).Rule(
 			"on", ">"+password, "~"+prefix+"*", "&*", "+@all").Build()).Error())
 	}
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		for _, c := range nodes {
 			_ = c.Do(ctx, c.B().AclDeluser().Username(user).Build()).Error()
 		}
@@ -4709,8 +4709,8 @@ func testMapBrokerACLUserLimitedToPrefix(t *testing.T, conf RedisShardConfig) {
 	}
 	broker, err := NewRedisMapBroker(node, brokerConf)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = broker.Close(context.Background()) })
-	t.Cleanup(func() {
+	addCleanup(t, func() { _ = broker.Close(context.Background()) })
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		shard.Close()
 	})

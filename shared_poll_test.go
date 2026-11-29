@@ -1807,7 +1807,7 @@ func newTestNodeWithControllableBroker(t *testing.T, broker *controllableBroker,
 	err = node.Run()
 	require.NoError(t, err)
 
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 	return node

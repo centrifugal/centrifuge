@@ -20,7 +20,7 @@ func newTestMemoryMapBroker(tb testing.TB, n *Node) *MemoryMapBroker {
 	// Closed here, not by n.Shutdown: Shutdown closes the node's own map
 	// broker, which this one is not. Unclosed, its workers run until the
 	// process ends and keep it and its node in memory.
-	tb.Cleanup(func() {
+	addCleanup(tb, func() {
 		_ = e.Close(context.Background())
 		_ = n.Shutdown(context.Background())
 	})
@@ -987,8 +987,8 @@ func TestMemoryMapBroker_CleanupPreservesTags(t *testing.T) {
 	require.NoError(t, err)
 	err = broker.RegisterEventHandler(handler)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = broker.Close(context.Background()) })
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = broker.Close(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	ctx := context.Background()
 	channel := "test_cleanup_tags"
@@ -1940,8 +1940,8 @@ func TestMemoryMapBroker_Delta(t *testing.T) {
 	require.NoError(t, err)
 	err = e.RegisterEventHandler(handler)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = e.Close(context.Background()) })
-	t.Cleanup(func() {
+	addCleanup(t, func() { _ = e.Close(context.Background()) })
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -2261,8 +2261,8 @@ func TestMemoryMapBroker_ClientInfoDelivery(t *testing.T) {
 	require.NoError(t, err)
 	err = broker.RegisterEventHandler(handler)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = broker.Close(context.Background()) })
-	t.Cleanup(func() {
+	addCleanup(t, func() { _ = broker.Close(context.Background()) })
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 	})
 
@@ -3187,8 +3187,8 @@ func TestMemoryMapBroker_KeyTTLExpiration(t *testing.T) {
 	require.NoError(t, err)
 	err = e.RegisterEventHandler(handler)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = e.Close(context.Background()) })
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = e.Close(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	ctx := context.Background()
 	ch := "test_key_ttl"
@@ -3875,8 +3875,8 @@ func TestMemoryMapBroker_EventHandler(t *testing.T) {
 	require.NoError(t, err)
 	err = e.RegisterEventHandler(handler)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = e.Close(context.Background()) })
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = e.Close(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	ctx := context.Background()
 	ch := "test_event_handler"
@@ -4175,7 +4175,7 @@ func newMapBrokerNoOptions(t *testing.T) (*Node, *MemoryMapBroker) {
 	require.NoError(t, err)
 	require.NoError(t, broker.RegisterEventHandler(nil))
 	require.NoError(t, node.Run())
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = broker.Close(context.Background())
 		_ = node.Shutdown(context.Background())
 	})

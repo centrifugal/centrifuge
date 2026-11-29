@@ -72,7 +72,7 @@ func newLineageTestBrokerProbe(t *testing.T, tt lineageRedisTest, allowInfo bool
 	closeReplaced(node.broker)
 	node.SetBroker(b)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -524,7 +524,7 @@ func loadMarkerOnOtherPrimaries(t *testing.T, s *RedisShard, key, token string) 
 func TestRedisLineage_OffByDefault(t *testing.T) {
 	node := testNode(t)
 	b := NewTestRedisBroker(t, node, getUniquePrefix(), true, 6379)
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()); stopRedisBroker(b) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()); stopRedisBroker(b) })
 	s := b.shards[0].shard
 	ch := "lineage_off_" + randString(6)
 
@@ -577,7 +577,7 @@ func TestRedisLineage_StartupReport(t *testing.T) {
 			require.NoError(t, err)
 			node.SetBroker(b)
 			require.NoError(t, node.Run())
-			t.Cleanup(func() { _ = node.Shutdown(context.Background()); stopRedisBroker(b) })
+			addCleanup(t, func() { _ = node.Shutdown(context.Background()); stopRedisBroker(b) })
 
 			require.Eventually(t, func() bool {
 				mu.Lock()
@@ -703,7 +703,7 @@ func testLineageACLUserLimitedToPrefix(t *testing.T, tt lineageRedisTest, detect
 		require.NoError(t, c.Do(ctx, c.B().AclSetuser().Username(user).Rule(
 			"on", ">"+password, "~"+prefix+"*", "~", "&*", "+@all").Build()).Error())
 	}
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		for _, c := range lineagePrimaries(t, admin) {
 			_ = c.Do(ctx, c.B().AclDeluser().Username(user).Build()).Error()
 		}
@@ -729,7 +729,7 @@ func testLineageACLUserLimitedToPrefix(t *testing.T, tt lineageRedisTest, detect
 	closeReplaced(node.broker)
 	node.SetBroker(b)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -752,7 +752,7 @@ func testLineageACLUserLimitedToPrefix(t *testing.T, tt lineageRedisTest, detect
 	}
 	mb, err := NewRedisMapBroker(node, mapConf)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = mb.Close(context.Background()) })
+	addCleanup(t, func() { _ = mb.Close(context.Background()) })
 	_, err = mb.Publish(ctx, ch, "k", MapPublishOptions{Data: []byte("v")})
 	require.NoError(t, err)
 	state, err := mb.ReadState(ctx, ch, MapReadStateOptions{Limit: 100})
@@ -821,7 +821,7 @@ func TestRedisLineage_WithInfoAloneTurnsDetectionOn(t *testing.T) {
 	node := testNode(t)
 	s, err := NewRedisShard(node, testSingleRedisConf(6379))
 	require.NoError(t, err)
-	t.Cleanup(s.Close)
+	addCleanup(t, s.Close)
 
 	b, err := NewRedisBroker(node, RedisBrokerConfig{
 		Prefix:                   getUniquePrefix(),
@@ -829,7 +829,7 @@ func TestRedisLineage_WithInfoAloneTurnsDetectionOn(t *testing.T) {
 		DetectLostWritesWithInfo: true,
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = b.Close(context.Background()) })
+	addCleanup(t, func() { _ = b.Close(context.Background()) })
 	require.True(t, b.config.DetectLostWrites)
 	require.NotNil(t, b.watermarks)
 
@@ -839,7 +839,7 @@ func TestRedisLineage_WithInfoAloneTurnsDetectionOn(t *testing.T) {
 		DetectLostWritesWithInfo: true,
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	addCleanup(t, func() { _ = e.Close(context.Background()) })
 	require.True(t, e.conf.DetectLostWrites)
 	require.NotNil(t, e.watermarks)
 }

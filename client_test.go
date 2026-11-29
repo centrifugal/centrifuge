@@ -28,13 +28,13 @@ import (
 func setIsInTest(t testing.TB) {
 	prev := isInTest.Load()
 	isInTest.Store(true)
-	t.Cleanup(func() { isInTest.Store(prev) })
+	addCleanup(t, func() { isInTest.Store(prev) })
 }
 
 // setTestAtSyncPoint sets testAtSyncPoint for the test.
 func setTestAtSyncPoint(t testing.TB, f func(channel string)) {
 	testAtSyncPoint.Store(&f)
-	t.Cleanup(func() { testAtSyncPoint.Store(nil) })
+	addCleanup(t, func() { testAtSyncPoint.Store(nil) })
 }
 
 func newClient(tb testing.TB, ctx context.Context, n *Node, t Transport) (*Client, error) {
@@ -42,7 +42,7 @@ func newClient(tb testing.TB, ctx context.Context, n *Node, t Transport) (*Clien
 	if err != nil {
 		return nil, err
 	}
-	tb.Cleanup(func() { testClients.checkAtTestEnd(c) })
+	addCleanup(tb, func() { testClients.checkAtTestEnd(c) })
 	return c, nil
 }
 
@@ -6331,7 +6331,7 @@ func TestSubscribe_JoinLeaveWireOrderOnQuickDisconnect(t *testing.T) {
 		joinDelay:    30 * time.Millisecond,
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	node.OnConnecting(func(ctx context.Context, e ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{}, nil
@@ -6456,7 +6456,7 @@ func TestSubscribe_ReplyPrecedesSelfJoinOnJoinerWire(t *testing.T) {
 		joinDelay:    30 * time.Millisecond,
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	node.OnConnecting(func(ctx context.Context, e ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{}, nil
@@ -7788,7 +7788,7 @@ func TestClientConnectSubscriptionFailureCancelsBuffering(t *testing.T) {
 func TestClientUnsubscribeAfterSubscribeWaitTimeoutNoPush(t *testing.T) {
 	prevTimeout := subscribeInProgressTimeout.get()
 	subscribeInProgressTimeout.set(20 * time.Millisecond)
-	t.Cleanup(func() { subscribeInProgressTimeout.set(prevTimeout) })
+	addCleanup(t, func() { subscribeInProgressTimeout.set(prevTimeout) })
 
 	const ch = "timeout_unsubscribe"
 	node := defaultNodeNoHandlers()
@@ -7851,7 +7851,7 @@ func TestClientUnsubscribeAfterSubscribeWaitTimeoutNoPush(t *testing.T) {
 func TestClientMapSubscribeConcurrentUnsubscribeOrder(t *testing.T) {
 	setIsInTest(t)
 	testSyncPointDelay.Store(int64(time.Millisecond))
-	t.Cleanup(func() { testSyncPointDelay.Store(0) })
+	addCleanup(t, func() { testSyncPointDelay.Store(0) })
 
 	ch := testChannelRecoveryOrderingPrefix + "_map_unsubscribe"
 	node, err := New(Config{
@@ -7906,7 +7906,7 @@ func TestClientMapSubscribeConcurrentUnsubscribeOrder(t *testing.T) {
 		}
 	}
 	testAfterMapCommit.Store(&afterCommit)
-	t.Cleanup(func() { testAfterMapCommit.Store(nil) })
+	addCleanup(t, func() { testAfterMapCommit.Store(nil) })
 
 	require.NoError(t, client.handleSubscribe(&protocol.SubscribeRequest{
 		Channel: ch, Type: int32(SubscriptionTypeMap), Phase: MapPhaseLive,
@@ -7944,7 +7944,7 @@ func TestClientMapSubscribeConcurrentUnsubscribeOrder(t *testing.T) {
 func TestClientMapSubscribeUnsubscribeAfterCommitOrder(t *testing.T) {
 	setIsInTest(t)
 	testSyncPointDelay.Store(int64(time.Millisecond))
-	t.Cleanup(func() { testSyncPointDelay.Store(0) })
+	addCleanup(t, func() { testSyncPointDelay.Store(0) })
 
 	ch := testChannelRecoveryOrderingPrefix + "_map_unsubscribe_after_commit"
 	node, err := New(Config{
@@ -7990,7 +7990,7 @@ func TestClientMapSubscribeUnsubscribeAfterCommitOrder(t *testing.T) {
 		}
 	}
 	testAfterMapCommit.Store(&afterCommit)
-	t.Cleanup(func() { testAfterMapCommit.Store(nil) })
+	addCleanup(t, func() { testAfterMapCommit.Store(nil) })
 
 	require.NoError(t, client.handleSubscribe(&protocol.SubscribeRequest{
 		Channel: ch, Type: int32(SubscriptionTypeMap), Phase: MapPhaseLive,
@@ -8257,7 +8257,7 @@ func (b *laggingMapBroker) RegisterEventHandler(h BrokerEventHandler) error {
 func TestClientRecoveryResubscribeContinuity(t *testing.T) {
 	setIsInTest(t)
 	testSyncPointDelay.Store(int64(time.Millisecond))
-	t.Cleanup(func() { testSyncPointDelay.Store(0) })
+	addCleanup(t, func() { testSyncPointDelay.Store(0) })
 
 	for _, kind := range []string{"stream", "map", "connect"} {
 		for _, delivery := range []string{"direct", "lagging"} {
@@ -9304,7 +9304,7 @@ func testMapEphemeralQueuesPublicationsDuringSubscribe(t *testing.T, route strin
 		}
 	}
 	testAfterMapCommit.Store(&afterCommit)
-	t.Cleanup(func() { testAfterMapCommit.Store(nil) })
+	addCleanup(t, func() { testAfterMapCommit.Store(nil) })
 
 	armed.Store(true)
 	req := &protocol.SubscribeRequest{Channel: ch, Type: int32(SubscriptionTypeMap), Phase: MapPhaseLive}
@@ -9409,7 +9409,7 @@ func newHoldJoinNode(t *testing.T) (*Node, *holdJoinBroker) {
 		return SharedPollResult{}, nil
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	return node, broker
 }
 
@@ -9560,7 +9560,7 @@ func TestJoinLeaveOrder_ServerSideSubscribeWithoutPush(t *testing.T) {
 			close(broker.releaseJoin)
 			node.SetBroker(broker)
 			require.NoError(t, node.Run())
-			t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+			addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 			ctx, cancelFn := context.WithCancel(context.Background())
 			transport := newTestTransport(cancelFn)
@@ -9760,10 +9760,10 @@ func TestJoinLeaveOrder_ResubscribeWaitsForLeave(t *testing.T) {
 	broker := &holdLeaveBroker{MemoryBroker: memBroker, leaveEntered: make(chan struct{}), releaseLeave: make(chan struct{})}
 	node.SetBroker(broker)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(broker.releaseLeave) }) }
-	t.Cleanup(release)
+	addCleanup(t, release)
 
 	client := newTestConnectedClientV2(t, node, "user1")
 	opts := []SubscribeOption{WithEmitJoinLeave(true), WithEmitPresence(true)}
@@ -9829,7 +9829,7 @@ func TestJoinLeaveOrder_PresenceTickAfterResubscribeWithoutPresence(t *testing.T
 		})
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	client := newTestConnectedClientV2(t, node, "user1")
 	subscribeClientV2(t, client, "ch")
@@ -9885,7 +9885,7 @@ func TestJoinLeaveOrder_CloseDuringSlowMapGoLive(t *testing.T) {
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
 	require.NoError(t, mapBroker.RegisterEventHandler(nil))
-	t.Cleanup(func() { _ = mapBroker.Close(context.Background()) })
+	addCleanup(t, func() { _ = mapBroker.Close(context.Background()) })
 	node.SetMapBroker(&slowPresenceMapBroker{MemoryMapBroker: mapBroker, delay: subscribeInProgressTimeout.get() + 500*time.Millisecond})
 	unsubscribed := make(chan UnsubscribeEvent, 1)
 	disconnected := make(chan struct{})
@@ -9901,7 +9901,7 @@ func TestJoinLeaveOrder_CloseDuringSlowMapGoLive(t *testing.T) {
 		})
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	_, err = mapBroker.Publish(context.Background(), "ch", "key1", MapPublishOptions{Data: []byte(`{}`)})
 	require.NoError(t, err)
 
@@ -9987,7 +9987,7 @@ func TestJoinLeaveOrder_CloseDuringMapClientPresenceAdd(t *testing.T) {
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
 	require.NoError(t, mapBroker.RegisterEventHandler(nil))
-	t.Cleanup(func() { _ = mapBroker.Close(context.Background()) })
+	addCleanup(t, func() { _ = mapBroker.Close(context.Background()) })
 	broker := &lateApplyPresenceMapBroker{MemoryMapBroker: mapBroker, delay: 200 * time.Millisecond, entered: make(chan struct{}), applied: make(chan struct{})}
 	node.SetMapBroker(broker)
 	node.OnConnect(func(client *Client) {
@@ -9996,7 +9996,7 @@ func TestJoinLeaveOrder_CloseDuringMapClientPresenceAdd(t *testing.T) {
 		})
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	transport := newTestTransport(cancel)
@@ -10059,7 +10059,7 @@ func TestJoinLeaveOrder_PresenceTickDuringResubscribe(t *testing.T) {
 				})
 			})
 			require.NoError(t, node.Run())
-			t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+			addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 			client := newTestConnectedClientV2(t, node, "user1")
 			subscribeClientV2(t, client, "ch")
@@ -10145,9 +10145,9 @@ func TestJoinLeaveOrder_ResubscribeWaitsForTickPresenceRemoval(t *testing.T) {
 	node.SetPresenceManager(presenceManager)
 	node.OnConnect(func(client *Client) {})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
-	t.Cleanup(func() { close(presenceManager.release) }) // Releases a held call if the test fails.
+	addCleanup(t, func() { close(presenceManager.release) }) // Releases a held call if the test fails.
 	client := newTestConnectedClientV2(t, node, "u")
 	require.NoError(t, client.Subscribe("ch", WithEmitPresence(true)))
 

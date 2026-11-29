@@ -107,13 +107,13 @@ func TestRedisLineage_ReplacedTokensExchanged(t *testing.T) {
 	prefix := getUniquePrefix()
 	n1 := testNode(t)
 	b1 := newDetectingTestRedisBroker(t, n1, prefix)
-	t.Cleanup(func() { _ = n1.Shutdown(context.Background()); stopRedisBroker(b1) })
+	addCleanup(t, func() { _ = n1.Shutdown(context.Background()); stopRedisBroker(b1) })
 	token := "gexchanged" + randString(6)
 	n1.lineageLeft.add(token)
 
 	n2 := testNode(t)
 	b2 := newDetectingTestRedisBroker(t, n2, prefix)
-	t.Cleanup(func() { _ = n2.Shutdown(context.Background()); stopRedisBroker(b2) })
+	addCleanup(t, func() { _ = n2.Shutdown(context.Background()); stopRedisBroker(b2) })
 	require.Eventually(t, func() bool { return n2.lineageLeft.has(token) }, 10*time.Second, 20*time.Millisecond)
 }
 
@@ -247,7 +247,7 @@ func TestRedisLineage_LoadSHA1(t *testing.T) {
 	closeReplaced(node.broker)
 	node.SetBroker(b)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()); stopRedisBroker(b) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()); stopRedisBroker(b) })
 
 	ch := "lineage_fips_" + randString(6)
 	before := lineagePublish(t, b, ch, 2)
@@ -275,7 +275,7 @@ func setLineageProbeInterval(t *testing.T, d time.Duration) {
 	t.Helper()
 	prev := lineageProbeInterval()
 	lineageProbeIntervalNs.Store(int64(d))
-	t.Cleanup(func() { lineageProbeIntervalNs.Store(int64(prev)) })
+	addCleanup(t, func() { lineageProbeIntervalNs.Store(int64(prev)) })
 }
 
 // newDetectingTestRedisBroker is NewTestRedisBroker (streams, port 6379) with

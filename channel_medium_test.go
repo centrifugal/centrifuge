@@ -631,7 +631,7 @@ func newSharedSyncTest(t *testing.T, isMap bool) *sharedSyncTest {
 	t.Helper()
 	s := &sharedSyncTest{t: t, isMap: isMap, now: time.Now(), top: StreamPosition{Offset: 2, Epoch: "e"}}
 	s.node = defaultTestNode()
-	t.Cleanup(func() { _ = s.node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = s.node.Shutdown(context.Background()) })
 	if isMap {
 		mapBroker, err := NewMemoryMapBroker(s.node, MemoryMapBrokerConfig{})
 		require.NoError(t, err)
