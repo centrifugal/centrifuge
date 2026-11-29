@@ -1,9 +1,11 @@
 package centrifuge
 
 import (
+	"context"
 	"errors"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/centrifugal/centrifuge/internal/timers"
@@ -28,6 +30,19 @@ type ChannelMediumOptions struct {
 	// medium is not used for sync – in that case each individual connection syncs position independently.
 	SharedPositionSync bool
 
+	// GapRepair makes the medium fill a gap in the channel's offsets from history before subscribers see
+	// it. A node may lose PUB/SUB messages while the history still has them: its broker connection dropped
+	// for a moment, or the broker cut off a slow PUB/SUB connection. Without repair every positioned
+	// subscriber of the channel on the node then gets insufficient state and resubscribes. With it the node
+	// reads the missing publications once for the channel and broadcasts them in order before the
+	// publication which showed the gap. Publications coming meanwhile wait for the repair, and position
+	// checks of the channel's subscriptions are put off. When history can't fill the gap (another epoch,
+	// trimmed past it, the read failed or took longer than a second, too long a gap, or too many
+	// publications came meanwhile), the waiting publications are broadcast as they came, and subscribers
+	// get insufficient state as without repair. Costs nothing until a gap: one offset comparison per
+	// publication.
+	GapRepair bool
+
 	// EnableQueue for incoming publications. This can be useful to reduce PUB/SUB message processing time
 	// (as we put it into a single medium layer queue instead of each individual connection queue), reduce
 	// channel broadcast contention (when one channel waits for broadcast of another channel to finish),
@@ -46,11 +61,23 @@ type ChannelMediumOptions struct {
 	// enabled, as we can not afford delays during broadcast from the PUB/SUB layer. BroadcastDelay must not be
 	// used in channels with positioning/recovery on since it skips publications.
 	broadcastDelay time.Duration
+
+	// Gap repair limits, zero means the default: the longest gap repaired, how many publications may
+	// wait for a repair, and how long they may wait.
+	gapRepairMaxPublications int
+	gapRepairMaxPending      int
+	gapRepairTimeout         time.Duration
 }
 
 func (o ChannelMediumOptions) isMediumEnabled() bool {
-	return o.SharedPositionSync || o.KeepLatestPublication || o.enableQueue || o.broadcastDelay > 0
+	return o.SharedPositionSync || o.KeepLatestPublication || o.GapRepair || o.enableQueue || o.broadcastDelay > 0
 }
+
+const (
+	defaultGapRepairMaxPublications = 256
+	defaultGapRepairMaxPending      = 4096
+	defaultGapRepairTimeout         = time.Second
+)
 
 // channelMedium is initialized when first subscriber comes into channel, and dropped as soon as last
 // subscriber leaves the channel on the Node.
@@ -75,6 +102,24 @@ type channelMedium struct {
 	// connections are compared with it until the next check.
 	verifiedTop    StreamPosition
 	hasVerifiedTop bool
+
+	// Gap repair state, guarded by broadcastMu. lastPosition is the position of the latest
+	// publication broadcast, if hasLastPosition.
+	lastPosition    StreamPosition
+	hasLastPosition bool
+	repairing       bool
+	repairGen       uint64
+	repairTimer     *time.Timer
+	// pending are the publications waiting for the repair, the first one showed the gap.
+	pending []queuedPub
+	// repairSeq is incremented when a repair starts and when it ends: it is odd
+	// while one runs. Position checks read it without broadcastMu.
+	repairSeq atomic.Uint64
+	// History meta TTLs for repair reads, guarded by mu: the longest one channel subscriptions
+	// use, so that a repair read never shortens the meta's expiration.
+	metaTTL        time.Duration
+	metaTTLInitial time.Duration
+
 	// nowFn is the clock used by this medium. Defaults to time.Now in
 	// newChannelMedium; tests override it on the medium instance instead of
 	// mutating a package-level variable (which races with parallel readers).
@@ -85,11 +130,17 @@ type nodeSubset interface {
 	handlePublication(ch string, sp StreamPosition, pub, prevPub *Publication, localPrevPub *Publication) error
 	streamTop(ch string, historyMetaTTL, historyMetaTTLInitial time.Duration) (StreamPosition, error)
 	mapStreamTop(ch string) (StreamPosition, error)
+	// readStreamSince reads at most limit publications after since, and the stream top.
+	readStreamSince(ctx context.Context, ch string, isMap bool, since StreamPosition, limit int, historyMetaTTL, historyMetaTTLInitial time.Duration) ([]*Publication, StreamPosition, error)
+	incGapRepair(ch string, result string, publications int)
 }
 
 func newChannelMedium(channel string, node nodeSubset, options ChannelMediumOptions) (*channelMedium, error) {
 	if options.broadcastDelay > 0 && !options.enableQueue {
 		return nil, errors.New("broadcast delay can only be used with queue enabled")
+	}
+	if options.GapRepair && options.enableQueue {
+		return nil, errors.New("gap repair can't be used with queue enabled")
 	}
 	c := &channelMedium{
 		channel: channel,
@@ -137,6 +188,10 @@ func (c *channelMedium) broadcastPublication(pub *Publication, sp StreamPosition
 	} else {
 		c.broadcastMu.Lock()
 		defer c.broadcastMu.Unlock()
+		if c.options.GapRepair {
+			c.deliverLocked(bp)
+			return
+		}
 		c.broadcast(bp)
 	}
 }
@@ -152,6 +207,10 @@ func (c *channelMedium) broadcastInsufficientState() {
 	} else {
 		c.broadcastMu.Lock()
 		defer c.broadcastMu.Unlock()
+		if c.options.GapRepair {
+			c.deliverLocked(bp)
+			return
+		}
 		c.broadcast(bp)
 	}
 }
@@ -251,6 +310,11 @@ var errPositionNotChecked = errors.New("position not checked")
 //   - ahead or in another epoch can't be decided without reading again. While that read is in flight, or
 //     if it fails, there is no verified top, so such positions do not multiply reads.
 func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time.Duration, clientPosition StreamPosition, checkDelay time.Duration) (bool, error) {
+	repairSeq, repairing := c.repairState()
+	if repairing {
+		// The stream has publications the repair holds: nothing to compare yet.
+		return false, errPositionNotChecked
+	}
 	nowUnixNano := c.nowFn().UnixNano()
 	c.mu.Lock()
 	if nowUnixNano-c.positionCheckTime < checkDelay.Nanoseconds() {
@@ -274,6 +338,10 @@ func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time
 		return false, err
 	}
 	if !validPosition {
+		if c.repairedSince(repairSeq) {
+			// A gap showed during the read: the top it got may be held by the repair.
+			return false, errPositionNotChecked
+		}
 		c.broadcastInsufficientState()
 		return false, nil
 	}

@@ -28,6 +28,21 @@ type mockNode struct {
 	handlePublicationFunc func(channel string, sp StreamPosition, pub, prevPub, localPrevPub *Publication) error
 	streamTopFunc         func(ch string, historyMetaTTL time.Duration) (StreamPosition, error)
 	mapStreamTopFunc      func(ch string) (StreamPosition, error)
+	readStreamSinceFunc   func(ctx context.Context, ch string, since StreamPosition, limit int) ([]*Publication, StreamPosition, error)
+	gapRepairFunc         func(result string, publications int)
+}
+
+func (m *mockNode) readStreamSince(ctx context.Context, ch string, _ bool, since StreamPosition, limit int, _, _ time.Duration) ([]*Publication, StreamPosition, error) {
+	if m.readStreamSinceFunc != nil {
+		return m.readStreamSinceFunc(ctx, ch, since, limit)
+	}
+	return nil, StreamPosition{}, errors.New("not implemented")
+}
+
+func (m *mockNode) incGapRepair(_ string, result string, publications int) {
+	if m.gapRepairFunc != nil {
+		m.gapRepairFunc(result, publications)
+	}
 }
 
 func (m *mockNode) handlePublication(channel string, sp StreamPosition, pub, prevPub, localPrevPub *Publication) error {

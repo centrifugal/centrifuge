@@ -5290,6 +5290,9 @@ func (c *Client) subscribeCmd(req *protocol.SubscribeRequest, reply SubscribeRep
 		c.mu.Unlock()
 	}
 	chanID, err := c.node.addSubscription(channel, sub)
+	if err == nil {
+		c.node.observeHistoryMetaTTL(channel, reply.Options.HistoryMetaTTL, reply.Options.HistoryMetaTTLInitial)
+	}
 	if err != nil {
 		c.node.logger.log(newErrorLogEntry(err, "error adding subscription", map[string]any{"channel": channel, "user": c.user, "client": c.uid, "error": err.Error()}))
 		c.pubSubSync.CancelBuffering(pubSubBuf)

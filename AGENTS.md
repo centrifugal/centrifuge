@@ -20,3 +20,9 @@ All buffers of a client share one limit, `ClientQueueMaxSize`, counted separatel
 Nothing of the channel goes to the client before its result, and nothing of an unsubscribe before the result and recovered publications. Recovered publications are always delivered.
 
 Guarded by `TestClientRecovery*`, `TestClientRecoveringSubscribeFailureCancelsBuffering`, the leak check in `TestMain` and `internal/recovery` tests.
+
+## Gap repair (`channel_medium_gap_repair.go`)
+
+`ChannelMediumOptions.GapRepair` fills a gap in a channel's offsets on the node from history, before subscribers see it. The history read runs in its own goroutine and never under `broadcastMu`: the broker's goroutine only queues the channel's publications while a repair runs. Every way a repair ends (failed read, timeout, too many waiting, medium closed) broadcasts the waiting publications as they came, or drops them when the medium is closed, so subscribers fall back to insufficient state exactly as without repair. Repair reads use the longest history meta TTL of the channel's subscriptions, as a read sets the meta's expiration.
+
+Position checks (per client, or shared with `SharedPositionSync`) read a stream top which already has the publications a repair holds: they are put off (`errPositionNotChecked`) while a repair runs, or if one started or ended during their read (`repairSeq`, odd while repairing). Otherwise a shared check marks every subscriber of the channel. Guarded by `TestGapRepair*` and `TestNodeReadStreamSince`.
