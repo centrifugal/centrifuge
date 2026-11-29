@@ -12,6 +12,10 @@ type Item struct {
 	Channel   string
 	Key       string
 	FrameType protocol.FrameType
+	// PubTime is the time of the publication Data carries, as Unix timestamp
+	// milliseconds (see Publication.Time). Zero if Data is not a live publication
+	// or its time is unknown.
+	PubTime int64
 }
 
 // Queue is an unbounded queue of Item.

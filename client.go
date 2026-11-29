@@ -776,11 +776,26 @@ func (c *Client) closeStale() {
 }
 
 func (c *Client) writeEncodedPushData(data []byte, ch string, key string, frameType protocol.FrameType, batchConfig ChannelBatchConfig) error {
-	item := queue.Item{
+	return c.writeQueueItem(queue.Item{
 		Data:      data,
 		Key:       key,
 		FrameType: frameType,
-	}
+	}, ch, batchConfig)
+}
+
+// writeEncodedPublicationData writes a live publication push. pubTime is the
+// publication time (Publication.Time), used to observe the publication write lag
+// once the push is written to the transport.
+func (c *Client) writeEncodedPublicationData(data []byte, ch string, key string, pubTime int64, batchConfig ChannelBatchConfig) error {
+	return c.writeQueueItem(queue.Item{
+		Data:      data,
+		Key:       key,
+		FrameType: protocol.FrameTypePushPublication,
+		PubTime:   pubTime,
+	}, ch, batchConfig)
+}
+
+func (c *Client) writeQueueItem(item queue.Item, ch string, batchConfig ChannelBatchConfig) error {
 	if c.node.config.Metrics.GetChannelNamespaceLabel != nil {
 		item.Channel = ch
 	}
@@ -4427,14 +4442,18 @@ func (c *Client) startWriter(batchDelay time.Duration, maxMessagesInFrame int, q
 				c.node.metrics.incTransportMessagesSent(c.transport.Name(), item.FrameType, item.Channel, len(item.Data), c)
 
 				if c.node.clientEvents.transportWriteHandler != nil {
-					pass := c.node.clientEvents.transportWriteHandler(c, TransportWriteEvent(item))
+					pass := c.node.clientEvents.transportWriteHandler(c, transportWriteEventFromItem(item))
 					if !pass {
 						return nil
 					}
 				}
 				writeMu.Lock()
 				defer writeMu.Unlock()
-				if err := c.transport.Write(item.Data); err != nil {
+				err := c.transport.Write(item.Data)
+				if err == nil && item.PubTime > 0 && c.node.metrics.publicationWriteLagEnabled() {
+					c.node.metrics.observePublicationWriteLag(c.transport.Name(), item.Channel, item.PubTime, time.Now().UnixMilli())
+				}
+				if err != nil {
 					if c.node.logger.enabled(LogLevelTrace) {
 						c.node.logger.log(newLogEntry(LogLevelTrace, "client write failed", map[string]any{"client": c.uid, "user": c.user, "error": err.Error()}))
 					}
@@ -4465,8 +4484,11 @@ func (c *Client) startWriter(batchDelay time.Duration, maxMessagesInFrame int, q
 
 				for i := 0; i < len(items); i++ {
 					if c.node.clientEvents.transportWriteHandler != nil {
-						pass := c.node.clientEvents.transportWriteHandler(c, TransportWriteEvent(items[i]))
+						pass := c.node.clientEvents.transportWriteHandler(c, transportWriteEventFromItem(items[i]))
 						if !pass {
+							// Not written: keep it out of the publication write lag
+							// observed below. items is the writer's own buffer.
+							items[i].PubTime = 0
 							continue
 						}
 					}
@@ -4516,6 +4538,9 @@ func (c *Client) startWriter(batchDelay time.Duration, maxMessagesInFrame int, q
 					}
 					return err
 				}
+				if c.node.metrics.publicationWriteLagEnabled() {
+					c.observePublicationWriteLag(transportName, items)
+				}
 				return nil
 			},
 		}
@@ -4532,6 +4557,30 @@ func (c *Client) startWriter(batchDelay time.Duration, maxMessagesInFrame int, q
 			c.perChannelWriter = newPerChannelWriter(c.writeQueueItems)
 		}
 	})
+}
+
+// observePublicationWriteLag observes the publication write lag of the live
+// publications in items, written to the transport in one call.
+func (c *Client) observePublicationWriteLag(transportName string, items []queue.Item) {
+	var nowMilli int64
+	for i := range items {
+		if items[i].PubTime <= 0 {
+			continue
+		}
+		if nowMilli == 0 {
+			nowMilli = time.Now().UnixMilli()
+		}
+		c.node.metrics.observePublicationWriteLag(transportName, items[i].Channel, items[i].PubTime, nowMilli)
+	}
+}
+
+func transportWriteEventFromItem(item queue.Item) TransportWriteEvent {
+	return TransportWriteEvent{
+		Data:      item.Data,
+		Channel:   item.Channel,
+		Key:       item.Key,
+		FrameType: item.FrameType,
+	}
 }
 
 func (c *Client) releaseConnectCommandReply(reply *protocol.Reply) {
@@ -5819,7 +5868,7 @@ func (c *Client) writePublicationUpdatePosition(
 	if c.node.logEnabled(LogLevelTrace) {
 		c.traceOutPush(&protocol.Push{Channel: ch, Pub: pub})
 	}
-	return c.writeEncodedPushData(data, ch, pub.Key, protocol.FrameTypePushPublication, batchConfig)
+	return c.writeEncodedPublicationData(data, ch, pub.Key, prep.pubTime, batchConfig)
 }
 
 // publicationDataUpdatePositionLocked checks a publication against the
@@ -6010,7 +6059,7 @@ func (c *Client) writeOffsetlessPublication(ch string, pub *protocol.Publication
 			if c.node.logEnabled(LogLevelTrace) {
 				c.traceOutPush(&protocol.Push{Channel: ch, Pub: pub})
 			}
-			return c.writeEncodedPushData(prep.localDeltaData, ch, pub.Key, protocol.FrameTypePushPublication, batchConfig)
+			return c.writeEncodedPublicationData(prep.localDeltaData, ch, pub.Key, prep.pubTime, batchConfig)
 		}
 		// Set flagDeltaAllowed so subsequent pubs use delta.
 		c.mu.Lock()
@@ -6024,7 +6073,7 @@ func (c *Client) writeOffsetlessPublication(ch string, pub *protocol.Publication
 	if c.node.logEnabled(LogLevelTrace) {
 		c.traceOutPush(&protocol.Push{Channel: ch, Pub: pub})
 	}
-	return c.writeEncodedPushData(prep.fullData, ch, pub.Key, protocol.FrameTypePushPublication, batchConfig)
+	return c.writeEncodedPublicationData(prep.fullData, ch, pub.Key, prep.pubTime, batchConfig)
 }
 
 // pendingPublication is a publication queued between the sync point of a
@@ -6051,7 +6100,7 @@ func (c *Client) writePendingPublication(q pendingPublication) {
 	c.mu.Lock()
 	data, ok := c.publicationDataUpdatePositionLocked(q.channel, q.pub, q.prep, q.sp, q.maxLagExceeded, q.nowUnix)
 	if ok {
-		_ = c.writeEncodedPushData(data, q.channel, q.pub.Key, protocol.FrameTypePushPublication, q.batchConfig)
+		_ = c.writeEncodedPublicationData(data, q.channel, q.pub.Key, q.prep.pubTime, q.batchConfig)
 	}
 	c.mu.Unlock()
 	if ok && c.node.logEnabled(LogLevelTrace) {
