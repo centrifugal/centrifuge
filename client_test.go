@@ -28,36 +28,49 @@ import (
 func setIsInTest(t testing.TB) {
 	prev := isInTest.Load()
 	isInTest.Store(true)
-	t.Cleanup(func() { isInTest.Store(prev) })
+	addCleanup(t, func() { isInTest.Store(prev) })
 }
 
 // setTestAtSyncPoint sets testAtSyncPoint for the test.
 func setTestAtSyncPoint(t testing.TB, f func(channel string)) {
 	testAtSyncPoint.Store(&f)
-	t.Cleanup(func() { testAtSyncPoint.Store(nil) })
+	addCleanup(t, func() { testAtSyncPoint.Store(nil) })
 }
 
-func newClient(ctx context.Context, n *Node, t Transport) (*Client, error) {
+func newClient(tb testing.TB, ctx context.Context, n *Node, t Transport) (*Client, error) {
 	c, _, err := NewClient(ctx, n, t)
 	if err != nil {
 		return nil, err
 	}
-	testClients.add(c)
+	addCleanup(tb, func() { testClients.checkAtTestEnd(c) })
 	return c, nil
 }
 
-// testClients are the clients made by the tests, see TestMain.
+// testClients keeps the clients which still had a recovery buffer when their
+// test ended, see TestMain.
 var testClients clientRegistry
 
+// clientRegistry keeps only those clients: holding every client the tests make
+// would keep each one's node in memory until the process ends, gigabytes under
+// -race.
 type clientRegistry struct {
 	mu      sync.Mutex
 	clients []*Client
 }
 
-func (r *clientRegistry) add(c *Client) {
+// checkAtTestEnd keeps c for the check in TestMain if it still has a recovery
+// buffer: a subscribe may still be ending when its test ends.
+func (r *clientRegistry) checkAtTestEnd(c *Client) {
+	if !hasRecoveryBuffer(c) {
+		return
+	}
 	r.mu.Lock()
 	r.clients = append(r.clients, c)
 	r.mu.Unlock()
+}
+
+func hasRecoveryBuffer(c *Client) bool {
+	return c.pubSubSync.Buffering() || c.pubSubSync.Held() != 0
 }
 
 // withLeakedRecoveryBuffers returns the clients which still have a recovery buffer
@@ -69,7 +82,7 @@ func (r *clientRegistry) withLeakedRecoveryBuffers() []*Client {
 	defer r.mu.Unlock()
 	var leaked []*Client
 	for _, c := range r.clients {
-		if c.pubSubSync.Buffering() || c.pubSubSync.Held() != 0 {
+		if hasRecoveryBuffer(c) {
 			leaked = append(leaked, c)
 		}
 	}
@@ -147,9 +160,9 @@ func TestSetCredentials(t *testing.T) {
 
 func TestNewClient(t *testing.T) {
 	t.Parallel()
-	node := defaultTestNode()
+	node := defaultTestNodeT(t)
 	transport := newTestTransport(func() {})
-	client, err := newClient(context.Background(), node, transport)
+	client, err := newClient(t, context.Background(), node, transport)
 	require.NoError(t, err)
 	require.NotNil(t, client)
 }
@@ -159,7 +172,7 @@ func TestClientInitialState(t *testing.T) {
 	node := defaultTestNode()
 	defer func() { _ = node.Shutdown(context.Background()) }()
 	transport := newTestTransport(func() {})
-	client, _ := newClient(context.Background(), node, transport)
+	client, _ := newClient(t, context.Background(), node, transport)
 	require.Equal(t, client.uid, client.ID())
 	require.NotNil(t, "", client.user)
 	require.Equal(t, 0, len(client.Channels()))
@@ -174,7 +187,7 @@ func TestClientClosedState(t *testing.T) {
 	node := defaultTestNode()
 	defer func() { _ = node.Shutdown(context.Background()) }()
 	transport := newTestTransport(func() {})
-	client, _ := newClient(context.Background(), node, transport)
+	client, _ := newClient(t, context.Background(), node, transport)
 	err := client.close(DisconnectForceNoReconnect)
 	require.NoError(t, err)
 	require.True(t, client.status == statusClosed)
@@ -186,10 +199,10 @@ func TestClientTimer(t *testing.T) {
 	node.config.ClientStaleCloseDelay = 25 * time.Second
 	defer func() { _ = node.Shutdown(context.Background()) }()
 	transport := newTestTransport(func() {})
-	client, _ := newClient(context.Background(), node, transport)
+	client, _ := newClient(t, context.Background(), node, transport)
 	require.NotNil(t, client.timer)
 	node.config.ClientStaleCloseDelay = 0
-	client, _ = newClient(context.Background(), node, transport)
+	client, _ = newClient(t, context.Background(), node, transport)
 	require.Nil(t, client.timer)
 }
 
@@ -221,7 +234,7 @@ func TestClientTimerSchedule(t *testing.T) {
 	node := defaultTestNode()
 	defer func() { _ = node.Shutdown(context.Background()) }()
 	transport := newTestTransport(func() {})
-	client, _ := newClient(context.Background(), node, transport)
+	client, _ := newClient(t, context.Background(), node, transport)
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	client.nextExpire = time.Now().Add(5 * time.Second).UnixNano()
@@ -348,7 +361,7 @@ func TestClientConnectNoCredentialsNoToken(t *testing.T) {
 	node := defaultTestNode()
 	defer func() { _ = node.Shutdown(context.Background()) }()
 	transport := newTestTransport(func() {})
-	client, _ := newClient(context.Background(), node, transport)
+	client, _ := newClient(t, context.Background(), node, transport)
 	rwWrapper := testReplyWriterWrapper()
 	err := client.connectCmd(&protocol.ConnectRequest{}, &protocol.Command{}, time.Now(), rwWrapper.rw)
 	require.Equal(t, DisconnectBadRequest, err)
@@ -366,7 +379,7 @@ func TestClientConnectContextCredentials(t *testing.T) {
 		UserID:   "42",
 		ExpireAt: time.Now().Unix() + 60,
 	})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	rwWrapper := testReplyWriterWrapper()
 	err := client.connectCmd(&protocol.ConnectRequest{}, &protocol.Command{}, time.Now(), rwWrapper.rw)
@@ -398,7 +411,7 @@ func TestClientRefreshHandlerClosingExpiredClient(t *testing.T) {
 		UserID:   "42",
 		ExpireAt: time.Now().Unix() + 60,
 	})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	rwWrapper := testReplyWriterWrapper()
 	err := client.connectCmd(&protocol.ConnectRequest{}, &protocol.Command{}, time.Now(), rwWrapper.rw)
@@ -419,7 +432,7 @@ func TestClientRefreshHandlerProlongsClientSession(t *testing.T) {
 		UserID:   "42",
 		ExpireAt: time.Now().Unix() + 60,
 	})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	expireAt := time.Now().Unix() + 60
 
@@ -450,7 +463,7 @@ func TestClientConnectWithExpiredContextCredentials(t *testing.T) {
 		UserID:   "42",
 		ExpireAt: time.Now().Unix() - 60,
 	})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	node.OnConnect(func(client *Client) {
 		client.OnRefresh(func(_ RefreshEvent, cb RefreshCallback) {
@@ -1374,7 +1387,7 @@ func TestClientSubscribeNoChannelContext(t *testing.T) {
 	transport.sink = make(chan []byte, 100)
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	connectClientV2(t, client)
 
@@ -1394,7 +1407,7 @@ func TestClientSubscribeReceivePublication(t *testing.T) {
 	transport.sink = make(chan []byte, 100)
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	connectClientV2(t, client)
 
@@ -1439,7 +1452,7 @@ func TestClientSubscribeReceivePublicationWithoutOffsetAfterReply(t *testing.T) 
 			transport := newTestTransport(func() {})
 			transport.sink = make(chan []byte, 100)
 			newCtx := SetCredentials(context.Background(), &Credentials{UserID: "42"})
-			client, _ := newClient(newCtx, node, transport)
+			client, _ := newClient(t, newCtx, node, transport)
 			connectClientV2(t, client)
 
 			rw := &replyWriter{write: func(rep *protocol.Reply) {
@@ -1477,7 +1490,7 @@ func TestClientSubscribeReceivePublicationWithOffset(t *testing.T) {
 	transport.sink = make(chan []byte, 100)
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	connectClientV2(t, client)
 
@@ -1549,11 +1562,11 @@ func TestUserConnectionLimit(t *testing.T) {
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
 
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 	connectClientV2(t, client)
 
 	rwWrapper := testReplyWriterWrapper()
-	anotherClient, _ := newClient(newCtx, node, transport)
+	anotherClient, _ := newClient(t, newCtx, node, transport)
 	err := anotherClient.connectCmd(&protocol.ConnectRequest{}, &protocol.Command{}, time.Now(), rwWrapper.rw)
 	require.Equal(t, DisconnectConnectionLimit, err)
 }
@@ -1686,7 +1699,7 @@ func TestServerSideSubscriptionsNilSubRequest(t *testing.T) {
 	})
 	transport := newTestTransport(func() {})
 	transport.sink = make(chan []byte, 100)
-	client, err := newClient(context.Background(), node, transport)
+	client, err := newClient(t, context.Background(), node, transport)
 	require.NoError(t, err)
 
 	cmd, err := protocol.NewJSONCommandDecoder([]byte(`{"id":1,"connect":{"subs":{"server-side-1":null}}}`)).Decode()
@@ -1732,7 +1745,7 @@ func TestServerSideSubscriptions(t *testing.T) {
 			transport.sink = make(chan []byte, 100)
 			ctx := context.Background()
 			newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-			client, _ := newClient(newCtx, node, transport)
+			client, _ := newClient(t, newCtx, node, transport)
 			if !tt.Unidirectional {
 				connectClientV2(t, client)
 			} else {
@@ -1813,7 +1826,7 @@ func TestServerSideSubscriptionServerInitiatedCacheRecovery(t *testing.T) {
 
 	transport := newTestTransport(func() {})
 	ctx := SetCredentials(context.Background(), &Credentials{UserID: "42"})
-	client, _ := newClient(ctx, node, transport)
+	client, _ := newClient(t, ctx, node, transport)
 
 	rwWrapper := testReplyWriterWrapper()
 	// Note: no Subs in the connect request - the client does not request recovery.
@@ -1853,7 +1866,7 @@ func TestServerSideSubscriptionForcedCacheRecoveryEmpty(t *testing.T) {
 
 	transport := newTestTransport(func() {})
 	ctx := SetCredentials(context.Background(), &Credentials{UserID: "42"})
-	client, _ := newClient(ctx, node, transport)
+	client, _ := newClient(t, ctx, node, transport)
 
 	rwWrapper := testReplyWriterWrapper()
 	err := client.connectCmd(&protocol.ConnectRequest{}, &protocol.Command{}, time.Now(), rwWrapper.rw)
@@ -2029,7 +2042,7 @@ func TestClientRefresh(t *testing.T) {
 	expireAt1 := time.Now().Unix() + 100
 	expireAt2 := time.Now().Unix() + 200
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42", ExpireAt: expireAt1})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	client.Connect(ConnectRequest{})
 
@@ -2133,7 +2146,7 @@ func TestClientRefreshExpireAtInThePast(t *testing.T) {
 	expireAt1 := time.Now().Unix() + 100
 	expireAt2 := time.Now().Unix() - 200
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42", ExpireAt: expireAt1})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	client.Connect(ConnectRequest{})
 
@@ -2168,7 +2181,7 @@ func TestClient_IsSubscribed(t *testing.T) {
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
 
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 	connectClientV2(t, client)
 
 	require.False(t, client.IsSubscribed("test"))
@@ -2211,7 +2224,7 @@ func newTestClient(t testing.TB, node *Node, userID string) *Client {
 
 func newTestClientCustomTransport(t testing.TB, ctx context.Context, node *Node, transport Transport, userID string) *Client {
 	newCtx := SetCredentials(ctx, &Credentials{UserID: userID})
-	client, err := newClient(newCtx, node, transport)
+	client, err := newClient(t, newCtx, node, transport)
 	require.NoError(t, err)
 	return client
 }
@@ -2226,7 +2239,7 @@ func newTestClientV2Protocol(t testing.TB, node *Node, userID string, protocol P
 	transport.setProtocolVersion(ProtocolVersion2)
 	transport.setProtocolType(protocol)
 	newCtx := SetCredentials(ctx, &Credentials{UserID: userID})
-	client, err := newClient(newCtx, node, transport)
+	client, err := newClient(t, newCtx, node, transport)
 	require.NoError(t, err)
 	return client
 }
@@ -2702,7 +2715,7 @@ func TestClientAliveHandler(t *testing.T) {
 	transport := newTestTransport(func() {})
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	done := make(chan struct{})
 	closed := false
@@ -3696,7 +3709,7 @@ func TestClientCloseExpired(t *testing.T) {
 	ctx, cancelFn := context.WithCancel(context.Background())
 	transport := newTestTransport(cancelFn)
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42", ExpireAt: time.Now().Unix() + 2})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 	connectClientV2(t, client)
 	client.scheduleOnConnectTimers()
 	client.mu.RLock()
@@ -3723,7 +3736,7 @@ func TestClientInfo(t *testing.T) {
 	ctx, cancelFn := context.WithCancel(context.Background())
 	transport := newTestTransport(cancelFn)
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42", Info: []byte("info")})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 	connectClientV2(t, client)
 	require.Equal(t, []byte("info"), client.Info())
 	require.NotZero(t, client.ConnectedAtMS())
@@ -3739,7 +3752,7 @@ func TestClientConnectExpiredError(t *testing.T) {
 	transport := newTestTransport(func() {})
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "42", ExpireAt: time.Now().Unix() - 2})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	rwWrapper := testReplyWriterWrapper()
 	err := client.connectCmd(&protocol.ConnectRequest{}, &protocol.Command{}, time.Now(), rwWrapper.rw)
@@ -3998,7 +4011,7 @@ func TestClientSideRefresh(t *testing.T) {
 		UserID:   "42",
 		ExpireAt: time.Now().Unix() + 60,
 	})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	node.OnConnecting(func(ctx context.Context, event ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{
@@ -4041,7 +4054,7 @@ func TestServerSideRefresh(t *testing.T) {
 		UserID:   "42",
 		ExpireAt: startExpireAt,
 	})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	node.OnConnecting(func(ctx context.Context, event ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{
@@ -4092,7 +4105,7 @@ func TestServerSideRefreshDisconnect(t *testing.T) {
 		UserID:   "42",
 		ExpireAt: startExpireAt,
 	})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	node.OnConnecting(func(ctx context.Context, event ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{
@@ -4144,7 +4157,7 @@ func TestServerSideRefreshCustomError(t *testing.T) {
 		UserID:   "42",
 		ExpireAt: startExpireAt,
 	})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	node.OnConnecting(func(ctx context.Context, event ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{
@@ -4194,7 +4207,7 @@ func TestClientSideSubRefresh(t *testing.T) {
 		UserID:   "42",
 		ExpireAt: time.Now().Unix() + 60,
 	})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	node.OnConnecting(func(ctx context.Context, event ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{
@@ -4285,7 +4298,7 @@ func TestClientSideSubRefreshExpired(t *testing.T) {
 				UserID:   "42",
 				ExpireAt: time.Now().Unix() + 60,
 			})
-			client, _ := newClient(newCtx, node, transport)
+			client, _ := newClient(t, newCtx, node, transport)
 
 			node.OnConnecting(func(ctx context.Context, event ConnectEvent) (ConnectReply, error) {
 				return ConnectReply{
@@ -4344,7 +4357,7 @@ func TestClientSideSubRefreshUnexpected(t *testing.T) {
 		UserID:   "42",
 		ExpireAt: time.Now().Unix() + 60,
 	})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	node.OnConnecting(func(ctx context.Context, event ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{
@@ -4583,7 +4596,7 @@ func TestClientTransportWriteError(t *testing.T) {
 			})
 
 			newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-			client, _ := newClient(newCtx, node, transport)
+			client, _ := newClient(t, newCtx, node, transport)
 
 			connectClientV2(t, client)
 
@@ -5451,7 +5464,7 @@ func TestClientConnectNoErrorToDisconnect(t *testing.T) {
 			transport.sink = make(chan []byte, 100)
 			ctx := context.Background()
 			newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-			client, _ := newClient(newCtx, node, transport)
+			client, _ := newClient(t, newCtx, node, transport)
 			err := client.ConnectNoErrorToDisconnect(ConnectRequest{})
 			if tt.Err != nil {
 				require.Equal(t, tt.Err, err)
@@ -5497,7 +5510,7 @@ func TestClientConnect(t *testing.T) {
 			transport.sink = make(chan []byte, 100)
 			ctx := context.Background()
 			newCtx := SetCredentials(ctx, &Credentials{UserID: "42"})
-			client, _ := newClient(newCtx, node, transport)
+			client, _ := newClient(t, newCtx, node, transport)
 			client.Connect(ConnectRequest{})
 			if tt.Err != nil || tt.CommandReadErr != nil {
 				msg := <-transport.sink
@@ -5747,7 +5760,7 @@ func TestConnectTTLCapping(t *testing.T) {
 	// Set credentials in context.
 	ctx := SetCredentials(context.Background(), credentials)
 	transport := newTestTransport(func() {})
-	client, _ := newClient(ctx, node, transport)
+	client, _ := newClient(t, ctx, node, transport)
 
 	rwWrapper := testReplyWriterWrapper()
 	connectReq := &protocol.ConnectRequest{}
@@ -5901,7 +5914,7 @@ func TestTagsFilter_EndToEndFiltering(t *testing.T) {
 	transport.sink = make(chan []byte, 100)
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "user"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 
 	connectClientV2(t, client)
 
@@ -6191,7 +6204,7 @@ func TestClientInsufficientStateTargetsItsSubscription(t *testing.T) {
 
 	transport := newTestTransport(func() {})
 	ctx := SetCredentials(context.Background(), &Credentials{UserID: "42"})
-	client, _ := newClient(ctx, node, transport)
+	client, _ := newClient(t, ctx, node, transport)
 	connectClientV2(t, client)
 
 	subscribeClientV2(t, client, "test")
@@ -6318,7 +6331,7 @@ func TestSubscribe_JoinLeaveWireOrderOnQuickDisconnect(t *testing.T) {
 		joinDelay:    30 * time.Millisecond,
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	node.OnConnecting(func(ctx context.Context, e ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{}, nil
@@ -6343,7 +6356,7 @@ func TestSubscribe_JoinLeaveWireOrderOnQuickDisconnect(t *testing.T) {
 	sinkB := make(chan []byte, 64)
 	transportB.sink = sinkB
 	ctxBWithCreds := SetCredentials(ctxB, &Credentials{UserID: "observer"})
-	clientB, err := newClient(ctxBWithCreds, node, transportB)
+	clientB, err := newClient(t, ctxBWithCreds, node, transportB)
 	require.NoError(t, err)
 	connectClientV2(t, clientB)
 	subscribeClientV2(t, clientB, "shared:channel")
@@ -6364,7 +6377,7 @@ func TestSubscribe_JoinLeaveWireOrderOnQuickDisconnect(t *testing.T) {
 	transportA.setProtocolVersion(ProtocolVersion2)
 	transportA.setProtocolType(ProtocolTypeProtobuf)
 	ctxAWithCreds := SetCredentials(ctxA, &Credentials{UserID: "joiner"})
-	clientA, err := newClient(ctxAWithCreds, node, transportA)
+	clientA, err := newClient(t, ctxAWithCreds, node, transportA)
 	require.NoError(t, err)
 	connectClientV2(t, clientA)
 	subscribeClientV2(t, clientA, "shared:channel")
@@ -6443,7 +6456,7 @@ func TestSubscribe_ReplyPrecedesSelfJoinOnJoinerWire(t *testing.T) {
 		joinDelay:    30 * time.Millisecond,
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	node.OnConnecting(func(ctx context.Context, e ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{}, nil
@@ -6467,7 +6480,7 @@ func TestSubscribe_ReplyPrecedesSelfJoinOnJoinerWire(t *testing.T) {
 	sink := make(chan []byte, 64)
 	transport.sink = sink
 	ctxWithCreds := SetCredentials(ctx, &Credentials{UserID: "joiner"})
-	client, err := newClient(ctxWithCreds, node, transport)
+	client, err := newClient(t, ctxWithCreds, node, transport)
 	require.NoError(t, err)
 	connectClientV2(t, client)
 
@@ -7775,7 +7788,7 @@ func TestClientConnectSubscriptionFailureCancelsBuffering(t *testing.T) {
 func TestClientUnsubscribeAfterSubscribeWaitTimeoutNoPush(t *testing.T) {
 	prevTimeout := subscribeInProgressTimeout.get()
 	subscribeInProgressTimeout.set(20 * time.Millisecond)
-	t.Cleanup(func() { subscribeInProgressTimeout.set(prevTimeout) })
+	addCleanup(t, func() { subscribeInProgressTimeout.set(prevTimeout) })
 
 	const ch = "timeout_unsubscribe"
 	node := defaultNodeNoHandlers()
@@ -7838,7 +7851,7 @@ func TestClientUnsubscribeAfterSubscribeWaitTimeoutNoPush(t *testing.T) {
 func TestClientMapSubscribeConcurrentUnsubscribeOrder(t *testing.T) {
 	setIsInTest(t)
 	testSyncPointDelay.Store(int64(time.Millisecond))
-	t.Cleanup(func() { testSyncPointDelay.Store(0) })
+	addCleanup(t, func() { testSyncPointDelay.Store(0) })
 
 	ch := testChannelRecoveryOrderingPrefix + "_map_unsubscribe"
 	node, err := New(Config{
@@ -7893,7 +7906,7 @@ func TestClientMapSubscribeConcurrentUnsubscribeOrder(t *testing.T) {
 		}
 	}
 	testAfterMapCommit.Store(&afterCommit)
-	t.Cleanup(func() { testAfterMapCommit.Store(nil) })
+	addCleanup(t, func() { testAfterMapCommit.Store(nil) })
 
 	require.NoError(t, client.handleSubscribe(&protocol.SubscribeRequest{
 		Channel: ch, Type: int32(SubscriptionTypeMap), Phase: MapPhaseLive,
@@ -7931,7 +7944,7 @@ func TestClientMapSubscribeConcurrentUnsubscribeOrder(t *testing.T) {
 func TestClientMapSubscribeUnsubscribeAfterCommitOrder(t *testing.T) {
 	setIsInTest(t)
 	testSyncPointDelay.Store(int64(time.Millisecond))
-	t.Cleanup(func() { testSyncPointDelay.Store(0) })
+	addCleanup(t, func() { testSyncPointDelay.Store(0) })
 
 	ch := testChannelRecoveryOrderingPrefix + "_map_unsubscribe_after_commit"
 	node, err := New(Config{
@@ -7977,7 +7990,7 @@ func TestClientMapSubscribeUnsubscribeAfterCommitOrder(t *testing.T) {
 		}
 	}
 	testAfterMapCommit.Store(&afterCommit)
-	t.Cleanup(func() { testAfterMapCommit.Store(nil) })
+	addCleanup(t, func() { testAfterMapCommit.Store(nil) })
 
 	require.NoError(t, client.handleSubscribe(&protocol.SubscribeRequest{
 		Channel: ch, Type: int32(SubscriptionTypeMap), Phase: MapPhaseLive,
@@ -8244,7 +8257,7 @@ func (b *laggingMapBroker) RegisterEventHandler(h BrokerEventHandler) error {
 func TestClientRecoveryResubscribeContinuity(t *testing.T) {
 	setIsInTest(t)
 	testSyncPointDelay.Store(int64(time.Millisecond))
-	t.Cleanup(func() { testSyncPointDelay.Store(0) })
+	addCleanup(t, func() { testSyncPointDelay.Store(0) })
 
 	for _, kind := range []string{"stream", "map", "connect"} {
 		for _, delivery := range []string{"direct", "lagging"} {
@@ -9291,7 +9304,7 @@ func testMapEphemeralQueuesPublicationsDuringSubscribe(t *testing.T, route strin
 		}
 	}
 	testAfterMapCommit.Store(&afterCommit)
-	t.Cleanup(func() { testAfterMapCommit.Store(nil) })
+	addCleanup(t, func() { testAfterMapCommit.Store(nil) })
 
 	armed.Store(true)
 	req := &protocol.SubscribeRequest{Channel: ch, Type: int32(SubscriptionTypeMap), Phase: MapPhaseLive}
@@ -9396,7 +9409,7 @@ func newHoldJoinNode(t *testing.T) (*Node, *holdJoinBroker) {
 		return SharedPollResult{}, nil
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	return node, broker
 }
 
@@ -9547,7 +9560,7 @@ func TestJoinLeaveOrder_ServerSideSubscribeWithoutPush(t *testing.T) {
 			close(broker.releaseJoin)
 			node.SetBroker(broker)
 			require.NoError(t, node.Run())
-			t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+			addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 			ctx, cancelFn := context.WithCancel(context.Background())
 			transport := newTestTransport(cancelFn)
@@ -9747,10 +9760,10 @@ func TestJoinLeaveOrder_ResubscribeWaitsForLeave(t *testing.T) {
 	broker := &holdLeaveBroker{MemoryBroker: memBroker, leaveEntered: make(chan struct{}), releaseLeave: make(chan struct{})}
 	node.SetBroker(broker)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(broker.releaseLeave) }) }
-	t.Cleanup(release)
+	addCleanup(t, release)
 
 	client := newTestConnectedClientV2(t, node, "user1")
 	opts := []SubscribeOption{WithEmitJoinLeave(true), WithEmitPresence(true)}
@@ -9816,7 +9829,7 @@ func TestJoinLeaveOrder_PresenceTickAfterResubscribeWithoutPresence(t *testing.T
 		})
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	client := newTestConnectedClientV2(t, node, "user1")
 	subscribeClientV2(t, client, "ch")
@@ -9872,6 +9885,7 @@ func TestJoinLeaveOrder_CloseDuringSlowMapGoLive(t *testing.T) {
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
 	require.NoError(t, mapBroker.RegisterEventHandler(nil))
+	addCleanup(t, func() { _ = mapBroker.Close(context.Background()) })
 	node.SetMapBroker(&slowPresenceMapBroker{MemoryMapBroker: mapBroker, delay: subscribeInProgressTimeout.get() + 500*time.Millisecond})
 	unsubscribed := make(chan UnsubscribeEvent, 1)
 	disconnected := make(chan struct{})
@@ -9887,7 +9901,7 @@ func TestJoinLeaveOrder_CloseDuringSlowMapGoLive(t *testing.T) {
 		})
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	_, err = mapBroker.Publish(context.Background(), "ch", "key1", MapPublishOptions{Data: []byte(`{}`)})
 	require.NoError(t, err)
 
@@ -9973,6 +9987,7 @@ func TestJoinLeaveOrder_CloseDuringMapClientPresenceAdd(t *testing.T) {
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
 	require.NoError(t, mapBroker.RegisterEventHandler(nil))
+	addCleanup(t, func() { _ = mapBroker.Close(context.Background()) })
 	broker := &lateApplyPresenceMapBroker{MemoryMapBroker: mapBroker, delay: 200 * time.Millisecond, entered: make(chan struct{}), applied: make(chan struct{})}
 	node.SetMapBroker(broker)
 	node.OnConnect(func(client *Client) {
@@ -9981,7 +9996,7 @@ func TestJoinLeaveOrder_CloseDuringMapClientPresenceAdd(t *testing.T) {
 		})
 	})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	transport := newTestTransport(cancel)
@@ -10044,7 +10059,7 @@ func TestJoinLeaveOrder_PresenceTickDuringResubscribe(t *testing.T) {
 				})
 			})
 			require.NoError(t, node.Run())
-			t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+			addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 			client := newTestConnectedClientV2(t, node, "user1")
 			subscribeClientV2(t, client, "ch")
@@ -10130,9 +10145,9 @@ func TestJoinLeaveOrder_ResubscribeWaitsForTickPresenceRemoval(t *testing.T) {
 	node.SetPresenceManager(presenceManager)
 	node.OnConnect(func(client *Client) {})
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
-	t.Cleanup(func() { close(presenceManager.release) }) // Releases a held call if the test fails.
+	addCleanup(t, func() { close(presenceManager.release) }) // Releases a held call if the test fails.
 	client := newTestConnectedClientV2(t, node, "u")
 	require.NoError(t, client.Subscribe("ch", WithEmitPresence(true)))
 
@@ -10488,7 +10503,7 @@ func TestClientDisconnectPushIsLastFrame(t *testing.T) {
 	transport.setProtocolType(ProtocolTypeJSON)
 	transport.setProtocolVersion(ProtocolVersion2)
 	transport.setUnidirectional(true)
-	client, err := newClient(SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
+	client, err := newClient(t, SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
 	require.NoError(t, err)
 	require.NoError(t, client.ConnectNoErrorToDisconnect(ConnectRequest{}))
 	_, err = node.Publish("ch", []byte(`{"batched":true}`))
@@ -10565,4 +10580,31 @@ func TestTickCompensationWaitsForNextResubscribe(t *testing.T) {
 	client.mu.Lock()
 	client.channels[ch] = item
 	client.mu.Unlock()
+}
+
+// A client still buffering when its test ends stays in testClients for the
+// check in TestMain, a client which isn't is dropped (with its node).
+func TestClientRegistryKeepsOnlyBufferingClients(t *testing.T) {
+	node := defaultNodeNoHandlers()
+	defer func() { _ = node.Shutdown(context.Background()) }()
+
+	var buffering, idle *Client
+	var cancelBuffering func()
+	t.Run("clients", func(t *testing.T) {
+		buffering = newTestClient(t, node, "42")
+		idle = newTestClient(t, node, "42")
+		buf := buffering.pubSubSync.StartBuffering("ch")
+		cancelBuffering = func() { buffering.pubSubSync.CancelBuffering(buf) }
+	})
+
+	testClients.mu.Lock()
+	kept := slices.Contains(testClients.clients, buffering)
+	keptIdle := slices.Contains(testClients.clients, idle)
+	// The leak is made on purpose here: undo it, so that TestMain passes.
+	testClients.clients = slices.DeleteFunc(testClients.clients, func(c *Client) bool { return c == buffering })
+	testClients.mu.Unlock()
+	cancelBuffering()
+
+	require.True(t, kept, "a client buffering at its test's end must be kept")
+	require.False(t, keptIdle, "a client not buffering at its test's end must be dropped")
 }

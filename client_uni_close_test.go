@@ -102,7 +102,7 @@ func TestUnidirectionalCloseDuringConnectNoDeadlock(t *testing.T) {
 	b := &heldJoinBroker{MemoryBroker: mem, entered: make(chan struct{}), released: make(chan struct{})}
 	node.SetBroker(b)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = node.Shutdown(ctx)

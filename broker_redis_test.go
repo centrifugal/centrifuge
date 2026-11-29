@@ -358,6 +358,7 @@ func TestRedisBrokerPublishNoPubSub(t *testing.T) {
 		SkipPubSub: true,
 	})
 	require.NoError(t, err)
+	closeReplaced(node.broker)
 	node.SetBroker(b)
 	err = node.Run()
 	require.NoError(t, err)
@@ -2928,8 +2929,8 @@ func TestSharedPollPublish_CrossNodeDelivery_TwoNodes(t *testing.T) {
 			require.NoError(t, err)
 			node1.SetBroker(b1)
 			require.NoError(t, node1.Run())
-			t.Cleanup(func() { _ = node1.Shutdown(context.Background()) })
-			t.Cleanup(func() { stopRedisBroker(b1) })
+			addCleanup(t, func() { _ = node1.Shutdown(context.Background()) })
+			addCleanup(t, func() { stopRedisBroker(b1) })
 
 			// Publisher node: never tracks the key, only calls SharedPollPublish.
 			node2, err := New(cfg)
@@ -2945,8 +2946,8 @@ func TestSharedPollPublish_CrossNodeDelivery_TwoNodes(t *testing.T) {
 			require.NoError(t, err)
 			node2.SetBroker(b2)
 			require.NoError(t, node2.Run())
-			t.Cleanup(func() { _ = node2.Shutdown(context.Background()) })
-			t.Cleanup(func() { stopRedisBroker(b2) })
+			addCleanup(t, func() { _ = node2.Shutdown(context.Background()) })
+			addCleanup(t, func() { stopRedisBroker(b2) })
 
 			// Connect a client to node1 with a sink-backed transport so we
 			// can observe publications.
@@ -2958,7 +2959,7 @@ func TestSharedPollPublish_CrossNodeDelivery_TwoNodes(t *testing.T) {
 			sink := make(chan []byte, 100)
 			transport.sink = sink
 			credCtx := SetCredentials(ctx, &Credentials{UserID: "user1"})
-			client, err := newClient(credCtx, node1, transport)
+			client, err := newClient(t, credCtx, node1, transport)
 			require.NoError(t, err)
 			connectClientV2(t, client)
 
@@ -3226,7 +3227,7 @@ func TestRedisRejectsChannelStartingWithBrace(t *testing.T) {
 	// A node each: the helpers run the node they are given, and a node runs once.
 	newNode := func() *Node {
 		node := testNode(t)
-		t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+		addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 		return node
 	}
 	b := NewTestRedisBrokerCluster(t, newNode(), getUniquePrefix(), true, 7001)

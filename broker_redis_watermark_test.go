@@ -61,7 +61,7 @@ func newWatermarkTestNode(t *testing.T) (*Node, *RedisBroker, chan struct{}) {
 		})
 	})
 	b := newDetectingTestRedisBroker(t, node, getUniquePrefix())
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b)
 	})
@@ -150,7 +150,7 @@ func TestRedisMapBroker_ReusedOffsetsDetected(t *testing.T) {
 	mb := redisMapBrokerFactory{}.makeCustom(t, node, nil, func(c *RedisMapBrokerConfig) { c.DetectLostWrites = true })
 	node.SetMapBroker(mb)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	ctx := context.Background()
 	ch := randomChannel("watermark_map")
 
@@ -260,7 +260,7 @@ func TestRedisBroker_WatermarkNoFalsePositives(t *testing.T) {
 				require.NoError(t, err)
 				node.SetBroker(b)
 				require.NoError(t, node.Run())
-				t.Cleanup(func() {
+				addCleanup(t, func() {
 					_ = node.Shutdown(context.Background())
 					stopRedisBroker(b)
 				})
@@ -349,7 +349,7 @@ func testWatermarkSlotMigration(t *testing.T, partitions int) {
 	for _, a := range addrs {
 		c, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{a}, ForceSingleClient: true})
 		require.NoError(t, err)
-		t.Cleanup(c.Close)
+		addCleanup(t, c.Close)
 		direct[a] = c
 		id, err := c.Do(ctx, c.B().ClusterMyid().Build()).ToString()
 		require.NoError(t, err)
@@ -368,7 +368,7 @@ func testWatermarkSlotMigration(t *testing.T, partitions int) {
 		require.NoError(t, err)
 		node.SetBroker(b)
 		require.NoError(t, node.Run())
-		t.Cleanup(func() {
+		addCleanup(t, func() {
 			_ = node.Shutdown(context.Background())
 			stopRedisBroker(b)
 		})

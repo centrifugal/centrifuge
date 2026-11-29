@@ -515,7 +515,7 @@ func TestNewRedisShardLogsStartupWaitRetries(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	_, err = NewRedisShard(node, RedisShardConfig{Address: unusedTCPAddr(t), StartupWaitTimeout: 300 * time.Millisecond})
 	require.Error(t, err)
@@ -531,7 +531,7 @@ func startLoadingRedis(tb testing.TB, loaded <-chan struct{}) string {
 	tb.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(tb, err)
-	tb.Cleanup(func() { _ = ln.Close() })
+	addCleanup(tb, func() { _ = ln.Close() })
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -612,7 +612,7 @@ func TestNewRedisShardStartupWaitTimeoutWaitsForLoadingRedis(t *testing.T) {
 		StartupWaitTimeout: 30 * time.Second,
 	})
 	require.NoError(t, err)
-	t.Cleanup(shard.Close)
+	addCleanup(t, shard.Close)
 	require.GreaterOrEqual(t, time.Since(started), loading)
 	require.NoError(t, shard.client.Do(context.Background(), shard.client.B().Ping().Build()).Error())
 }
@@ -641,14 +641,14 @@ func TestWaitForRedisStartupAbandonsSlowAttempt(t *testing.T) {
 func TestNewRedisShardStartupWaitTimeoutBoundsSlowAttempt(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = ln.Close() })
+	addCleanup(t, func() { _ = ln.Close() })
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			t.Cleanup(func() { _ = conn.Close() })
+			addCleanup(t, func() { _ = conn.Close() })
 		}
 	}()
 

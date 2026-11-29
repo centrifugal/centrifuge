@@ -29,7 +29,7 @@ func frameSizeTestNode(t *testing.T) *Node {
 	}})
 	require.NoError(t, err)
 	require.NoError(t, n.Run())
-	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = n.Shutdown(context.Background()) })
 	n.OnConnecting(func(context.Context, ConnectEvent) (ConnectReply, error) {
 		return ConnectReply{Credentials: &Credentials{UserID: "u"}}, nil
 	})

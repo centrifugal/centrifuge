@@ -76,7 +76,7 @@ func newBlackholeProxy(t *testing.T, target string) *blackholeProxy {
 	require.NoError(t, err)
 	p := &blackholeProxy{ln: ln, target: target}
 	go p.serve()
-	t.Cleanup(p.close)
+	addCleanup(t, p.close)
 	return p
 }
 

@@ -170,7 +170,7 @@ func TestHub(t *testing.T) {
 	require.NoError(t, err)
 
 	h := newHub(nil, m, 0)
-	c, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 	require.NoError(t, err)
 	c.user = "test"
 	removed := h.remove(c)
@@ -413,7 +413,7 @@ func TestHubOperationsWithSessionID(t *testing.T) {
 	transport.setProtocolVersion(ProtocolVersion2)
 	ctx := context.Background()
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "12"})
-	client, _ := newClient(newCtx, n, transport)
+	client, _ := newClient(t, newCtx, n, transport)
 	connectClientV2(t, client)
 
 	transport2 := newTestTransport(func() {})
@@ -421,7 +421,7 @@ func TestHubOperationsWithSessionID(t *testing.T) {
 	transport2.setProtocolVersion(ProtocolVersion2)
 	ctx2 := context.Background()
 	newCtx2 := SetCredentials(ctx2, &Credentials{UserID: "12"})
-	clientToKeep, _ := newClient(newCtx2, n, transport2)
+	clientToKeep, _ := newClient(t, newCtx2, n, transport2)
 	connectClientV2(t, clientToKeep)
 
 	require.Len(t, n.hub.UserConnections("12"), 2)
@@ -1076,7 +1076,7 @@ func TestHubShutdown(t *testing.T) {
 	err = h.shutdown(context.Background())
 	require.NoError(t, err)
 	h = newHub(nil, m, 0)
-	c, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 	require.NoError(t, err)
 	h.add(c)
 
@@ -1096,7 +1096,7 @@ func TestHubSubscriptions(t *testing.T) {
 	})
 	require.NoError(t, err)
 	h := newHub(nil, m, 0)
-	c, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 	require.NoError(t, err)
 
 	_, _, _ = h.addSub("test1", subInfo{client: c, deltaType: ""})
@@ -1142,7 +1142,7 @@ func TestUserConnections(t *testing.T) {
 	})
 	require.NoError(t, err)
 	h := newHub(nil, m, 0)
-	c, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	c, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 	require.NoError(t, err)
 	h.add(c)
 
@@ -1165,7 +1165,7 @@ func TestHubSharding(t *testing.T) {
 
 	for j := 0; j < 2; j++ { // two connections from the same user.
 		for i := 0; i < numUsers; i++ {
-			c, err := newClient(context.Background(), n, newTestTransport(func() {}))
+			c, err := newClient(t, context.Background(), n, newTestTransport(func() {}))
 			require.NoError(t, err)
 			c.user = strconv.Itoa(i)
 			require.NoError(t, err)
@@ -1595,7 +1595,7 @@ func TestSubIDUniquenessAcrossShards(t *testing.T) {
 	// Create test clients for different shards
 	clients := make([]*Client, 0)
 	for i := 0; i < 10; i++ {
-		c, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+		c, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 		require.NoError(t, err)
 		clients = append(clients, c)
 	}
@@ -1679,7 +1679,7 @@ func TestSubIDShardDistribution(t *testing.T) {
 	// We'll create enough channels to test multiple IDs per shard
 	channelsPerShard := 3
 
-	client, err := newClient(context.Background(), defaultTestNode(), newTestTransport(func() {}))
+	client, err := newClient(t, context.Background(), defaultTestNodeT(t), newTestTransport(func() {}))
 	require.NoError(t, err)
 
 	// Track IDs by shard index
@@ -2632,7 +2632,7 @@ func TestSubShard_UpdateServerTagsFilter_NotFound(t *testing.T) {
 	// both "channel not in subs" and "client not in chSubs" — distinguishing
 	// them externally requires no extra assertion; the branch is what we want.
 	client := newTestSubscribedClientV2(t, node, "u-tags", "test-tags-channel")
-	t.Cleanup(func() { _ = client.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = client.close(DisconnectForceNoReconnect) })
 
 	client.mu.RLock()
 	subGen := client.channels["test-tags-channel"].subGen
@@ -2667,7 +2667,7 @@ func TestSubShard_UpdateServerTagsFilter_GenMismatch(t *testing.T) {
 	defer func() { _ = node.Shutdown(context.Background()) }()
 
 	client := newTestSubscribedClientV2(t, node, "u-tags", "test-tags-channel")
-	t.Cleanup(func() { _ = client.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = client.close(DisconnectForceNoReconnect) })
 
 	client.mu.RLock()
 	subGen := client.channels["test-tags-channel"].subGen
@@ -2701,7 +2701,7 @@ func TestHubSubscribe_ClientIDFilter(t *testing.T) {
 
 	c1 := newTestConnectedClientV2(t, node, "u-multi")
 	c2 := newTestConnectedClientV2(t, node, "u-multi")
-	t.Cleanup(func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
 
 	// Subscribe only c1 by clientID.
 	err := node.Subscribe("u-multi", "ch-1", WithSubscribeClient(c1.uid))
@@ -2725,7 +2725,7 @@ func TestHubRefresh_ClientIDFilter(t *testing.T) {
 
 	c1 := newTestConnectedClientV2(t, node, "u-refresh")
 	c2 := newTestConnectedClientV2(t, node, "u-refresh")
-	t.Cleanup(func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
 
 	// Refresh only c1 by clientID.
 	err := node.Refresh("u-refresh", WithRefreshClient(c1.uid))
@@ -2782,7 +2782,7 @@ func TestHubUnsubscribe_LabelFilter(t *testing.T) {
 	c2 := newTestSubscribedClientV2(t, node, "u-lf-u", "ch")
 	c1.labels = map[string]string{"tier": "premium"}
 	c2.labels = map[string]string{"tier": "free"}
-	t.Cleanup(func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
 
 	err := node.Unsubscribe("u-lf-u", "ch", WithUnsubscribeLabelFilter(labelFilterEQ("tier", "premium")))
 	require.NoError(t, err)
@@ -2800,7 +2800,7 @@ func TestHubSubscribe_LabelFilter(t *testing.T) {
 	c2 := newTestConnectedClientV2(t, node, "u-lf-s")
 	c1.labels = map[string]string{"region": "us-east"}
 	c2.labels = map[string]string{"region": "eu-west"}
-	t.Cleanup(func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
 
 	err := node.Subscribe("u-lf-s", "ch-only-us", WithSubscribeLabelFilter(labelFilterEQ("region", "us-east")))
 	require.NoError(t, err)
@@ -2818,7 +2818,7 @@ func TestHubRefresh_LabelFilter(t *testing.T) {
 	c2 := newTestConnectedClientV2(t, node, "u-lf-r")
 	c1.labels = map[string]string{"tier": "premium"}
 	c2.labels = map[string]string{"tier": "free"}
-	t.Cleanup(func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c1.close(DisconnectForceNoReconnect); _ = c2.close(DisconnectForceNoReconnect) })
 
 	err := node.Refresh("u-lf-r", WithRefreshLabelFilter(labelFilterEQ("tier", "premium")))
 	require.NoError(t, err)
@@ -2833,7 +2833,7 @@ func TestHubDisconnect_LabelFilter_NoMatch(t *testing.T) {
 
 	c := newTestConnectedClientV2(t, node, "u-lf-nm")
 	c.labels = map[string]string{"region": "us-east"}
-	t.Cleanup(func() { _ = c.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c.close(DisconnectForceNoReconnect) })
 
 	err := node.Disconnect("u-lf-nm", WithDisconnectLabelFilter(labelFilterEQ("region", "ap-south")))
 	require.NoError(t, err)
@@ -2851,7 +2851,7 @@ func TestHubDisconnect_LabelFilter_NilLabels(t *testing.T) {
 
 	c := newTestConnectedClientV2(t, node, "u-lf-nil")
 	// c.labels intentionally left nil.
-	t.Cleanup(func() { _ = c.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c.close(DisconnectForceNoReconnect) })
 
 	err := node.Disconnect("u-lf-nil", WithDisconnectLabelFilter(labelFilterEQ("region", "us-east")))
 	require.NoError(t, err)
@@ -2991,7 +2991,7 @@ func TestHubConnections_NonEmpty(t *testing.T) {
 	defer func() { _ = node.Shutdown(context.Background()) }()
 
 	c := newTestConnectedClientV2(t, node, "u-conn")
-	t.Cleanup(func() { _ = c.close(DisconnectForceNoReconnect) })
+	addCleanup(t, func() { _ = c.close(DisconnectForceNoReconnect) })
 
 	conns := node.hub.Connections()
 	require.GreaterOrEqual(t, len(conns), 1)

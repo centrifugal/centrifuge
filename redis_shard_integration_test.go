@@ -174,17 +174,17 @@ func TestRedisShardAuthCredentialsRefreshAfter(t *testing.T) {
 // keeps retrying against the dead address and does not return.
 func TestRedisShardReadFailsFastDuringOutage(t *testing.T) {
 	proxy := startTestTCPProxy(t, "127.0.0.1:6379")
-	t.Cleanup(proxy.stop)
+	addCleanup(t, proxy.stop)
 
 	node := testNode(t)
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	s, err := NewRedisShard(node, RedisShardConfig{
 		Address:        proxy.addr(),
 		IOTimeout:      time.Second,
 		ConnectTimeout: time.Second,
 	})
 	require.NoError(t, err)
-	t.Cleanup(s.Close)
+	addCleanup(t, s.Close)
 
 	// Sanity: reads work through the proxy (rueidis.Nil for a missing key
 	// is a server reply, i.e. success at the transport level).
@@ -234,11 +234,11 @@ func TestNewRedisShardStartupWaitTimeoutWaitsForRedis(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 	proxy := startTestTCPProxyAt(t, addr, "127.0.0.1:6379")
-	t.Cleanup(proxy.stop)
+	addCleanup(t, proxy.stop)
 
 	res := <-done
 	require.NoError(t, res.err)
-	t.Cleanup(res.shard.Close)
+	addCleanup(t, res.shard.Close)
 	require.NoError(t, res.shard.client.Do(context.Background(), res.shard.client.B().Ping().Build()).Error())
 }
 
@@ -268,7 +268,7 @@ func TestNewRedisShardClosesClientOnError(t *testing.T) {
 
 	shard, err := NewRedisShard(nil, RedisShardConfig{Address: "127.0.0.1:6379"})
 	require.NoError(t, err)
-	t.Cleanup(shard.Close)
+	addCleanup(t, shard.Close)
 	require.Eventually(t, func() bool {
 		clients, err := shard.client.Do(context.Background(), shard.client.B().ClientList().Build()).ToString()
 		require.NoError(t, err)

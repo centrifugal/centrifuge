@@ -290,7 +290,7 @@ func TestConnect_ServerSideSubs_NodeSubscribeSameChannel(t *testing.T) {
 				}
 				ctx, cancel := context.WithCancel(context.Background())
 				tr := &countingTransport{pingInterval: time.Second, pongTimeout: -1}
-				client, err := newClient(SetCredentials(ctx, &Credentials{UserID: user}), node, tr)
+				client, err := newClient(t, SetCredentials(ctx, &Credentials{UserID: user}), node, tr)
 				if err != nil {
 					cancel()
 					return
@@ -354,7 +354,7 @@ func TestConnect_ServerSideSubs_CloseRace(t *testing.T) {
 			for r := 0; r < rounds; r++ {
 				ctx, cancel := context.WithCancel(context.Background())
 				tr := &countingTransport{pingInterval: 50 * time.Millisecond, pongTimeout: -1}
-				client, err := newClient(SetCredentials(ctx, &Credentials{UserID: "u" + strconv.Itoa(w)}), node, tr)
+				client, err := newClient(t, SetCredentials(ctx, &Credentials{UserID: "u" + strconv.Itoa(w)}), node, tr)
 				if err != nil {
 					cancel()
 					return
@@ -1171,7 +1171,7 @@ func runPresenceStress(t *testing.T, o stressOpts) {
 				ctx, cancel := context.WithCancel(context.Background())
 				tr := &countingTransport{pingInterval: 20 * time.Millisecond, pongTimeout: -1}
 				newCtx := SetCredentials(ctx, &Credentials{UserID: "u" + strconv.Itoa(w)})
-				client, err := newClient(newCtx, node, tr)
+				client, err := newClient(t, newCtx, node, tr)
 				if err != nil {
 					cancel()
 					return
@@ -2047,7 +2047,7 @@ func TestRuntimeStability_SlowRefreshHandler(t *testing.T) {
 			// All connections expire at the same moment on purpose.
 			ExpireAt: time.Now().Unix() + 1,
 		})
-		client, err := newClient(newCtx, node, tr)
+		client, err := newClient(t, newCtx, node, tr)
 		require.NoError(t, err)
 		rw := testReplyWriterWrapper()
 		require.NoError(t, client.connectCmd(&protocol.ConnectRequest{}, &protocol.Command{}, time.Now(), rw.rw))
@@ -2231,7 +2231,7 @@ func TestClientState_MetricsSettleToZeroAfterChurn(t *testing.T) {
 				}
 				ctx, cancel := context.WithCancel(context.Background())
 				tr := &countingTransport{pingInterval: time.Second, pongTimeout: -1}
-				client, cErr := newClient(SetCredentials(ctx, &Credentials{UserID: user}), node, tr)
+				client, cErr := newClient(t, SetCredentials(ctx, &Credentials{UserID: user}), node, tr)
 				if cErr != nil {
 					cancel()
 					return

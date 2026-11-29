@@ -311,7 +311,7 @@ func startClusterDownRedis(tb testing.TB, up <-chan struct{}) string {
 	tb.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(tb, err)
-	tb.Cleanup(func() { _ = ln.Close() })
+	addCleanup(tb, func() { _ = ln.Close() })
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -363,7 +363,7 @@ func TestRedisLineage_NotReadyServerIsNotKindWithoutGate(t *testing.T) {
 	up := make(chan struct{})
 	s, err := NewRedisShard(nil, RedisShardConfig{Address: startClusterDownRedis(t, up), IOTimeout: 2 * time.Second})
 	require.NoError(t, err)
-	t.Cleanup(s.Close)
+	addCleanup(t, s.Close)
 	l := s.lineageFor("not_ready")
 	l.noProbeForTest = true
 

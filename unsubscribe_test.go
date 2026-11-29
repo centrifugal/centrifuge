@@ -45,7 +45,7 @@ func TestServerUnsubscribePushBeforeResubscribeReply(t *testing.T) {
 	transport.sink = make(chan []byte, 100)
 	transport.setProtocolType(ProtocolTypeJSON)
 	transport.setProtocolVersion(ProtocolVersion2)
-	client, err := newClient(SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
+	client, err := newClient(t, SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
 	require.NoError(t, err)
 	require.True(t, client.HandleCommand(&protocol.Command{Id: 100, Connect: &protocol.ConnectRequest{}}, 0))
 	require.True(t, client.HandleCommand(&protocol.Command{Id: 1, Subscribe: &protocol.SubscribeRequest{Channel: "x"}}, 0))
@@ -303,7 +303,7 @@ func TestStaleUnsubscribe_BatchedPublicationAfterUnsubscribe(t *testing.T) {
 	transport.sink = make(chan []byte, 100)
 	transport.setProtocolType(ProtocolTypeJSON)
 	transport.setProtocolVersion(ProtocolVersion2)
-	client, err := newClient(SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
+	client, err := newClient(t, SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
 	require.NoError(t, err)
 	require.True(t, client.HandleCommand(&protocol.Command{Id: 1, Connect: &protocol.ConnectRequest{}}, 0))
 	require.True(t, client.HandleCommand(&protocol.Command{Id: 2, Subscribe: &protocol.SubscribeRequest{Channel: "ch"}}, 0))
@@ -367,7 +367,7 @@ func TestStaleUnsubscribe_ClientUnsubscribeReplyAfterServerPush(t *testing.T) {
 	transport.sink = make(chan []byte, 100)
 	transport.setProtocolType(ProtocolTypeJSON)
 	transport.setProtocolVersion(ProtocolVersion2)
-	client, err := newClient(SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
+	client, err := newClient(t, SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
 	require.NoError(t, err)
 	require.True(t, client.HandleCommand(&protocol.Command{Id: 1, Connect: &protocol.ConnectRequest{}}, 0))
 	require.True(t, client.HandleCommand(&protocol.Command{Id: 2, Subscribe: &protocol.SubscribeRequest{Channel: "ch"}}, 0))
@@ -455,7 +455,7 @@ func TestUnsubscribeDuringConnectHandler(t *testing.T) {
 		client.OnUnsubscribe(func(UnsubscribeEvent) { unsubscribes <- connectReturned.Load() })
 		connectReturned.Store(true)
 	})
-	client, err := newClient(context.Background(), node, newTestTransport(func() {}))
+	client, err := newClient(t, context.Background(), node, newTestTransport(func() {}))
 	require.NoError(t, err)
 	connected := make(chan struct{})
 	go func() {
@@ -493,7 +493,7 @@ func TestUnsubscribeInsideConnectHandler(t *testing.T) {
 		client.OnUnsubscribe(func(UnsubscribeEvent) { unsubscribed <- struct{}{} })
 		client.Unsubscribe("ch")
 	})
-	client, err := newClient(context.Background(), node, newTestTransport(func() {}))
+	client, err := newClient(t, context.Background(), node, newTestTransport(func() {}))
 	require.NoError(t, err)
 	connectClientV2(t, client)
 	require.False(t, client.IsSubscribed("ch"))
@@ -518,7 +518,7 @@ type pendingWriteTestClient struct {
 func newPendingWriteTestClient(t *testing.T, channel string, presenceManager *holdRemovePresenceManager, onPendingWrite func()) *pendingWriteTestClient {
 	setIsInTest(t)
 	testSyncPointDelay.Store(int64(time.Millisecond))
-	t.Cleanup(func() { testSyncPointDelay.Store(0) })
+	addCleanup(t, func() { testSyncPointDelay.Store(0) })
 	var once sync.Once
 	node, err := New(Config{
 		LogLevel: LogLevelTrace,
@@ -537,7 +537,7 @@ func newPendingWriteTestClient(t *testing.T, channel string, presenceManager *ho
 		node.SetPresenceManager(presenceManager)
 	}
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	node.OnConnect(func(client *Client) {
 		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
 			cb(SubscribeReply{Options: SubscribeOptions{EnableRecovery: true, EmitPresence: presenceManager != nil}}, nil)
@@ -552,12 +552,12 @@ func newPendingWriteTestClient(t *testing.T, channel string, presenceManager *ho
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	addCleanup(t, cancel)
 	transport := newTestTransport(cancel)
 	transport.sink = make(chan []byte, 100)
 	transport.setProtocolType(ProtocolTypeJSON)
 	transport.setProtocolVersion(ProtocolVersion2)
-	client, err := newClient(SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
+	client, err := newClient(t, SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
 	require.NoError(t, err)
 	tc := &pendingWriteTestClient{client: client}
 	go func() {

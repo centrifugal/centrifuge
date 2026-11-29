@@ -280,6 +280,23 @@ func defaultTestNode() *Node {
 	return n
 }
 
+// defaultTestNodeT is defaultTestNode shut down when the test ends.
+func defaultTestNodeT(tb testing.TB) *Node {
+	n := defaultTestNode()
+	addCleanup(tb, func() { _ = n.Shutdown(context.Background()) })
+	return n
+}
+
+// closeReplaced closes a broker of a node that ran, before a test sets another
+// one in its place: Node.Shutdown closes only the node's current brokers, so
+// the replaced one would run its workers, and keep its node in memory, until
+// the process ends.
+func closeReplaced(b any) {
+	if c, ok := b.(Closer); ok {
+		_ = c.Close(context.Background())
+	}
+}
+
 func TestErrorMessage(t *testing.T) {
 	t.Parallel()
 	errMessage := ErrorTooManyRequests.Error()
@@ -359,6 +376,7 @@ func TestNode_SetBroker(t *testing.T) {
 	t.Parallel()
 	n, _ := New(Config{})
 	broker := testMemoryBroker()
+	addCleanup(t, func() { _ = broker.node.Shutdown(context.Background()) })
 	n.SetBroker(broker)
 	require.Equal(t, n.broker, broker)
 }
@@ -411,6 +429,7 @@ func TestNode_SetPresenceManager(t *testing.T) {
 	t.Parallel()
 	n, _ := New(Config{})
 	presenceManager := testMemoryPresenceManager(t)
+	addCleanup(t, func() { _ = presenceManager.node.Shutdown(context.Background()) })
 	n.SetPresenceManager(presenceManager)
 	require.Equal(t, n.presenceManager, presenceManager)
 }
@@ -674,7 +693,7 @@ func newFakeConn(b testing.TB, node *Node, channel string, protoType ProtocolTyp
 	transport.setProtocolVersion(protoVersion)
 	transport.setSink(sink)
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "test"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(b, newCtx, node, transport)
 	connectClientV2(b, client)
 	rwWrapper := testReplyWriterWrapper()
 	client.channels[channel] = ChannelContext{}
@@ -1454,6 +1473,7 @@ func TestNodeCheckPosition(t *testing.T) {
 			Offset: 20, Epoch: "test",
 		}, nil
 	}
+	closeReplaced(node.broker)
 	node.SetBroker(broker)
 
 	isValid, err := node.checkPosition("test", StreamPosition{
@@ -1493,6 +1513,7 @@ func TestNodeCheckPositionMap(t *testing.T) {
 	// Set up map broker.
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
+	closeReplaced(node.mapBroker)
 	node.SetMapBroker(mapBroker)
 
 	ctx := context.Background()
@@ -1564,6 +1585,7 @@ func TestNodeCheckPositionMapWithMedium(t *testing.T) {
 
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
+	closeReplaced(node.mapBroker)
 	node.SetMapBroker(mapBroker)
 
 	ctx := context.Background()
@@ -1632,6 +1654,7 @@ func TestGetBroker(t *testing.T) {
 	defer func() { _ = node.Shutdown(context.Background()) }()
 
 	broker := NewTestBroker()
+	closeReplaced(node.broker)
 	node.SetBroker(broker)
 
 	_, err := node.Publish("test", []byte("{}"))
@@ -1687,8 +1710,10 @@ func TestGetMapBroker(t *testing.T) {
 	customBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
 	_ = customBroker.RegisterEventHandler(nil)
+	addCleanup(t, func() { _ = customBroker.Close(context.Background()) })
 
 	// Set default broker
+	closeReplaced(node.mapBroker)
 	node.SetMapBroker(defaultBroker)
 
 	// Configure GetMapBroker to route "custom:*" channels to customBroker
@@ -1752,6 +1777,7 @@ func TestNode_MapStreamReadUnrecoverablePosition(t *testing.T) {
 
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
+	closeReplaced(node.mapBroker)
 	node.SetMapBroker(mapBroker)
 
 	ctx := context.Background()
@@ -1791,6 +1817,7 @@ func TestNode_MapStreamReadExpiredStream(t *testing.T) {
 
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
+	closeReplaced(node.mapBroker)
 	node.SetMapBroker(mapBroker)
 
 	ctx := context.Background()
@@ -1841,6 +1868,7 @@ func TestNode_MapRemoveEmptyKey(t *testing.T) {
 
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
+	closeReplaced(node.mapBroker)
 	node.SetMapBroker(mapBroker)
 
 	_, err = node.MapRemove(context.Background(), "test_ch", "", MapRemoveOptions{})
@@ -1935,6 +1963,7 @@ func TestNode_MapStats(t *testing.T) {
 
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
+	closeReplaced(node.mapBroker)
 	node.SetMapBroker(mapBroker)
 
 	ctx := context.Background()
@@ -1960,6 +1989,7 @@ func TestNode_MapClear(t *testing.T) {
 
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
+	closeReplaced(node.mapBroker)
 	node.SetMapBroker(mapBroker)
 
 	ctx := context.Background()
@@ -1989,6 +2019,7 @@ func TestNode_MapPublishEmptyKey(t *testing.T) {
 
 	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
 	require.NoError(t, err)
+	closeReplaced(node.mapBroker)
 	node.SetMapBroker(mapBroker)
 
 	_, err = node.MapPublish(context.Background(), "ch", "", MapPublishOptions{Data: []byte(`"v"`)})
@@ -2055,6 +2086,7 @@ func TestNodeMapAPIWithoutBroker(t *testing.T) {
 	// Force the per-channel resolver to report no broker so we test the missing-broker
 	// path in the public Node API (default node always installs a MemoryMapBroker).
 	node.config.Map.GetMapBroker = func(string) (MapBroker, bool) { return nil, true }
+	closeReplaced(node.mapBroker)
 	node.mapBroker = nil
 
 	ctx := context.Background()
@@ -2806,7 +2838,7 @@ func TestNodeAddSubscriptionRollbackUnsubscribesBroker(t *testing.T) {
 func TestNode_LineagePeersWaitFromRun(t *testing.T) {
 	node, err := New(Config{})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	start := time.Now()
 	node.awaitLineagePeers(context.Background())

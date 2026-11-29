@@ -77,7 +77,7 @@ func TestRedisBroker_ShardedPubSubResubscribesOnPrimaryAfterFailover(t *testing.
 	require.NoError(t, err)
 	s, err := NewRedisShard(node, RedisShardConfig{ClusterAddresses: addrs, IOTimeout: 5 * time.Second})
 	require.NoError(t, err)
-	t.Cleanup(s.Close)
+	addCleanup(t, s.Close)
 	b, err := NewRedisBroker(node, RedisBrokerConfig{
 		Prefix:                     getUniquePrefix(),
 		Shards:                     []*RedisShard{s},
@@ -92,7 +92,7 @@ func TestRedisBroker_ShardedPubSubResubscribesOnPrimaryAfterFailover(t *testing.
 			return nil
 		},
 	}))
-	t.Cleanup(func() { _ = b.Close(context.Background()) })
+	addCleanup(t, func() { _ = b.Close(context.Background()) })
 
 	ch := "sharded_failover_" + randString(6)
 	require.NoError(t, b.Subscribe(ch))
@@ -120,7 +120,7 @@ func TestRedisBroker_ShardedPubSubResubscribesOnPrimaryAfterFailover(t *testing.
 
 	// The replica takes over; the old primary becomes its replica and drops
 	// its sharded subscribers with SUNSUBSCRIBE.
-	t.Cleanup(func() {
+	addCleanup(t, func() {
 		// Give the slot back, so the cluster is as it was for other tests. A
 		// replica refuses CLUSTER FAILOVER until it has synced with its new
 		// primary: ask again until the slot is back.

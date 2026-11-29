@@ -36,7 +36,7 @@ func TestEncodeKeyedPush_AllProtocols(t *testing.T) {
 			transport.setProtocolVersion(ProtocolVersion2)
 			transport.setProtocolType(tc.proto)
 			transport.setUnidirectional(tc.uni)
-			c, err := newClient(SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
+			c, err := newClient(t, SetCredentials(ctx, &Credentials{UserID: "u"}), node, transport)
 			require.NoError(t, err)
 
 			data, err := c.encodeKeyedPush("ch", &protocol.Publication{
@@ -230,7 +230,7 @@ func TestKeyedWritePublication_DeltaFallsBackToFullWhenBaseMismatches(t *testing
 	sink := make(chan []byte, 32)
 	transport.sink = sink
 	newCtx := SetCredentials(ctx, &Credentials{UserID: "user1"})
-	client, _ := newClient(newCtx, node, transport)
+	client, _ := newClient(t, newCtx, node, transport)
 	connectClientV2(t, client)
 	subscribeSharedPollClientDelta(t, client, "test:channel")
 	trackSharedPollClient(t, client, "test:channel", []*protocol.KeyedItem{
@@ -469,7 +469,7 @@ func keyedOrphanInHubScenario(t *testing.T, trigger func(client *Client, channel
 			time.Sleep(100 * time.Millisecond)
 		})
 	}
-	t.Cleanup(func() { testHookKeyedHubRemoveStart = nil })
+	addCleanup(t, func() { testHookKeyedHubRemoveStart = nil })
 
 	// Drive the cleanup path under test.
 	trigger(client, channel, key)
@@ -698,7 +698,7 @@ func TestKeyed_UnsubscribeRechecksTrackBeforeRemoval(t *testing.T) {
 		})
 	}
 	testBeforeUnsubscribeRemoval.Store(&hook)
-	t.Cleanup(func() { testBeforeUnsubscribeRemoval.Store(nil) })
+	addCleanup(t, func() { testBeforeUnsubscribeRemoval.Store(nil) })
 
 	unsubscribed := make(chan struct{})
 	go func() {

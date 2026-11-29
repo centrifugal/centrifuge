@@ -23,7 +23,7 @@ func newMetaTTLTestBrokerWith(t *testing.T, initial time.Duration) (*Node, *Redi
 	require.NoError(t, err)
 	b := newTestRedisBroker(t, node, true, false, 6379)
 	node.SetBroker(b)
-	t.Cleanup(func() { stopRedisBroker(b) })
+	addCleanup(t, func() { stopRedisBroker(b) })
 	return node, b
 }
 

@@ -63,7 +63,7 @@ func TestMemoryHistoryHubMetaTTLInitialRemoves(t *testing.T) {
 	h := newHistoryHub(300*time.Second, make(chan struct{}))
 	h.setInitialMetaTTL(time.Second)
 	h.runCleanups()
-	t.Cleanup(h.close)
+	addCleanup(t, h.close)
 
 	_, _, err := h.get("empty", HistoryOptions{})
 	require.NoError(t, err)
@@ -189,7 +189,7 @@ func TestMemoryMapBrokerMetaTTLInitialRemoves(t *testing.T) {
 func TestClientSubscribeHistoryMetaTTLInitial(t *testing.T) {
 	t.Parallel()
 	node := defaultNodeNoHandlers()
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	node.OnConnect(func(client *Client) {
 		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
 			cb(SubscribeReply{Options: SubscribeOptions{EnablePositioning: true, HistoryMetaTTLInitial: 2 * time.Minute}}, nil)
@@ -218,7 +218,7 @@ func TestClientSubscribeHistoryMetaTTLInitial(t *testing.T) {
 func TestNodeHistoryMetaTTLInitial(t *testing.T) {
 	t.Parallel()
 	node := defaultNodeNoHandlers()
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	_, err := node.History("ch", WithHistoryMetaTTLInitial(time.Minute))
 	require.NoError(t, err)
@@ -261,7 +261,7 @@ func TestMapChannelOptionsMetaTTLInitialValidation(t *testing.T) {
 func TestClientSubscribeHistoryMetaTTLInitialTooShort(t *testing.T) {
 	t.Parallel()
 	node := defaultNodeNoHandlers() // ClientChannelPositionCheckDelay 40s.
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	node.OnConnect(func(client *Client) {
 		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
 			cb(SubscribeReply{Options: SubscribeOptions{EnablePositioning: true, HistoryMetaTTLInitial: time.Minute}}, nil)
@@ -289,7 +289,7 @@ func TestClientSubscribeHistoryMetaTTLInitialRoundsUp(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	node.OnConnect(func(client *Client) {
 		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
 			cb(SubscribeReply{Options: SubscribeOptions{EnablePositioning: true, HistoryMetaTTLInitial: 300 * time.Millisecond}}, nil)
@@ -337,7 +337,7 @@ func TestMapSubscribeMetaTTLInitialTooShort(t *testing.T) {
 func TestClientHistoryReplyMetaTTL(t *testing.T) {
 	t.Parallel()
 	node := defaultNodeNoHandlers() // ClientChannelPositionCheckDelay 40s.
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	client := newTestClient(t, node, "42")
 	var reply HistoryReply
 	client.OnHistory(func(e HistoryEvent, cb HistoryCallback) {
@@ -394,7 +394,7 @@ func TestNodeHistoryMetaTTLInitialNegativeGlobal(t *testing.T) {
 	node, err := New(Config{LogLevel: LogLevelError, LogHandler: func(LogEntry) {}, HistoryMetaTTL: 300 * time.Second, HistoryMetaTTLInitial: -1})
 	require.NoError(t, err)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 
 	_, err = node.History("ch")
 	require.NoError(t, err)
@@ -415,7 +415,7 @@ func TestClientSubscribeHistoryMetaTTLInitialNegative(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, node.Run())
-	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
 	node.OnConnect(func(client *Client) {
 		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
 			cb(SubscribeReply{Options: SubscribeOptions{EnablePositioning: true, HistoryMetaTTLInitial: -1}}, nil)
