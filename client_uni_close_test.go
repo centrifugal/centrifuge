@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,7 +137,11 @@ func TestUnidirectionalCloseDuringConnectNoDeadlock(t *testing.T) {
 	}()
 	<-b.entered
 	c.Disconnect(DisconnectInsufficientState)
-	time.Sleep(200 * time.Millisecond) // the close under way
+	require.Eventually(t, func() bool { // the close under way
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		return c.status == statusClosed
+	}, 5*time.Second, time.Millisecond)
 	close(b.released)
 	select {
 	case <-ended:
@@ -144,6 +149,66 @@ func TestUnidirectionalCloseDuringConnectNoDeadlock(t *testing.T) {
 		t.Fatal("deadlock: the connect and the close wait for each other")
 	}
 	all := strings.Join(frames, "\n")
-	require.Contains(t, all, `"connect"`)
-	require.Contains(t, all, `"disconnect"`)
+	connectAt := strings.Index(all, `"connect"`)
+	disconnectAt := strings.Index(all, `"disconnect"`)
+	require.GreaterOrEqual(t, connectAt, 0)
+	require.Greater(t, disconnectAt, connectAt, "the disconnect comes after the connect push")
+}
+
+// heldLeaveBroker holds PublishLeave of its first call until released.
+type heldLeaveBroker struct {
+	*MemoryBroker
+	once     sync.Once
+	entered  chan struct{}
+	released chan struct{}
+}
+
+func (b *heldLeaveBroker) PublishLeave(ch string, info *ClientInfo) error {
+	b.once.Do(func() {
+		close(b.entered)
+		<-b.released
+	})
+	return b.MemoryBroker.PublishLeave(ch, info)
+}
+
+// A close that finds the client already closing returns only once that close
+// ended: Node.Shutdown closes the brokers after its closes returned, and a
+// transport handler ends the connection's context after its close returned.
+func TestClientSecondCloseWaitsForFirst(t *testing.T) {
+	t.Parallel()
+	node, err := New(Config{LogLevel: LogLevelNone})
+	require.NoError(t, err)
+	mem, err := NewMemoryBroker(node, MemoryBrokerConfig{})
+	require.NoError(t, err)
+	b := &heldLeaveBroker{MemoryBroker: mem, entered: make(chan struct{}), released: make(chan struct{})}
+	node.SetBroker(b)
+	require.NoError(t, node.Run())
+	defer func() { _ = node.Shutdown(context.Background()) }()
+
+	var disconnected atomic.Bool
+	node.OnConnect(func(client *Client) {
+		client.OnSubscribe(func(_ SubscribeEvent, cb SubscribeCallback) {
+			cb(SubscribeReply{Options: SubscribeOptions{EmitJoinLeave: true}}, nil)
+		})
+		client.OnDisconnect(func(DisconnectEvent) { disconnected.Store(true) })
+	})
+	client := newTestSubscribedClientV2(t, node, "42", "ch")
+
+	go func() { _ = client.close(DisconnectForceNoReconnect) }()
+	<-b.entered // the first close is in its teardown, publishing the leave
+
+	secondReturned := make(chan struct{})
+	go func() {
+		// Releases the leave once the second close returned or, as it
+		// should, still waits: a second close returning early fails below
+		// at once, so this never makes the test pass when it should not.
+		select {
+		case <-secondReturned:
+		case <-time.After(100 * time.Millisecond):
+		}
+		close(b.released)
+	}()
+	_ = client.close(DisconnectConnectionClosed)
+	close(secondReturned)
+	require.True(t, disconnected.Load(), "the second close returned before the first one ended")
 }

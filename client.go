@@ -296,6 +296,7 @@ type Client struct {
 	presenceMu       sync.Mutex    // allows syncing presence routine with client closing.
 	presenceInFlight atomic.Bool   // guards against overlapping presence ticks.
 	closing          atomic.Bool   // set before close blocks on presenceMu.
+	closeDone        chan struct{} // closed when the first close() ends.
 	subGenCounter    atomic.Uint64 // monotonic per-subscription generation, see subInfo.subGen.
 	ctx              context.Context
 	transport        Transport
@@ -392,6 +393,7 @@ func NewClient(ctx context.Context, n *Node, t Transport) (*Client, ClientCloseF
 		transport:     t,
 		channels:      make(map[string]ChannelContext),
 		status:        statusConnecting,
+		closeDone:     make(chan struct{}),
 		eventHub:      &clientEventHub{},
 		connectedAtMS: time.Now().UnixMilli(),
 	}
@@ -1780,25 +1782,33 @@ func (c *Client) close(disconnect Disconnect) error {
 	// presenceMu is deliberately NOT taken here - it is taken further down, once
 	// the transport is closed. Taking it up front would put an in-flight presence
 	// tick's Redis round trip (or, worse, its timeout) in front of the socket
-	// teardown, which is what we are trying to keep the teardown clear of. Only
-	// close() takes both mutexes, so this connectMu -> presenceMu order cannot
-	// invert against anything else.
+	// teardown, which is what we are trying to keep the teardown clear of.
 	//
 	// connectMu is held for the status change only: connect() checks the
-	// status under it, so once closed here no ConnectHandler runs after this
-	// close began. Held on through the writer's flush and the transport's
-	// Close, it deadlocked a unidirectional transport that writes only once
-	// its connect returned (a handler calling ProtocolConnect and then
-	// starting its write loop): a close during the connect (after the
-	// connect-time subscriptions were made) waited in the flush for the write
-	// loop, while the connect waited in connect() for connectMu - the client
-	// never got its connect reply nor the disconnect.
+	// status under it, so no ConnectHandler runs once this close began, and
+	// this close waits for one already running. Held on through the writer's
+	// flush and the transport's Close, it deadlocked a unidirectional transport
+	// that writes only once its connect returned (a handler calling
+	// ProtocolConnect and then starting its write loop): a close during the
+	// connect waited in the flush for the write loop, while the connect waited
+	// in connect() for connectMu.
+	//
+	// A close that finds the client closed waits for the first close to end
+	// (closeDone), outside the mutexes: its caller relies on the teardown being
+	// done when it returns - Node.Shutdown closes the brokers after it, and a
+	// transport handler ends the connection's context after it.
 	c.connectMu.Lock()
 	c.mu.Lock()
 	if c.status == statusClosed {
 		c.mu.Unlock()
 		c.connectMu.Unlock()
+		if c.closeDone != nil {
+			<-c.closeDone
+		}
 		return nil
+	}
+	if c.closeDone != nil {
+		defer close(c.closeDone)
 	}
 	prevStatus := c.status
 	// Capture c.user under c.mu: connectCmd writes it under c.mu, and close can
