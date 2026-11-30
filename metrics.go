@@ -1901,9 +1901,6 @@ func getAcceptProtocolLabel(protoMajor int8) string {
 	}
 }
 
-// incPotentialLostWritesEpochReset counts a stream or a map (kind) that
-// started a new epoch because its server's data may have lost writes, as
-// detection found it.
 // incGapRepair counts a gap repair. Gaps are rare, so no label cache.
 func (m *metrics) incGapRepair(ch string, result string, publications int) {
 	ns := m.getChannelNamespaceLabel(ch)
@@ -1912,6 +1909,10 @@ func (m *metrics) incGapRepair(ch string, result string, publications int) {
 		m.gapRepairPublications.WithLabelValues(ns).Add(float64(publications))
 	}
 }
+
+// incPotentialLostWritesEpochReset counts a stream or a map (kind) that
+// started a new epoch because its server's data may have lost writes, as
+// detection found it.
 
 func (m *metrics) incPotentialLostWritesEpochReset(brokerName, kind, detection string) {
 	m.redisPotentialLostWritesEpochResets.WithLabelValues(brokerName, kind, detection).Inc()

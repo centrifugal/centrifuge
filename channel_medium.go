@@ -111,7 +111,9 @@ type channelMedium struct {
 	// repair found by a position check, with no publication to tell, uses it.
 	lastDelta bool
 	// tailRepair tells whether the running repair was started by a position check.
-	tailRepair  bool
+	tailRepair bool
+	// tailTop is the stream top the position check starting the last tail repair read.
+	tailTop     StreamPosition
 	repairing   bool
 	repairGen   uint64
 	repairTimer *time.Timer

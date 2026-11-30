@@ -2001,6 +2001,13 @@ func (n *Node) observeHistoryMetaTTL(ch string, metaTTL, metaTTLInitial time.Dur
 	if metaTTL <= 0 {
 		metaTTL = n.config.HistoryMetaTTL
 	}
+	if metaTTLInitial == 0 {
+		// The config's, which may be off.
+		metaTTLInitial = n.config.HistoryMetaTTLInitial
+		if metaTTLInitial == 0 {
+			metaTTLInitial = -1
+		}
+	}
 	medium.observeHistoryMetaTTL(metaTTL, metaTTLInitial)
 }
 

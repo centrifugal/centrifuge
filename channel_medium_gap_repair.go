@@ -44,7 +44,10 @@ func (c *channelMedium) observeHistoryMetaTTL(metaTTL, metaTTLInitial time.Durat
 	if metaTTL > c.metaTTL {
 		c.metaTTL = metaTTL
 	}
-	if metaTTLInitial != 0 {
+	// Negative is off: the meta keeps its usual TTL, longer than any initial one.
+	if metaTTLInitial < 0 || c.metaTTLInitial < 0 {
+		c.metaTTLInitial = -1
+	} else if metaTTLInitial > c.metaTTLInitial {
 		c.metaTTLInitial = metaTTLInitial
 	}
 }
@@ -74,7 +77,7 @@ func (c *channelMedium) observeSubscribedPosition(sp StreamPosition) {
 func (c *channelMedium) deliverLocked(qp queuedPub) {
 	if c.repairing {
 		if len(c.pending) < c.gapRepairMaxPending() {
-			c.pending = append(c.pending, qp)
+			c.pending = append(c.pending, heldPub(qp))
 			return
 		}
 		c.node.incGapRepair(c.channel, gapRepairOverflow, 0)
@@ -150,6 +153,7 @@ func (c *channelMedium) repairTail(top StreamPosition) bool {
 	}
 	c.startRepairLocked(nil, int(missing), c.lastDelta)
 	c.tailRepair = true
+	c.tailTop = top
 	return true
 }
 
@@ -161,7 +165,7 @@ func (c *channelMedium) startRepairLocked(qp *queuedPub, missing int, delta bool
 	c.repairGen++
 	gen := c.repairGen
 	if qp != nil {
-		c.pending = append(c.pending, *qp)
+		c.pending = append(c.pending, heldPub(*qp))
 	}
 	since := c.lastPosition
 	timeout := c.gapRepairTimeout()
@@ -264,6 +268,11 @@ func (c *channelMedium) abandonRepair(gen uint64) {
 func (c *channelMedium) failRepairLocked(tail bool) {
 	if tail {
 		c.broadcastTrackedLocked(queuedPub{isInsufficientState: true})
+		// Subscribers resubscribe at the top: a gap up to it is no longer theirs,
+		// and the next publication must not start another repair for it.
+		if c.tailTop.Epoch == c.lastPosition.Epoch && c.tailTop.Offset > c.lastPosition.Offset {
+			c.lastPosition = c.tailTop
+		}
 	}
 	c.flushPendingLocked(false)
 }
@@ -276,6 +285,18 @@ func (c *channelMedium) endRepairLocked() {
 		c.repairTimer.Stop()
 		c.repairTimer = nil
 	}
+}
+
+// heldPub returns qp to hold for a repair. Its publication goes without its
+// publish time (a copy, as the broker may share it), so that the PUB/SUB lag
+// check does not count the time it waited for the repair.
+func heldPub(qp queuedPub) queuedPub {
+	if qp.pub != nil && qp.pub.Time != 0 {
+		pub := *qp.pub
+		pub.Time = 0
+		qp.pub = &pub
+	}
+	return qp
 }
 
 // flushPendingLocked broadcasts the waiting publications in order. With

@@ -321,7 +321,8 @@ func TestGapRepairRepairedPublicationHasNoTime(t *testing.T) {
 	}, 5*time.Second, time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
-	require.Equal(t, []int64{5, 0, 5}, times)
+	// The repaired one, and the one which waited for it.
+	require.Equal(t, []int64{5, 0, 0}, times)
 }
 
 func TestGapRepairClosedMediumDropsWaiting(t *testing.T) {
@@ -764,4 +765,72 @@ func TestGapRepairSubscribedPosition(t *testing.T) {
 		s.requireBroadcasted(7)
 		require.Zero(t, s.reads)
 	})
+}
+
+func TestGapRepairObserveHistoryMetaTTL(t *testing.T) {
+	t.Parallel()
+	m := &channelMedium{}
+	m.observeHistoryMetaTTL(time.Minute, time.Hour)
+	m.observeHistoryMetaTTL(time.Hour, time.Minute)
+	require.Equal(t, time.Hour, m.metaTTL)
+	require.Equal(t, time.Hour, m.metaTTLInitial, "the longest initial TTL")
+	m.observeHistoryMetaTTL(time.Minute, -1)
+	m.observeHistoryMetaTTL(time.Minute, 2*time.Hour)
+	require.Equal(t, time.Duration(-1), m.metaTTLInitial, "off is longer than any initial TTL")
+}
+
+// Publications held for a repair go without publish time: the PUB/SUB lag check
+// must not count the wait.
+func TestGapRepairHeldPublicationHasNoTime(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	var times []int64
+	var mu sync.Mutex
+	medium := setupChannelMedium(t, ChannelMediumOptions{GapRepair: true}, &mockNode{
+		handlePublicationFunc: func(_ string, _ StreamPosition, pub, _, _ *Publication) error {
+			mu.Lock()
+			defer mu.Unlock()
+			times = append(times, pub.Time)
+			return nil
+		},
+		readStreamSinceFunc: func(_ context.Context, _ string, since StreamPosition, limit int) ([]*Publication, StreamPosition, error) {
+			<-release
+			return historyPubs(since, limit)
+		},
+	})
+	defer medium.close()
+	medium.broadcastPublication(&Publication{Offset: 1, Time: 5}, StreamPosition{Offset: 1, Epoch: "e"}, false, nil)
+	shown := &Publication{Offset: 3, Time: 5}
+	medium.broadcastPublication(shown, StreamPosition{Offset: 3, Epoch: "e"}, false, nil)
+	medium.broadcastPublication(&Publication{Offset: 4, Time: 5}, StreamPosition{Offset: 4, Epoch: "e"}, false, nil)
+	close(release)
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(times) == 4
+	}, 5*time.Second, time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []int64{5, 0, 0, 0}, times)
+	require.Equal(t, int64(5), shown.Time, "the broker's publication is not changed")
+}
+
+// After a failed tail repair subscribers resubscribe at the top: the next
+// publication must not start another repair for the same gap.
+func TestGapRepairFailedTailRepairMovesPosition(t *testing.T) {
+	t.Parallel()
+	s := newPositionCheckRepairTest(t, ChannelMediumOptions{SharedPositionSync: true})
+	s.readErr = errors.New("boom")
+	close(s.release)
+	delay := time.Second
+	s.publish(1)
+	s.top.Store(3)
+	s.now = s.now.Add(2 * delay)
+	_, err := s.medium.CheckPosition(0, 0, StreamPosition{Offset: 1, Epoch: "e"}, delay)
+	require.ErrorIs(t, err, errPositionNotChecked)
+	require.Equal(t, []uint64{1, math.MaxUint64}, s.broadcasted(t, 2))
+	s.publish(4)
+	require.Equal(t, []uint64{1, math.MaxUint64, 4}, s.broadcasted(t, 3))
+	_, repairing := s.medium.repairState()
+	require.False(t, repairing)
 }
