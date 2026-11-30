@@ -252,19 +252,20 @@ func TestGapRepairStormRedis(t *testing.T) {
 	subsPerCh := envInt("GAP_REPAIR_STORM_SUBS", 10)
 	rate := envInt("GAP_REPAIR_STORM_RATE", 5000)
 	rounds := envInt("GAP_REPAIR_STORM_ROUNDS", 1)
-	mode := os.Getenv("GAP_REPAIR_STORM_MODE") // loss (default), trimmed, flush
+	mode := os.Getenv("GAP_REPAIR_STORM_MODE") // loss (default), trimmed, flush, tail
+	shared := os.Getenv("GAP_REPAIR_STORM_SHARED") != ""
 	if mode == "" {
 		mode = "loss"
 	}
 	for round := 0; round < rounds; round++ {
 		for _, repair := range []bool{false, true} {
-			r := runGapRepairStorm(t, mode, repair, numChannels, subsPerCh, rate)
-			t.Logf("mode=%s repair=%-5v channels=%d subs/ch=%d rate=%d/s\n"+
+			r := runGapRepairStorm(t, mode, repair, shared, numChannels, subsPerCh, rate)
+			t.Logf("mode=%s shared=%v repair=%-5v channels=%d subs/ch=%d rate=%d/s catch_up_after_kill=%v\n"+
 				"    disconnects=%d insufficient=%d resubscribes=%d unrecovered=%d | repairs ok=%.0f failed=%.0f repaired_pubs=%.0f\n"+
 				"    delivery latency of pubs since kill (%d samples): p50=%v p99=%v p99.9=%v max=%v\n"+
 				"    publications=%d redis_cmds=%d cpu=%v\n"+
 				"    redis commands: %s",
-				mode, repair, numChannels, subsPerCh, rate,
+				mode, shared, repair, numChannels, subsPerCh, rate, r.catchUpAfterKill.Round(time.Millisecond),
 				r.disconnects, r.insufficient, r.resubscribes, r.unrecovered, r.repaired, r.repairFailed, r.repairedPubs,
 				r.samples, r.p50.Round(time.Millisecond), r.p99.Round(time.Millisecond), r.p999.Round(time.Millisecond), r.maxLatency.Round(time.Millisecond),
 				r.publications, r.redisCommands, r.cpu.Round(time.Millisecond), r.commands)
@@ -282,16 +283,24 @@ func envInt(name string, def int) int {
 	return def
 }
 
-func runGapRepairStorm(t *testing.T, mode string, repair bool, numChannels, subsPerCh, rate int) stormResult {
+func runGapRepairStorm(t *testing.T, mode string, repair, shared bool, numChannels, subsPerCh, rate int) stormResult {
 	var opts func(string) ChannelMediumOptions
-	if repair {
-		opts = func(string) ChannelMediumOptions { return ChannelMediumOptions{GapRepair: true} }
+	if repair || shared {
+		opts = func(string) ChannelMediumOptions {
+			return ChannelMediumOptions{GapRepair: repair, SharedPositionSync: shared}
+		}
 	}
-	node, err := New(Config{
+	config := Config{
 		LogLevel:                LogLevelError,
 		LogHandler:              func(entry LogEntry) {},
 		GetChannelMediumOptions: opts,
-	})
+	}
+	if mode == "tail" {
+		// Only position checks find a lost last publication: run them soon.
+		config.ClientPresenceUpdateInterval = time.Second
+		config.ClientChannelPositionCheckDelay = 2 * time.Second
+	}
+	node, err := New(config)
 	require.NoError(t, err)
 
 	var insufficient, resubscribes, disconnects, unrecovered atomic.Int64
@@ -424,6 +433,13 @@ func runGapRepairStorm(t *testing.T, mode string, repair bool, numChannels, subs
 
 	time.Sleep(2 * time.Second) // warm up
 	require.Zero(t, insufficient.Load(), "no loss before the kill")
+	if mode == "tail" {
+		// Publishing stops before the kill: then each channel gets one
+		// publication while PUB/SUB is down, and nothing after it.
+		close(stop)
+		pubWg.Wait()
+		time.Sleep(500 * time.Millisecond)
+	}
 	pubBefore := published.Load()
 	cmdsBefore := redisCommandsProcessed(t)
 	statsBefore := redisCommandStats(t)
@@ -436,13 +452,41 @@ func runGapRepairStorm(t *testing.T, mode string, repair bool, numChannels, subs
 	killAt := time.Now()
 	lat.since.Store(killAt.UnixNano())
 	redisCLI(t, "CLIENT", "KILL", "TYPE", "pubsub")
+	if mode == "tail" {
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for w := 0; w < 64; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					ci := int(next.Add(1) - 1)
+					if ci >= numChannels {
+						return
+					}
+					at := time.Now()
+					res, err := node.Publish(channels[ci], []byte(`{"v":1}`), WithHistory(historySize, time.Minute))
+					if err != nil {
+						continue
+					}
+					lat.published(ci, res.Offset, at)
+					published.Add(1)
+					chEpochs[ci].Store(res.Epoch)
+					tops[ci].Store(res.Offset)
+				}
+			}()
+		}
+		wg.Wait()
+	}
 	if mode == "flush" {
 		// A failover which lost the streams: only this test's keys go.
 		redisCLI(t, "EVAL", `local ks = redis.call('KEYS', ARGV[1]) for i = 1, #ks, 5000 do redis.call('DEL', unpack(ks, i, math.min(i + 4999, #ks))) end return #ks`, "0", prefix+"*")
 	}
-	time.Sleep(3 * time.Second)
-	close(stop)
-	pubWg.Wait()
+	if mode != "tail" {
+		time.Sleep(3 * time.Second)
+		close(stop)
+		pubWg.Wait()
+	}
 	stoppedAt := time.Now()
 
 	caughtUp := func() bool {

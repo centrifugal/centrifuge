@@ -1543,8 +1543,19 @@ func (c *Client) checkPosition(checkDelay time.Duration, ch string, chCtx Channe
 			c.channels[ch] = chContext
 		}
 		c.mu.Unlock()
+		return true
 	}
-	return validPosition
+	c.mu.RLock()
+	chContext, ok := c.channels[ch]
+	moved := ok && chContext.subGen == checkedSubGen && chContext.streamPosition != position
+	c.mu.RUnlock()
+	if moved {
+		// Publications came during the check (new ones, or repaired by the
+		// channel medium): it compared a position the client has left. Check
+		// again later, the position check time is not moved.
+		return true
+	}
+	return false
 }
 
 // Profile returns the application context this connection belongs to, as

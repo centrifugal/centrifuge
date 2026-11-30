@@ -78,8 +78,9 @@ func (c *channelMedium) deliverLocked(qp queuedPub) {
 			return
 		}
 		c.node.incGapRepair(c.channel, gapRepairOverflow, 0)
+		tail := c.tailRepair
 		c.endRepairLocked()
-		c.flushPendingLocked(false)
+		c.failRepairLocked(tail)
 		c.broadcastTrackedLocked(qp)
 		return
 	}
@@ -87,7 +88,7 @@ func (c *channelMedium) deliverLocked(qp queuedPub) {
 		qp.sp.Epoch == c.lastPosition.Epoch && qp.pub.Offset > c.lastPosition.Offset+1 {
 		missing := qp.pub.Offset - c.lastPosition.Offset - 1
 		if missing <= c.gapRepairMaxPublications() {
-			c.startRepairLocked(qp, int(missing))
+			c.startRepairLocked(&qp, int(missing), qp.delta || qp.prevPub != nil)
 			return
 		}
 		c.node.incGapRepair(c.channel, gapRepairTooLarge, 0)
@@ -103,6 +104,7 @@ func (c *channelMedium) broadcastTrackedLocked(qp queuedPub) {
 		(!c.hasLastPosition || qp.sp.Epoch != c.lastPosition.Epoch || qp.pub.Offset > c.lastPosition.Offset) {
 		c.lastPosition = StreamPosition{Offset: qp.pub.Offset, Epoch: qp.sp.Epoch}
 		c.hasLastPosition = true
+		c.lastDelta = qp.delta || qp.prevPub != nil
 	}
 	c.broadcast(qp)
 }
@@ -124,12 +126,43 @@ func (c *channelMedium) repairedSince(seq uint64) bool {
 	return c.options.GapRepair && c.repairSeq.Load() != seq
 }
 
-func (c *channelMedium) startRepairLocked(qp queuedPub, missing int) {
+// repairTail starts a repair of publications a position check found in the
+// stream top but the channel never got, with nothing after them to show the
+// gap: the last ones published. It tells whether a repair runs. The check runs
+// after the channel was quiet for the check delay, so they are lost, not on
+// their way; a late one is skipped by subscribers anyway.
+func (c *channelMedium) repairTail(top StreamPosition) bool {
+	if !c.options.GapRepair {
+		return false
+	}
+	c.broadcastMu.Lock()
+	defer c.broadcastMu.Unlock()
+	if c.repairing {
+		return true
+	}
+	if !c.hasLastPosition || top.Epoch != c.lastPosition.Epoch || top.Offset <= c.lastPosition.Offset {
+		return false
+	}
+	missing := top.Offset - c.lastPosition.Offset
+	if missing > c.gapRepairMaxPublications() {
+		c.node.incGapRepair(c.channel, gapRepairTooLarge, 0)
+		return false
+	}
+	c.startRepairLocked(nil, int(missing), c.lastDelta)
+	c.tailRepair = true
+	return true
+}
+
+// startRepairLocked starts a repair of the missing publications after the
+// channel position. qp, if not nil, showed the gap and waits for the repair.
+func (c *channelMedium) startRepairLocked(qp *queuedPub, missing int, delta bool) {
 	c.repairSeq.Add(1)
 	c.repairing = true
 	c.repairGen++
 	gen := c.repairGen
-	c.pending = append(c.pending, qp)
+	if qp != nil {
+		c.pending = append(c.pending, *qp)
+	}
 	since := c.lastPosition
 	timeout := c.gapRepairTimeout()
 	c.repairTimer = time.AfterFunc(timeout, func() { c.abandonRepair(gen) })
@@ -137,7 +170,6 @@ func (c *channelMedium) startRepairLocked(qp queuedPub, missing int) {
 	metaTTL, metaTTLInitial := c.metaTTL, c.metaTTLInitial
 	c.mu.RUnlock()
 	// A delta channel gets deltas between the repaired publications too.
-	delta := qp.delta || qp.prevPub != nil
 	go c.repair(gen, since, missing, timeout, metaTTL, metaTTLInitial, delta)
 }
 
@@ -177,6 +209,7 @@ func (c *channelMedium) finishRepair(gen uint64, epoch string, repaired []*Publi
 	if !c.repairing || c.repairGen != gen {
 		return
 	}
+	tail := c.tailRepair
 	c.endRepairLocked()
 	if c.closed() {
 		// No subscribers left on the node.
@@ -185,7 +218,7 @@ func (c *channelMedium) finishRepair(gen uint64, epoch string, repaired []*Publi
 	}
 	if repaired == nil {
 		c.node.incGapRepair(c.channel, gapRepairFailed, 0)
-		c.flushPendingLocked(false)
+		c.failRepairLocked(tail)
 		return
 	}
 	c.node.incGapRepair(c.channel, gapRepairRepaired, len(repaired))
@@ -215,17 +248,29 @@ func (c *channelMedium) abandonRepair(gen uint64) {
 	if !c.repairing || c.repairGen != gen {
 		return
 	}
+	tail := c.tailRepair
 	c.endRepairLocked()
 	if c.closed() {
 		c.pending = nil
 		return
 	}
 	c.node.incGapRepair(c.channel, gapRepairTimeout, 0)
+	c.failRepairLocked(tail)
+}
+
+// failRepairLocked broadcasts the waiting publications as they came. After a
+// failed repair started by a position check, nothing may come to show the gap:
+// subscribers get insufficient state first, as the check would have given them.
+func (c *channelMedium) failRepairLocked(tail bool) {
+	if tail {
+		c.broadcastTrackedLocked(queuedPub{isInsufficientState: true})
+	}
 	c.flushPendingLocked(false)
 }
 
 func (c *channelMedium) endRepairLocked() {
 	c.repairing = false
+	c.tailRepair = false
 	c.repairSeq.Add(1)
 	if c.repairTimer != nil {
 		c.repairTimer.Stop()

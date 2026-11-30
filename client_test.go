@@ -10608,3 +10608,55 @@ func TestClientRegistryKeepsOnlyBufferingClients(t *testing.T) {
 	require.True(t, kept, "a client buffering at its test's end must be kept")
 	require.False(t, keptIdle, "a client not buffering at its test's end must be dropped")
 }
+
+// historyHookBroker runs onHistory inside each history read.
+type historyHookBroker struct {
+	Broker
+	onHistory func()
+}
+
+func (b *historyHookBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+	if b.onHistory != nil {
+		b.onHistory()
+	}
+	return b.Broker.History(ch, opts)
+}
+
+// A position check during which publications reach the client compares a
+// position the client has left: it is not a loss.
+func TestClientCheckPositionMovedDuringCheck(t *testing.T) {
+	t.Parallel()
+	for _, moved := range []bool{true, false} {
+		t.Run(strconv.FormatBool(moved), func(t *testing.T) {
+			t.Parallel()
+			node := defaultTestNodeT(t)
+			broker := &historyHookBroker{Broker: node.broker}
+			node.config.GetBroker = func(string) (Broker, bool) { return broker, true }
+			client := newTestClient(t, node, "42")
+			var top StreamPosition
+			for i := 0; i < 2; i++ {
+				res, err := node.Publish("ch", []byte(`{}`), WithHistory(10, time.Minute))
+				require.NoError(t, err)
+				top = res.StreamPosition
+			}
+			chCtx := ChannelContext{
+				flags:          flagSubscribed | flagPositioning,
+				streamPosition: StreamPosition{Offset: top.Offset - 1, Epoch: top.Epoch},
+			}
+			client.mu.Lock()
+			client.channels["ch"] = chCtx
+			client.mu.Unlock()
+			if moved {
+				broker.onHistory = func() {
+					// The last publication reaches the client while the top is read.
+					client.mu.Lock()
+					c := client.channels["ch"]
+					c.streamPosition = top
+					client.channels["ch"] = c
+					client.mu.Unlock()
+				}
+			}
+			require.Equal(t, moved, client.checkPosition(time.Second, "ch", chCtx))
+		})
+	}
+}

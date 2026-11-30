@@ -2072,6 +2072,10 @@ func (n *Node) checkPosition(ch string, clientPosition StreamPosition, historyMe
 	if !valid && ok && medium.repairedSince(repairSeq) {
 		return false, errPositionNotChecked
 	}
+	if !valid && ok && medium.repairTail(streamTop) {
+		// The last publications were lost: they are being repaired.
+		return false, errPositionNotChecked
+	}
 	return valid, nil
 }
 

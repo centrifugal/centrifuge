@@ -535,6 +535,8 @@ type positionCheckRepairTest struct {
 	release chan struct{}
 	// beforeTop, when set, runs inside the stream top read.
 	beforeTop func()
+	// readErr, when set, fails the repair read.
+	readErr error
 	now       time.Time
 }
 
@@ -556,6 +558,9 @@ func newPositionCheckRepairTest(t *testing.T, opts ChannelMediumOptions) *positi
 		},
 		readStreamSinceFunc: func(_ context.Context, _ string, since StreamPosition, limit int) ([]*Publication, StreamPosition, error) {
 			<-s.release
+			if s.readErr != nil {
+				return nil, StreamPosition{}, s.readErr
+			}
 			return historyPubs(since, limit)
 		},
 	})
@@ -629,14 +634,67 @@ func TestGapRepairSharedPositionCheckReadOverlapsRepair(t *testing.T) {
 	require.Equal(t, []uint64{1, 2, 3}, s.broadcasted(t, 3), "no insufficient state")
 }
 
-// A real loss still marks the subscribers: the check is only put off while a
-// repair runs.
-func TestGapRepairSharedPositionCheckStillDetectsLoss(t *testing.T) {
+// A lost last publication, with nothing after it to show the gap, is repaired
+// when a position check finds it.
+func TestGapRepairSharedPositionCheckRepairsTailLoss(t *testing.T) {
 	t.Parallel()
 	s := newPositionCheckRepairTest(t, ChannelMediumOptions{SharedPositionSync: true})
 	delay := time.Second
 	s.publish(1)
-	s.top.Store(2) // publication 2 lost, nothing after it shows the gap
+	s.top.Store(3) // publications 2 and 3 lost
+	s.now = s.now.Add(2 * delay)
+	valid, err := s.medium.CheckPosition(0, 0, StreamPosition{Offset: 1, Epoch: "e"}, delay)
+	require.ErrorIs(t, err, errPositionNotChecked)
+	require.False(t, valid)
+	close(s.release)
+	require.Equal(t, []uint64{1, 2, 3}, s.broadcasted(t, 3))
+	s.now = s.now.Add(2 * delay)
+	valid, err = s.medium.CheckPosition(0, 0, StreamPosition{Offset: 3, Epoch: "e"}, delay)
+	require.NoError(t, err)
+	require.True(t, valid)
+}
+
+// When history can't fill a tail loss, subscribers get insufficient state, as
+// the check gave them without repair.
+func TestGapRepairSharedPositionCheckTailRepairFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		opts ChannelMediumOptions
+		prep func(s *positionCheckRepairTest)
+	}{
+		{name: "read_error", prep: func(s *positionCheckRepairTest) {
+			s.readErr = errors.New("boom")
+			close(s.release)
+		}},
+		{name: "timeout", opts: ChannelMediumOptions{gapRepairTimeout: 10 * time.Millisecond}, prep: func(s *positionCheckRepairTest) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.opts.SharedPositionSync = true
+			s := newPositionCheckRepairTest(t, tc.opts)
+			tc.prep(s)
+			delay := time.Second
+			s.publish(1)
+			s.top.Store(2)
+			s.now = s.now.Add(2 * delay)
+			_, err := s.medium.CheckPosition(0, 0, StreamPosition{Offset: 1, Epoch: "e"}, delay)
+			require.ErrorIs(t, err, errPositionNotChecked)
+			require.Equal(t, []uint64{1, math.MaxUint64}, s.broadcasted(t, 2))
+			if tc.name == "timeout" {
+				close(s.release)
+			}
+		})
+	}
+}
+
+// A loss history can't fill is marked by the check at once.
+func TestGapRepairSharedPositionCheckStillDetectsLoss(t *testing.T) {
+	t.Parallel()
+	s := newPositionCheckRepairTest(t, ChannelMediumOptions{SharedPositionSync: true, gapRepairMaxPublications: 2})
+	delay := time.Second
+	s.publish(1)
+	s.top.Store(4) // more lost than a repair reads
 	s.now = s.now.Add(2 * delay)
 	valid, err := s.medium.CheckPosition(0, 0, StreamPosition{Offset: 1, Epoch: "e"}, delay)
 	require.NoError(t, err)

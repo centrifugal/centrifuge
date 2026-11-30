@@ -107,6 +107,11 @@ type channelMedium struct {
 	// publication broadcast, if hasLastPosition.
 	lastPosition    StreamPosition
 	hasLastPosition bool
+	// lastDelta tells whether the latest publication broadcast went with delta: a
+	// repair found by a position check, with no publication to tell, uses it.
+	lastDelta bool
+	// tailRepair tells whether the running repair was started by a position check.
+	tailRepair bool
 	repairing       bool
 	repairGen       uint64
 	repairTimer     *time.Timer
@@ -340,6 +345,10 @@ func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time
 	if !validPosition {
 		if c.repairedSince(repairSeq) {
 			// A gap showed during the read: the top it got may be held by the repair.
+			return false, errPositionNotChecked
+		}
+		if c.repairTail(streamTop) {
+			// The last publications were lost: they are being repaired.
 			return false, errPositionNotChecked
 		}
 		c.broadcastInsufficientState()
