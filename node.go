@@ -1952,7 +1952,7 @@ func (n *Node) mapStreamTop(ch string) (StreamPosition, error) {
 
 // readStreamSince reads at most limit publications of the channel stream after
 // since, for a gap repair. It waits for a free repair slot until ctx is done.
-func (n *Node) readStreamSince(ctx context.Context, ch string, isMap bool, since StreamPosition, limit int, historyMetaTTL, historyMetaTTLInitial time.Duration) ([]*Publication, StreamPosition, error) {
+func (n *Node) readStreamSince(ctx context.Context, ch string, isMap bool, since StreamPosition, limit int, historyMetaTTL time.Duration) ([]*Publication, StreamPosition, error) {
 	select {
 	case n.gapRepairSlots <- struct{}{}:
 	case <-ctx.Done():
@@ -1974,9 +1974,8 @@ func (n *Node) readStreamSince(ctx context.Context, ch string, isMap bool, since
 	}
 	n.metrics.incActionCount("history_gap_repair", ch)
 	hr, err := n.historyWithOptions(ch, HistoryOptions{
-		Filter:         HistoryFilter{Since: &since, Limit: limit},
-		MetaTTL:        historyMetaTTL,
-		MetaTTLInitial: historyMetaTTLInitial,
+		Filter:  HistoryFilter{Since: &since, Limit: limit},
+		MetaTTL: historyMetaTTL,
 	})
 	return hr.Publications, hr.StreamPosition, err
 }
@@ -1985,9 +1984,9 @@ func (n *Node) incGapRepair(ch string, result string, publications int) {
 	n.metrics.incGapRepair(ch, result, publications)
 }
 
-// observeHistoryMetaTTL passes the history meta TTLs of a new subscription to the
-// channel's medium when it repairs gaps: its repair reads use them.
-func (n *Node) observeHistoryMetaTTL(ch string, metaTTL, metaTTLInitial time.Duration) {
+// observeHistoryMetaTTL passes the history meta TTL of a new subscription to the
+// channel's medium when it repairs gaps: its repair reads use it.
+func (n *Node) observeHistoryMetaTTL(ch string, metaTTL time.Duration) {
 	if n.config.GetChannelMediumOptions == nil {
 		return
 	}
@@ -2001,14 +2000,7 @@ func (n *Node) observeHistoryMetaTTL(ch string, metaTTL, metaTTLInitial time.Dur
 	if metaTTL <= 0 {
 		metaTTL = n.config.HistoryMetaTTL
 	}
-	if metaTTLInitial == 0 {
-		// The config's, which may be off.
-		metaTTLInitial = n.config.HistoryMetaTTLInitial
-		if metaTTLInitial == 0 {
-			metaTTLInitial = -1
-		}
-	}
-	medium.observeHistoryMetaTTL(metaTTL, metaTTLInitial)
+	medium.observeHistoryMetaTTL(metaTTL)
 }
 
 // observeSubscribedPosition passes the stream position a new subscription read

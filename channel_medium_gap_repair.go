@@ -35,36 +35,30 @@ func (c *channelMedium) gapRepairTimeout() time.Duration {
 	return defaultGapRepairTimeout
 }
 
-// observeHistoryMetaTTL records the history meta TTLs of a channel subscription
+// observeHistoryMetaTTL records the history meta TTL of a channel subscription
 // for repair reads. A read sets the meta's expiration, so it uses the longest
-// TTL seen.
-func (c *channelMedium) observeHistoryMetaTTL(metaTTL, metaTTLInitial time.Duration) {
+// TTL seen. The initial meta TTL is not needed: it applies to a stream without
+// publications, and a repair only reads one which has them.
+func (c *channelMedium) observeHistoryMetaTTL(metaTTL time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if metaTTL > c.metaTTL {
 		c.metaTTL = metaTTL
 	}
-	// Negative is off: the meta keeps its usual TTL, longer than any initial one.
-	if metaTTLInitial < 0 || c.metaTTLInitial < 0 {
-		c.metaTTLInitial = -1
-	} else if metaTTLInitial > c.metaTTLInitial {
-		c.metaTTLInitial = metaTTLInitial
-	}
 }
 
 // observeSubscribedPosition gives the channel a position from a subscriber's
 // stream read, so that a gap before the first publication broadcast on the node
-// (an idle channel) is repaired too. It never moves a position of the same epoch:
-// a read ahead of it means publications PUB/SUB has not delivered yet, or lost,
-// which older subscribers still need. A position of another epoch is replaced, as
-// publications of the read epoch are not checked against it.
+// (an idle channel) is repaired too. Only a channel without position takes it:
+// a read ahead of a position means publications PUB/SUB has not delivered yet,
+// or lost, which older subscribers still need.
 func (c *channelMedium) observeSubscribedPosition(sp StreamPosition) {
 	if sp.Epoch == "" {
 		return
 	}
 	c.broadcastMu.Lock()
 	defer c.broadcastMu.Unlock()
-	if c.repairing || (c.hasLastPosition && c.lastPosition.Epoch == sp.Epoch) {
+	if c.hasLastPosition {
 		return
 	}
 	c.lastPosition = sp
@@ -91,7 +85,7 @@ func (c *channelMedium) deliverLocked(qp queuedPub) {
 		qp.sp.Epoch == c.lastPosition.Epoch && qp.pub.Offset > c.lastPosition.Offset+1 {
 		missing := qp.pub.Offset - c.lastPosition.Offset - 1
 		if missing <= c.gapRepairMaxPublications() {
-			c.startRepairLocked(&qp, int(missing), qp.delta || qp.prevPub != nil)
+			c.startRepairLocked(&qp, int(missing))
 			return
 		}
 		c.node.incGapRepair(c.channel, gapRepairTooLarge, 0)
@@ -107,7 +101,6 @@ func (c *channelMedium) broadcastTrackedLocked(qp queuedPub) {
 		(!c.hasLastPosition || qp.sp.Epoch != c.lastPosition.Epoch || qp.pub.Offset > c.lastPosition.Offset) {
 		c.lastPosition = StreamPosition{Offset: qp.pub.Offset, Epoch: qp.sp.Epoch}
 		c.hasLastPosition = true
-		c.lastDelta = qp.delta || qp.prevPub != nil
 	}
 	c.broadcast(qp)
 }
@@ -151,7 +144,7 @@ func (c *channelMedium) repairTail(top StreamPosition) bool {
 		c.node.incGapRepair(c.channel, gapRepairTooLarge, 0)
 		return false
 	}
-	c.startRepairLocked(nil, int(missing), c.lastDelta)
+	c.startRepairLocked(nil, int(missing))
 	c.tailRepair = true
 	c.tailTop = top
 	return true
@@ -159,7 +152,7 @@ func (c *channelMedium) repairTail(top StreamPosition) bool {
 
 // startRepairLocked starts a repair of the missing publications after the
 // channel position. qp, if not nil, showed the gap and waits for the repair.
-func (c *channelMedium) startRepairLocked(qp *queuedPub, missing int, delta bool) {
+func (c *channelMedium) startRepairLocked(qp *queuedPub, missing int) {
 	c.repairSeq.Add(1)
 	c.repairing = true
 	c.repairGen++
@@ -171,17 +164,16 @@ func (c *channelMedium) startRepairLocked(qp *queuedPub, missing int, delta bool
 	timeout := c.gapRepairTimeout()
 	c.repairTimer = time.AfterFunc(timeout, func() { c.abandonRepair(gen) })
 	c.mu.RLock()
-	metaTTL, metaTTLInitial := c.metaTTL, c.metaTTLInitial
+	metaTTL := c.metaTTL
 	c.mu.RUnlock()
-	// A delta channel gets deltas between the repaired publications too.
-	go c.repair(gen, since, missing, timeout, metaTTL, metaTTLInitial, delta)
+	go c.repair(gen, since, missing, timeout, metaTTL)
 }
 
 // repair reads the missing publications and broadcasts them with the waiting ones.
-func (c *channelMedium) repair(gen uint64, since StreamPosition, missing int, timeout, metaTTL, metaTTLInitial time.Duration, delta bool) {
+func (c *channelMedium) repair(gen uint64, since StreamPosition, missing int, timeout, metaTTL time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	pubs, top, err := c.node.readStreamSince(ctx, c.channel, c.isMap, since, missing, metaTTL, metaTTLInitial)
+	pubs, top, err := c.node.readStreamSince(ctx, c.channel, c.isMap, since, missing, metaTTL)
 	if err != nil || top.Epoch != since.Epoch || len(pubs) < missing {
 		pubs = nil
 	} else {
@@ -193,7 +185,7 @@ func (c *channelMedium) repair(gen uint64, since StreamPosition, missing int, ti
 			}
 		}
 	}
-	c.finishRepair(gen, since.Epoch, pubs, delta)
+	c.finishRepair(gen, since.Epoch, pubs)
 }
 
 func (c *channelMedium) closed() bool {
@@ -207,7 +199,7 @@ func (c *channelMedium) closed() bool {
 
 // finishRepair broadcasts the repaired publications, nil if the repair failed,
 // then the waiting ones. Nothing is done for a repair already given up.
-func (c *channelMedium) finishRepair(gen uint64, epoch string, repaired []*Publication, delta bool) {
+func (c *channelMedium) finishRepair(gen uint64, epoch string, repaired []*Publication) {
 	c.broadcastMu.Lock()
 	defer c.broadcastMu.Unlock()
 	if !c.repairing || c.repairGen != gen {
@@ -226,20 +218,14 @@ func (c *channelMedium) finishRepair(gen uint64, epoch string, repaired []*Publi
 		return
 	}
 	c.node.incGapRepair(c.channel, gapRepairRepaired, len(repaired))
-	var prevPub *Publication
 	for _, pub := range repaired {
 		// A copy: a broker may share history publications with its other readers.
 		// No time, so that the PUB/SUB lag check, meant for PUB/SUB delivery, does
-		// not count how long the publication was missing.
+		// not count how long the publication was missing. No delta base: delta
+		// subscribers get full data, as for a first publication.
 		repairedPub := *pub
 		repairedPub.Time = 0
-		qp := queuedPub{pub: &repairedPub, sp: StreamPosition{Offset: pub.Offset, Epoch: epoch}, delta: delta}
-		if delta && !c.isMap {
-			// Map deltas are per key: the stream predecessor is not the base.
-			qp.prevPub = prevPub
-		}
-		c.broadcastTrackedLocked(qp)
-		prevPub = pub
+		c.broadcastTrackedLocked(queuedPub{pub: &repairedPub, sp: StreamPosition{Offset: pub.Offset, Epoch: epoch}})
 	}
 	c.flushPendingLocked(true)
 }

@@ -107,9 +107,6 @@ type channelMedium struct {
 	// publication broadcast, if hasLastPosition.
 	lastPosition    StreamPosition
 	hasLastPosition bool
-	// lastDelta tells whether the latest publication broadcast went with delta: a
-	// repair found by a position check, with no publication to tell, uses it.
-	lastDelta bool
 	// tailRepair tells whether the running repair was started by a position check.
 	tailRepair bool
 	// tailTop is the stream top the position check starting the last tail repair read.
@@ -122,10 +119,9 @@ type channelMedium struct {
 	// repairSeq is incremented when a repair starts and when it ends: it is odd
 	// while one runs. Position checks read it without broadcastMu.
 	repairSeq atomic.Uint64
-	// History meta TTLs for repair reads, guarded by mu: the longest one channel subscriptions
-	// use, so that a repair read never shortens the meta's expiration.
-	metaTTL        time.Duration
-	metaTTLInitial time.Duration
+	// metaTTL is the history meta TTL for repair reads, guarded by mu: the longest one channel
+	// subscriptions use, so that a repair read never shortens the meta's expiration.
+	metaTTL time.Duration
 
 	// nowFn is the clock used by this medium. Defaults to time.Now in
 	// newChannelMedium; tests override it on the medium instance instead of
@@ -138,7 +134,7 @@ type nodeSubset interface {
 	streamTop(ch string, historyMetaTTL, historyMetaTTLInitial time.Duration) (StreamPosition, error)
 	mapStreamTop(ch string) (StreamPosition, error)
 	// readStreamSince reads at most limit publications after since, and the stream top.
-	readStreamSince(ctx context.Context, ch string, isMap bool, since StreamPosition, limit int, historyMetaTTL, historyMetaTTLInitial time.Duration) ([]*Publication, StreamPosition, error)
+	readStreamSince(ctx context.Context, ch string, isMap bool, since StreamPosition, limit int, historyMetaTTL time.Duration) ([]*Publication, StreamPosition, error)
 	incGapRepair(ch string, result string, publications int)
 }
 

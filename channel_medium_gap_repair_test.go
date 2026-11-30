@@ -284,7 +284,9 @@ func TestGapRepairInsufficientStateWaits(t *testing.T) {
 	s.requireBroadcasted(1, 2, 3, 1<<64-1, 4)
 }
 
-func TestGapRepairDeltaChain(t *testing.T) {
+// Repaired publications go with full data, the one which showed the gap keeps
+// its delta base: the last repaired one.
+func TestGapRepairDelta(t *testing.T) {
 	t.Parallel()
 	s := newGapRepairTest(t, ChannelMediumOptions{})
 	s.publish(1)
@@ -292,8 +294,7 @@ func TestGapRepairDeltaChain(t *testing.T) {
 	s.requireBroadcasted(1, 2, 3, 4)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// The first repaired publication has no base here: full data.
-	require.Equal(t, map[uint64]uint64{3: 2, 4: 3}, s.prevPubs)
+	require.Equal(t, map[uint64]uint64{4: 3}, s.prevPubs)
 }
 
 func TestGapRepairRepairedPublicationHasNoTime(t *testing.T) {
@@ -486,7 +487,7 @@ func TestNodeReadStreamSince(t *testing.T) {
 			require.NoError(t, err)
 			top = res.StreamPosition
 		}
-		pubs, sp, err := node.readStreamSince(context.Background(), "stream", false, StreamPosition{Offset: 1, Epoch: top.Epoch}, 2, 0, 0)
+		pubs, sp, err := node.readStreamSince(context.Background(), "stream", false, StreamPosition{Offset: 1, Epoch: top.Epoch}, 2, 0)
 		require.NoError(t, err)
 		require.Equal(t, top, sp)
 		require.Len(t, pubs, 2)
@@ -501,7 +502,7 @@ func TestNodeReadStreamSince(t *testing.T) {
 			require.NoError(t, err)
 			top = res.Position
 		}
-		pubs, sp, err := node.readStreamSince(context.Background(), "map", true, StreamPosition{Offset: 1, Epoch: top.Epoch}, 2, 0, 0)
+		pubs, sp, err := node.readStreamSince(context.Background(), "map", true, StreamPosition{Offset: 1, Epoch: top.Epoch}, 2, 0)
 		require.NoError(t, err)
 		require.Equal(t, top, sp)
 		require.Len(t, pubs, 2)
@@ -521,7 +522,7 @@ func TestNodeReadStreamSince(t *testing.T) {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 		defer cancel()
-		_, _, err := node.readStreamSince(ctx, "stream", false, StreamPosition{}, 1, 0, 0)
+		_, _, err := node.readStreamSince(ctx, "stream", false, StreamPosition{}, 1, 0)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 }
@@ -748,14 +749,15 @@ func TestGapRepairSubscribedPosition(t *testing.T) {
 		s.requireBroadcasted(1, 2, 3, 4, 5)
 		require.Equal(t, StreamPosition{Offset: 2, Epoch: "e"}, s.readSince)
 	})
-	t.Run("another_epoch_replaced", func(t *testing.T) {
+	t.Run("another_epoch_not_taken", func(t *testing.T) {
 		t.Parallel()
 		s := newGapRepairTest(t, ChannelMediumOptions{})
 		s.medium.broadcastPublication(&Publication{Offset: 9}, StreamPosition{Offset: 9, Epoch: "old"}, false, nil)
 		s.medium.observeSubscribedPosition(StreamPosition{Offset: 4, Epoch: "e"})
-		s.publish(6)
-		s.requireBroadcasted(9, 5, 6)
-		require.Equal(t, StreamPosition{Offset: 4, Epoch: "e"}, s.readSince)
+		// The first publication of the new epoch is not checked, as without a seed.
+		s.publish(6, 7)
+		s.requireBroadcasted(9, 6, 7)
+		require.Zero(t, s.reads)
 	})
 	t.Run("no_epoch_ignored", func(t *testing.T) {
 		t.Parallel()
@@ -770,13 +772,9 @@ func TestGapRepairSubscribedPosition(t *testing.T) {
 func TestGapRepairObserveHistoryMetaTTL(t *testing.T) {
 	t.Parallel()
 	m := &channelMedium{}
-	m.observeHistoryMetaTTL(time.Minute, time.Hour)
-	m.observeHistoryMetaTTL(time.Hour, time.Minute)
-	require.Equal(t, time.Hour, m.metaTTL)
-	require.Equal(t, time.Hour, m.metaTTLInitial, "the longest initial TTL")
-	m.observeHistoryMetaTTL(time.Minute, -1)
-	m.observeHistoryMetaTTL(time.Minute, 2*time.Hour)
-	require.Equal(t, time.Duration(-1), m.metaTTLInitial, "off is longer than any initial TTL")
+	m.observeHistoryMetaTTL(time.Hour)
+	m.observeHistoryMetaTTL(time.Minute)
+	require.Equal(t, time.Hour, m.metaTTL, "the longest TTL")
 }
 
 // Publications held for a repair go without publish time: the PUB/SUB lag check

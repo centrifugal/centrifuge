@@ -32,7 +32,7 @@ type mockNode struct {
 	gapRepairFunc         func(result string, publications int)
 }
 
-func (m *mockNode) readStreamSince(ctx context.Context, ch string, _ bool, since StreamPosition, limit int, _, _ time.Duration) ([]*Publication, StreamPosition, error) {
+func (m *mockNode) readStreamSince(ctx context.Context, ch string, _ bool, since StreamPosition, limit int, _ time.Duration) ([]*Publication, StreamPosition, error) {
 	if m.readStreamSinceFunc != nil {
 		return m.readStreamSinceFunc(ctx, ch, since, limit)
 	}
