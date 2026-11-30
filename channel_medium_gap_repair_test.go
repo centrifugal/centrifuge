@@ -348,12 +348,6 @@ func TestGapRepairClosedMediumDropsWaiting(t *testing.T) {
 	s.requireBroadcasted(1)
 }
 
-func TestGapRepairQueueRejected(t *testing.T) {
-	t.Parallel()
-	_, err := newChannelMedium("ch", &mockNode{}, ChannelMediumOptions{GapRepair: true, enableQueue: true})
-	require.Error(t, err)
-}
-
 // lossyBrokerEventHandler drops the publications drop reports, as a node's
 // PUB/SUB connection which dropped for a moment does.
 type lossyBrokerEventHandler struct {

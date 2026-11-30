@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -17,11 +16,7 @@ import (
 func setupChannelMedium(t testing.TB, options ChannelMediumOptions, node nodeSubset) *channelMedium {
 	t.Helper()
 	channel := "testChannel"
-	cache, err := newChannelMedium(channel, node, options)
-	if err != nil {
-		require.NoError(t, err)
-	}
-	return cache
+	return newChannelMedium(channel, node, options)
 }
 
 type mockNode struct {
@@ -74,33 +69,11 @@ func TestChannelMediumHandlePublication(t *testing.T) {
 	}{
 		{
 			numPublications: 10,
-			options: ChannelMediumOptions{
-				enableQueue:           false,
-				KeepLatestPublication: false,
-			},
+			options:         ChannelMediumOptions{},
 		},
 		{
 			numPublications: 10,
-			options: ChannelMediumOptions{
-				enableQueue:           true,
-				KeepLatestPublication: false,
-			},
-		},
-		{
-			numPublications: 1,
-			options: ChannelMediumOptions{
-				enableQueue:           true,
-				KeepLatestPublication: false,
-				broadcastDelay:        10 * time.Millisecond,
-			},
-		},
-		{
-			numPublications: 1,
-			options: ChannelMediumOptions{
-				enableQueue:           true,
-				KeepLatestPublication: true,
-				broadcastDelay:        10 * time.Millisecond,
-			},
+			options:         ChannelMediumOptions{KeepLatestPublication: true},
 		},
 	}
 
@@ -138,7 +111,6 @@ func TestChannelMediumHandlePublication(t *testing.T) {
 func TestChannelMediumInsufficientState(t *testing.T) {
 	t.Parallel()
 	options := ChannelMediumOptions{
-		enableQueue:           true,
 		KeepLatestPublication: true,
 	}
 	doneCh := make(chan struct{})
@@ -254,7 +226,6 @@ func TestChannelMediumPositionSyncMapMismatch(t *testing.T) {
 	// Verify that SharedPositionSync for map channels detects position mismatch.
 	options := ChannelMediumOptions{
 		SharedPositionSync: true,
-		enableQueue:        true,
 	}
 	insufficientCh := make(chan struct{})
 	var closeOnce sync.Once
@@ -342,125 +313,16 @@ func TestChannelMediumNoLocalPrevPubForMapSubs(t *testing.T) {
 	mu.Unlock()
 }
 
-// TestPublicationQueueCloseAndClosed covers the queue lifecycle helpers used by
-// channel medium teardown.
-func TestPublicationQueueCloseAndClosed(t *testing.T) {
-	t.Parallel()
-	q := newPublicationQueue(2)
-	require.False(t, q.Closed())
-	require.True(t, q.Add(queuedPublication{}))
-	q.Close()
-	require.True(t, q.Closed())
-	// Adding after Close must report failure and not panic.
-	require.False(t, q.Add(queuedPublication{}))
-	// Wait must report false on a closed queue without blocking.
-	require.False(t, q.Wait())
-}
-
 // TestChannelMediumClose verifies the medium close helper signals waiters via closeCh.
 func TestChannelMediumClose(t *testing.T) {
 	t.Parallel()
-	medium, err := newChannelMedium("test-close", &mockNode{}, ChannelMediumOptions{})
-	require.NoError(t, err)
+	medium := newChannelMedium("test-close", &mockNode{}, ChannelMediumOptions{})
 	medium.close()
 	select {
 	case <-medium.closeCh:
 	default:
 		t.Fatal("close did not signal closeCh")
 	}
-}
-
-// TestChannelMediumCloseStopsWriterGoroutine asserts that when a queue-enabled
-// channelMedium is closed, its writer goroutine actually exits — not just that
-// closeCh is signalled.
-//
-// Bug: medium.close() closes c.closeCh but never closes c.messages. The
-// writer goroutine sits in c.messages.Wait() (sync.Cond) on an empty queue,
-// and Wait only returns when the queue itself is closed (which broadcasts the
-// cond). closeCh is checked only INSIDE the broadcastDelay timer branch,
-// which is unreachable until Wait returns. Result: every channelMedium that
-// is closed with an empty queue leaks one writer goroutine — and each
-// channelMedium is created per channel (addSubscription) and closed when the
-// last subscriber leaves (removeSubscription), so this leaks one goroutine
-// per channel lifecycle on any server using queue/delay channel-medium
-// options.
-//
-// The test detects the leak by creating many mediums, closing them, and
-// checking the goroutine count returns to baseline (with a small allowance
-// for noise from runtime). Not t.Parallel because runtime.NumGoroutine is
-// process-global.
-func TestChannelMediumCloseStopsWriterGoroutine(t *testing.T) {
-	const numMediums = 50
-
-	// Settle to a stable baseline.
-	time.Sleep(20 * time.Millisecond)
-	before := runtime.NumGoroutine()
-
-	mediums := make([]*channelMedium, 0, numMediums)
-	for i := 0; i < numMediums; i++ {
-		m, err := newChannelMedium("test-close-writer-"+strconv.Itoa(i), &mockNode{}, ChannelMediumOptions{
-			enableQueue: true,
-		})
-		require.NoError(t, err)
-		mediums = append(mediums, m)
-	}
-
-	// Writer goroutines are scheduled; goroutine count should be well above baseline.
-	require.Eventually(t, func() bool {
-		return runtime.NumGoroutine() >= before+numMediums
-	}, time.Second, 10*time.Millisecond, "writer goroutines never started (got %d, expected ≥ %d)", runtime.NumGoroutine(), before+numMediums)
-
-	for _, m := range mediums {
-		m.close()
-	}
-
-	// All writer goroutines must exit. With the bug they sit in
-	// publicationQueue.Wait() on empty queues. Allow some slack (5) for
-	// unrelated runtime goroutines that may come and go.
-	require.Eventually(t, func() bool {
-		return runtime.NumGoroutine() <= before+5
-	}, 2*time.Second, 20*time.Millisecond,
-		"writer goroutines did not exit after close (got %d, baseline %d) — medium.close() does not close the queue, so writers are stuck in messages.Wait()", runtime.NumGoroutine(), before)
-}
-
-// TestNewChannelMediumBroadcastDelayWithoutQueueRejected ensures the constructor
-// rejects an invalid options combination (broadcastDelay > 0 requires queue).
-func TestNewChannelMediumBroadcastDelayWithoutQueueRejected(t *testing.T) {
-	t.Parallel()
-	_, err := newChannelMedium("ch", &mockNode{}, ChannelMediumOptions{
-		broadcastDelay: 10 * time.Millisecond,
-	})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "broadcast delay")
-}
-
-// TestChannelMediumQueuedBroadcast verifies the queued broadcast path:
-// publications enqueued via broadcastPublication are delivered through the
-// medium's writer goroutine to the underlying node's handlePublication.
-func TestChannelMediumQueuedBroadcast(t *testing.T) {
-	t.Parallel()
-	delivered := make(chan *Publication, 1)
-	node := &mockNode{
-		handlePublicationFunc: func(_ string, _ StreamPosition, pub, _, _ *Publication) error {
-			delivered <- pub
-			return nil
-		},
-	}
-	medium, err := newChannelMedium("ch", node, ChannelMediumOptions{
-		enableQueue: true,
-	})
-	require.NoError(t, err)
-
-	pub := &Publication{Data: []byte(`{"value":"queued"}`), Offset: 1}
-	medium.broadcastPublication(pub, StreamPosition{Offset: 1, Epoch: "e"}, false, nil)
-
-	select {
-	case got := <-delivered:
-		require.Equal(t, pub.Data, got.Data)
-	case <-time.After(time.Second):
-		t.Fatal("publication not delivered through medium queue")
-	}
-	medium.close()
 }
 
 // TestChannelMediumCheckPositionAndInsufficientState exercises the position-check
@@ -483,10 +345,9 @@ func TestChannelMediumCheckPositionAndInsufficientState(t *testing.T) {
 		},
 	}
 
-	medium, err := newChannelMedium("pos-check", node, ChannelMediumOptions{
+	medium := newChannelMedium("pos-check", node, ChannelMediumOptions{
 		SharedPositionSync: true,
 	})
-	require.NoError(t, err)
 	defer medium.close()
 
 	// Mismatch: client is at offset 5, stream top at 99. Position is invalid,
@@ -517,68 +378,7 @@ func TestChannelMediumOptionsIsMediumEnabled(t *testing.T) {
 	require.False(t, (ChannelMediumOptions{}).isMediumEnabled())
 	require.True(t, (ChannelMediumOptions{SharedPositionSync: true}).isMediumEnabled())
 	require.True(t, (ChannelMediumOptions{KeepLatestPublication: true}).isMediumEnabled())
-	require.True(t, (ChannelMediumOptions{enableQueue: true}).isMediumEnabled())
-	require.True(t, (ChannelMediumOptions{broadcastDelay: time.Millisecond}).isMediumEnabled())
-}
-
-// TestChannelMediumWithBroadcastDelayCoalesces verifies the broadcastDelay path:
-// multiple publications enqueued within a delay window get coalesced — only the
-// last publication is broadcast.
-func TestChannelMediumWithBroadcastDelayCoalesces(t *testing.T) {
-	t.Parallel()
-	delivered := make(chan *Publication, 8)
-	node := &mockNode{
-		handlePublicationFunc: func(_ string, _ StreamPosition, pub, _, _ *Publication) error {
-			delivered <- pub
-			return nil
-		},
-	}
-	medium, err := newChannelMedium("delay", node, ChannelMediumOptions{
-		enableQueue:    true,
-		broadcastDelay: 50 * time.Millisecond,
-	})
-	require.NoError(t, err)
-
-	for i := uint64(1); i <= 5; i++ {
-		medium.broadcastPublication(
-			&Publication{Data: []byte(`x`), Offset: i},
-			StreamPosition{Offset: i, Epoch: "e"},
-			false, nil,
-		)
-	}
-
-	// Wait for first delivery — the 50ms broadcastDelay can stretch under -race
-	// load, so use Eventually rather than a fixed inner timeout that flakes.
-	var received []*Publication
-	require.Eventually(t, func() bool {
-		select {
-		case p := <-delivered:
-			received = append(received, p)
-			return true
-		default:
-			return false
-		}
-	}, 5*time.Second, 10*time.Millisecond, "expected at least one coalesced delivery")
-
-	// Drain any follow-ups arriving shortly after the first delivery. Use a
-	// long enough quiet window that all coalesced publications have a chance
-	// to arrive even under -race contention.
-	drainTimeout := time.After(500 * time.Millisecond)
-drain:
-	for {
-		select {
-		case p := <-delivered:
-			received = append(received, p)
-		case <-drainTimeout:
-			break drain
-		}
-	}
-
-	// Coalescing: at minimum we should receive far fewer than 5 publications.
-	require.Less(t, len(received), 5)
-	// The last delivered publication must be the highest offset queued.
-	require.Equal(t, uint64(5), received[len(received)-1].Offset)
-	medium.close()
+	require.True(t, (ChannelMediumOptions{GapRepair: true}).isMediumEnabled())
 }
 
 // TestChannelMediumKeepLatestPublicationDelta covers the
@@ -606,10 +406,9 @@ func TestChannelMediumKeepLatestPublicationDelta(t *testing.T) {
 			return nil
 		},
 	}
-	medium, err := newChannelMedium("keep-latest", node, ChannelMediumOptions{
+	medium := newChannelMedium("keep-latest", node, ChannelMediumOptions{
 		KeepLatestPublication: true,
 	})
-	require.NoError(t, err)
 	defer medium.close()
 
 	medium.broadcastPublication(

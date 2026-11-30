@@ -1315,11 +1315,7 @@ func (n *Node) addSubscription(ch string, sub subInfo) (int64, error) {
 		if n.config.GetChannelMediumOptions != nil {
 			mediumOptions := n.config.GetChannelMediumOptions(ch)
 			if mediumOptions.isMediumEnabled() {
-				medium, err := newChannelMedium(ch, n, mediumOptions)
-				if err != nil {
-					n.rollbackSub(ch, sub)
-					return 0, err
-				}
+				medium := newChannelMedium(ch, n, mediumOptions)
 				medium.isMap = sub.isMap
 				mediumMu := n.mediumLock(ch)
 				mediumMu.Lock()
