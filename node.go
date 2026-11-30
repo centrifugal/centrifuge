@@ -112,6 +112,10 @@ type Node struct {
 	// different lock shards), a data race.
 	mediums     map[int]map[string]*channelMedium
 	mediumLocks map[int]*sync.Mutex // Sharded locks for mediums map.
+	// gapRepairSlots bounds the gap repair reads in flight on the node: when many
+	// channels see gaps at once (a PUB/SUB reconnect) the broker gets them a few
+	// at a time, and the ones waiting too long give up.
+	gapRepairSlots chan struct{}
 
 	timerScheduler TimerScheduler
 
@@ -125,6 +129,7 @@ const (
 	numSubLocks            = 16384
 	numMediumLocks         = 16384
 	numSubDissolverWorkers = 64
+	numGapRepairSlots      = 128
 )
 
 // TransportAcceptedLabels contains labels for transport connection metrics.
@@ -224,6 +229,7 @@ func New(c Config) (*Node, error) {
 		lineagePeers:   make(chan struct{}),
 		mediums:        mediums,
 		mediumLocks:    mediumLocks,
+		gapRepairSlots: make(chan struct{}, numGapRepairSlots),
 		timerScheduler: c.ClientTimerScheduler,
 	}
 	n.emulationSurveyHandler = newEmulationSurveyHandler(n)
@@ -1309,11 +1315,7 @@ func (n *Node) addSubscription(ch string, sub subInfo) (int64, error) {
 		if n.config.GetChannelMediumOptions != nil {
 			mediumOptions := n.config.GetChannelMediumOptions(ch)
 			if mediumOptions.isMediumEnabled() {
-				medium, err := newChannelMedium(ch, n, mediumOptions)
-				if err != nil {
-					n.rollbackSub(ch, sub)
-					return 0, err
-				}
+				medium := newChannelMedium(ch, n, mediumOptions)
 				medium.isMap = sub.isMap
 				mediumMu := n.mediumLock(ch)
 				mediumMu.Lock()
@@ -1944,6 +1946,75 @@ func (n *Node) mapStreamTop(ch string) (StreamPosition, error) {
 	return streamResult.Position, nil
 }
 
+// readStreamSince reads at most limit publications of the channel stream after
+// since, for a gap repair. It waits for a free repair slot until ctx is done.
+func (n *Node) readStreamSince(ctx context.Context, ch string, isMap bool, since StreamPosition, limit int, historyMetaTTL time.Duration) ([]*Publication, StreamPosition, error) {
+	select {
+	case n.gapRepairSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, StreamPosition{}, ctx.Err()
+	}
+	defer func() { <-n.gapRepairSlots }()
+	if isMap {
+		mapBroker := n.getMapBroker(ch)
+		if mapBroker == nil {
+			return nil, StreamPosition{}, errors.New("no map broker for channel")
+		}
+		n.metrics.incActionCount("map_stream_gap_repair", ch)
+		// No meta TTL here: the map broker takes it from the channel's
+		// MapChannelOptions, as for a subscriber's stream read.
+		res, err := mapBroker.ReadStream(ctx, ch, MapReadStreamOptions{
+			Filter: StreamFilter{Since: &since, Limit: limit},
+		})
+		return res.Publications, res.Position, err
+	}
+	n.metrics.incActionCount("history_gap_repair", ch)
+	hr, err := n.historyWithOptions(ch, HistoryOptions{
+		Filter:  HistoryFilter{Since: &since, Limit: limit},
+		MetaTTL: historyMetaTTL,
+	})
+	return hr.Publications, hr.StreamPosition, err
+}
+
+func (n *Node) incGapRepair(ch string, result string, publications int) {
+	n.metrics.incGapRepair(ch, result, publications)
+}
+
+// observeHistoryMetaTTL passes the history meta TTL of a new subscription to the
+// channel's medium when it repairs gaps: its repair reads use it.
+func (n *Node) observeHistoryMetaTTL(ch string, metaTTL time.Duration) {
+	if n.config.GetChannelMediumOptions == nil {
+		return
+	}
+	mu := n.mediumLock(ch)
+	mu.Lock()
+	medium, ok := n.mediumShard(ch)[ch]
+	mu.Unlock()
+	if !ok || !medium.options.GapRepair {
+		return
+	}
+	if metaTTL <= 0 {
+		metaTTL = n.config.HistoryMetaTTL
+	}
+	medium.observeHistoryMetaTTL(metaTTL)
+}
+
+// observeSubscribedPosition passes the stream position a new subscription read
+// to the channel medium for gap repair.
+func (n *Node) observeSubscribedPosition(ch string, sp StreamPosition) {
+	if n.config.GetChannelMediumOptions == nil {
+		return
+	}
+	mu := n.mediumLock(ch)
+	mu.Lock()
+	medium, ok := n.mediumShard(ch)[ch]
+	mu.Unlock()
+	if !ok || !medium.options.GapRepair {
+		return
+	}
+	medium.observeSubscribedPosition(sp)
+}
+
 func (n *Node) checkPosition(ch string, clientPosition StreamPosition, historyMetaTTL, historyMetaTTLInitial time.Duration, isMap bool) (bool, error) {
 	if isMap {
 		mapBroker := n.getMapBroker(ch)
@@ -1973,18 +2044,34 @@ func (n *Node) checkPosition(ch string, clientPosition StreamPosition, historyMe
 		return medium.CheckPosition(historyMetaTTL, historyMetaTTLInitial, clientPosition, n.config.ClientChannelPositionCheckDelay)
 	}
 	// No medium for channel or position sync disabled – check position over Broker.
-	if isMap {
-		streamTop, err := n.mapStreamTop(ch)
-		if err != nil {
-			return false, err
+	// A medium repairing a gap holds publications the stream already has: the
+	// check waits for the repair.
+	var repairSeq uint64
+	if ok {
+		var repairing bool
+		if repairSeq, repairing = medium.repairState(); repairing {
+			return false, errPositionNotChecked
 		}
-		return streamTop.Epoch == clientPosition.Epoch && clientPosition.Offset == streamTop.Offset, nil
 	}
-	streamTop, err := n.streamTop(ch, historyMetaTTL, historyMetaTTLInitial)
+	var streamTop StreamPosition
+	var err error
+	if isMap {
+		streamTop, err = n.mapStreamTop(ch)
+	} else {
+		streamTop, err = n.streamTop(ch, historyMetaTTL, historyMetaTTLInitial)
+	}
 	if err != nil {
 		return false, err
 	}
-	return streamTop.Epoch == clientPosition.Epoch && clientPosition.Offset == streamTop.Offset, nil
+	valid := streamTop.Epoch == clientPosition.Epoch && clientPosition.Offset == streamTop.Offset
+	if !valid && ok && medium.repairedSince(repairSeq) {
+		return false, errPositionNotChecked
+	}
+	if !valid && ok && medium.repairTail(streamTop) {
+		// The last publications were lost: they are being repaired.
+		return false, errPositionNotChecked
+	}
+	return valid, nil
 }
 
 // RemoveHistory removes channel history.

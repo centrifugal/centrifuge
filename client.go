@@ -1543,8 +1543,19 @@ func (c *Client) checkPosition(checkDelay time.Duration, ch string, chCtx Channe
 			c.channels[ch] = chContext
 		}
 		c.mu.Unlock()
+		return true
 	}
-	return validPosition
+	c.mu.RLock()
+	chContext, ok := c.channels[ch]
+	moved := ok && chContext.subGen == checkedSubGen && chContext.streamPosition != position
+	c.mu.RUnlock()
+	if moved {
+		// Publications came during the check (new ones, or repaired by the
+		// channel medium): it compared a position the client has left. Check
+		// again later, the position check time is not moved.
+		return true
+	}
+	return false
 }
 
 // Profile returns the application context this connection belongs to, as
@@ -5290,6 +5301,9 @@ func (c *Client) subscribeCmd(req *protocol.SubscribeRequest, reply SubscribeRep
 		c.mu.Unlock()
 	}
 	chanID, err := c.node.addSubscription(channel, sub)
+	if err == nil {
+		c.node.observeHistoryMetaTTL(channel, reply.Options.HistoryMetaTTL)
+	}
 	if err != nil {
 		c.node.logger.log(newErrorLogEntry(err, "error adding subscription", map[string]any{"channel": channel, "user": c.user, "client": c.uid, "error": err.Error()}))
 		c.pubSubSync.CancelBuffering(pubSubBuf)
@@ -5523,6 +5537,9 @@ func (c *Client) subscribeCmd(req *protocol.SubscribeRequest, reply SubscribeRep
 		// Some entries could be filtered, but it's normal so we put max seen offset as the latest.
 		latestOffset = maxSeenOffset
 		res.Offset = latestOffset
+	}
+	if reply.Options.EnablePositioning || reply.Options.EnableRecovery {
+		c.node.observeSubscribedPosition(channel, StreamPosition{Offset: latestOffset, Epoch: latestEpoch})
 	}
 
 	var channelFlags uint16

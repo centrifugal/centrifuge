@@ -157,6 +157,10 @@ type metrics struct {
 	redisPotentialLostWritesEpochResets *prometheus.CounterVec
 	redisPotentialLostWritesDetections  *prometheus.CounterVec
 
+	// Channel medium gap repairs by result, and the publications they repaired.
+	gapRepairCount        *prometheus.CounterVec
+	gapRepairPublications *prometheus.CounterVec
+
 	redisBrokerPubSubErrors           *prometheus.CounterVec
 	redisBrokerPubSubDroppedMessages  *prometheus.CounterVec
 	redisBrokerPubSubBufferedMessages *prometheus.GaugeVec
@@ -975,6 +979,20 @@ func newMetricsRegistry(config MetricsConfig) (*metrics, error) {
 		Help:      "Total number of tracked keys.",
 	})
 
+	m.gapRepairCount = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: metricsNamespace,
+		Subsystem: "node",
+		Name:      "gap_repair_count",
+		Help:      "Number of gaps in channel offsets the channel medium found in publications coming to the node, by repair result.",
+	}, []string{"result", "channel_namespace"})
+
+	m.gapRepairPublications = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: metricsNamespace,
+		Subsystem: "node",
+		Name:      "gap_repair_publications",
+		Help:      "Number of publications the channel medium broadcast from history to fill gaps.",
+	}, []string{"channel_namespace"})
+
 	m.redisPotentialLostWritesEpochResets = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: metricsNamespace,
 		Subsystem: "broker",
@@ -1075,6 +1093,8 @@ func newMetricsRegistry(config MetricsConfig) (*metrics, error) {
 		registerCollector(registerer, &m.mapBrokerCleanupLag),
 		registerCollector(registerer, &m.mapBrokerCleanupRemoved),
 		registerCollector(registerer, &m.mapBrokerCleanupErrors),
+		registerCollector(registerer, &m.gapRepairCount),
+		registerCollector(registerer, &m.gapRepairPublications),
 		registerCollector(registerer, &m.redisPotentialLostWritesEpochResets),
 		registerCollector(registerer, &m.redisPotentialLostWritesDetections),
 		registerCollector(registerer, &m.redisBrokerPubSubErrors),
@@ -1881,9 +1901,19 @@ func getAcceptProtocolLabel(protoMajor int8) string {
 	}
 }
 
+// incGapRepair counts a gap repair. Gaps are rare, so no label cache.
+func (m *metrics) incGapRepair(ch string, result string, publications int) {
+	ns := m.getChannelNamespaceLabel(ch)
+	m.gapRepairCount.WithLabelValues(result, ns).Inc()
+	if publications > 0 {
+		m.gapRepairPublications.WithLabelValues(ns).Add(float64(publications))
+	}
+}
+
 // incPotentialLostWritesEpochReset counts a stream or a map (kind) that
 // started a new epoch because its server's data may have lost writes, as
 // detection found it.
+
 func (m *metrics) incPotentialLostWritesEpochReset(brokerName, kind, detection string) {
 	m.redisPotentialLostWritesEpochResets.WithLabelValues(brokerName, kind, detection).Inc()
 }

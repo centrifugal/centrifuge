@@ -10608,3 +10608,71 @@ func TestClientRegistryKeepsOnlyBufferingClients(t *testing.T) {
 	require.True(t, kept, "a client buffering at its test's end must be kept")
 	require.False(t, keptIdle, "a client not buffering at its test's end must be dropped")
 }
+
+// historyHookBroker runs onHistory inside each history read.
+type historyHookBroker struct {
+	Broker
+	onHistory func()
+}
+
+func (b *historyHookBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+	if b.onHistory != nil {
+		b.onHistory()
+	}
+	return b.Broker.History(ch, opts)
+}
+
+// A position check during which publications reach the client compares a
+// position the client has left: it is not a loss. A resubscribe meanwhile is
+// not a move: the result belongs to the old subscription, which the caller
+// unsubscribes by its generation.
+func TestClientCheckPositionMovedDuringCheck(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		move  func(c ChannelContext, top StreamPosition) ChannelContext
+		valid bool
+	}{
+		{name: "moved", valid: true, move: func(c ChannelContext, top StreamPosition) ChannelContext {
+			c.streamPosition = top
+			return c
+		}},
+		{name: "not_moved", valid: false},
+		{name: "resubscribed", valid: false, move: func(c ChannelContext, top StreamPosition) ChannelContext {
+			c.streamPosition = top
+			c.subGen++
+			return c
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			node := defaultTestNodeT(t)
+			broker := &historyHookBroker{Broker: node.broker}
+			node.config.GetBroker = func(string) (Broker, bool) { return broker, true }
+			client := newTestClient(t, node, "42")
+			var top StreamPosition
+			for i := 0; i < 2; i++ {
+				res, err := node.Publish("ch", []byte(`{}`), WithHistory(10, time.Minute))
+				require.NoError(t, err)
+				top = res.StreamPosition
+			}
+			chCtx := ChannelContext{
+				flags:          flagSubscribed | flagPositioning,
+				streamPosition: StreamPosition{Offset: top.Offset - 1, Epoch: top.Epoch},
+				subGen:         1,
+			}
+			client.mu.Lock()
+			client.channels["ch"] = chCtx
+			client.mu.Unlock()
+			if tc.move != nil {
+				broker.onHistory = func() {
+					// Happens while the top is read.
+					client.mu.Lock()
+					client.channels["ch"] = tc.move(client.channels["ch"], top)
+					client.mu.Unlock()
+				}
+			}
+			require.Equal(t, tc.valid, client.checkPosition(time.Second, "ch", chCtx))
+		})
+	}
+}

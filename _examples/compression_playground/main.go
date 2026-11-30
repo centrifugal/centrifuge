@@ -139,13 +139,6 @@ func main() {
 		LogHandler: func(entry centrifuge.LogEntry) {
 			log.Println(entry.Message, entry.Fields)
 		},
-		//GetChannelMediumOptions: func(channel string) (centrifuge.ChannelMediumOptions, bool) {
-		//	return centrifuge.ChannelMediumOptions{
-		//		KeepLatestPublication: true,
-		//		EnableQueue:           true,
-		//		BroadcastDelay:        500 * time.Millisecond,
-		//	}, true
-		//},
 	})
 	if err != nil {
 		log.Fatal(err)
