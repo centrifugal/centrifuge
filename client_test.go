@@ -10623,11 +10623,28 @@ func (b *historyHookBroker) History(ch string, opts HistoryOptions) ([]*Publicat
 }
 
 // A position check during which publications reach the client compares a
-// position the client has left: it is not a loss.
+// position the client has left: it is not a loss. A resubscribe meanwhile is
+// not a move: the result belongs to the old subscription, which the caller
+// unsubscribes by its generation.
 func TestClientCheckPositionMovedDuringCheck(t *testing.T) {
 	t.Parallel()
-	for _, moved := range []bool{true, false} {
-		t.Run(strconv.FormatBool(moved), func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		move  func(c ChannelContext, top StreamPosition) ChannelContext
+		valid bool
+	}{
+		{name: "moved", valid: true, move: func(c ChannelContext, top StreamPosition) ChannelContext {
+			c.streamPosition = top
+			return c
+		}},
+		{name: "not_moved", valid: false},
+		{name: "resubscribed", valid: false, move: func(c ChannelContext, top StreamPosition) ChannelContext {
+			c.streamPosition = top
+			c.subGen++
+			return c
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			node := defaultTestNodeT(t)
 			broker := &historyHookBroker{Broker: node.broker}
@@ -10642,21 +10659,20 @@ func TestClientCheckPositionMovedDuringCheck(t *testing.T) {
 			chCtx := ChannelContext{
 				flags:          flagSubscribed | flagPositioning,
 				streamPosition: StreamPosition{Offset: top.Offset - 1, Epoch: top.Epoch},
+				subGen:         1,
 			}
 			client.mu.Lock()
 			client.channels["ch"] = chCtx
 			client.mu.Unlock()
-			if moved {
+			if tc.move != nil {
 				broker.onHistory = func() {
-					// The last publication reaches the client while the top is read.
+					// Happens while the top is read.
 					client.mu.Lock()
-					c := client.channels["ch"]
-					c.streamPosition = top
-					client.channels["ch"] = c
+					client.channels["ch"] = tc.move(client.channels["ch"], top)
 					client.mu.Unlock()
 				}
 			}
-			require.Equal(t, moved, client.checkPosition(time.Second, "ch", chCtx))
+			require.Equal(t, tc.valid, client.checkPosition(time.Second, "ch", chCtx))
 		})
 	}
 }
