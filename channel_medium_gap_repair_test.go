@@ -666,3 +666,44 @@ func TestGapRepairClientPositionCheckDuringRepair(t *testing.T) {
 		return err == nil
 	}, 5*time.Second, time.Millisecond)
 }
+
+func TestGapRepairSubscribedPosition(t *testing.T) {
+	t.Parallel()
+	t.Run("idle_channel", func(t *testing.T) {
+		t.Parallel()
+		s := newGapRepairTest(t, ChannelMediumOptions{})
+		// A subscriber read offset 4, nothing was broadcast since: 5 and 6 are lost.
+		s.medium.observeSubscribedPosition(StreamPosition{Offset: 4, Epoch: "e"})
+		s.publish(7)
+		s.requireBroadcasted(5, 6, 7)
+		require.Equal(t, StreamPosition{Offset: 4, Epoch: "e"}, s.readSince)
+		s.requireResults(gapRepairRepaired)
+	})
+	t.Run("same_epoch_not_moved", func(t *testing.T) {
+		t.Parallel()
+		s := newGapRepairTest(t, ChannelMediumOptions{})
+		s.publish(1, 2)
+		// The read is ahead of PUB/SUB: 3 and 4 are still needed by older subscribers.
+		s.medium.observeSubscribedPosition(StreamPosition{Offset: 4, Epoch: "e"})
+		s.publish(5)
+		s.requireBroadcasted(1, 2, 3, 4, 5)
+		require.Equal(t, StreamPosition{Offset: 2, Epoch: "e"}, s.readSince)
+	})
+	t.Run("another_epoch_replaced", func(t *testing.T) {
+		t.Parallel()
+		s := newGapRepairTest(t, ChannelMediumOptions{})
+		s.medium.broadcastPublication(&Publication{Offset: 9}, StreamPosition{Offset: 9, Epoch: "old"}, false, nil)
+		s.medium.observeSubscribedPosition(StreamPosition{Offset: 4, Epoch: "e"})
+		s.publish(6)
+		s.requireBroadcasted(9, 5, 6)
+		require.Equal(t, StreamPosition{Offset: 4, Epoch: "e"}, s.readSince)
+	})
+	t.Run("no_epoch_ignored", func(t *testing.T) {
+		t.Parallel()
+		s := newGapRepairTest(t, ChannelMediumOptions{})
+		s.medium.observeSubscribedPosition(StreamPosition{Offset: 4})
+		s.publish(7)
+		s.requireBroadcasted(7)
+		require.Zero(t, s.reads)
+	})
+}

@@ -1018,6 +1018,7 @@ func (c *Client) handleMapTransitionToLive(
 				latestOffset = lastPubOffset
 			}
 		}
+		c.node.observeSubscribedPosition(channel, StreamPosition{Offset: latestOffset, Epoch: streamPos.Epoch})
 
 		// Apply server tags filter to stream publications (after offset calculation).
 		if sub.serverTagsFilter != nil {

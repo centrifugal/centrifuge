@@ -49,6 +49,25 @@ func (c *channelMedium) observeHistoryMetaTTL(metaTTL, metaTTLInitial time.Durat
 	}
 }
 
+// observeSubscribedPosition gives the channel a position from a subscriber's
+// stream read, so that a gap before the first publication broadcast on the node
+// (an idle channel) is repaired too. It never moves a position of the same epoch:
+// a read ahead of it means publications PUB/SUB has not delivered yet, or lost,
+// which older subscribers still need. A position of another epoch is replaced, as
+// publications of the read epoch are not checked against it.
+func (c *channelMedium) observeSubscribedPosition(sp StreamPosition) {
+	if sp.Epoch == "" {
+		return
+	}
+	c.broadcastMu.Lock()
+	defer c.broadcastMu.Unlock()
+	if c.repairing || (c.hasLastPosition && c.lastPosition.Epoch == sp.Epoch) {
+		return
+	}
+	c.lastPosition = sp
+	c.hasLastPosition = true
+}
+
 // deliverLocked broadcasts qp, unless it shows a gap a repair may fill: then qp
 // waits for the repair, as does everything coming while it runs. broadcastMu
 // must be held.

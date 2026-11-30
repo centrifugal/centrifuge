@@ -5527,6 +5527,9 @@ func (c *Client) subscribeCmd(req *protocol.SubscribeRequest, reply SubscribeRep
 		latestOffset = maxSeenOffset
 		res.Offset = latestOffset
 	}
+	if reply.Options.EnablePositioning || reply.Options.EnableRecovery {
+		c.node.observeSubscribedPosition(channel, StreamPosition{Offset: latestOffset, Epoch: latestEpoch})
+	}
 
 	var channelFlags uint16
 

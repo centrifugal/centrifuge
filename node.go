@@ -1965,6 +1965,8 @@ func (n *Node) readStreamSince(ctx context.Context, ch string, isMap bool, since
 			return nil, StreamPosition{}, errors.New("no map broker for channel")
 		}
 		n.metrics.incActionCount("map_stream_gap_repair", ch)
+		// No meta TTL here: the map broker takes it from the channel's
+		// MapChannelOptions, as for a subscriber's stream read.
 		res, err := mapBroker.ReadStream(ctx, ch, MapReadStreamOptions{
 			Filter: StreamFilter{Since: &since, Limit: limit},
 		})
@@ -2000,6 +2002,22 @@ func (n *Node) observeHistoryMetaTTL(ch string, metaTTL, metaTTLInitial time.Dur
 		metaTTL = n.config.HistoryMetaTTL
 	}
 	medium.observeHistoryMetaTTL(metaTTL, metaTTLInitial)
+}
+
+// observeSubscribedPosition passes the stream position a new subscription read
+// to the channel medium for gap repair.
+func (n *Node) observeSubscribedPosition(ch string, sp StreamPosition) {
+	if n.config.GetChannelMediumOptions == nil {
+		return
+	}
+	mu := n.mediumLock(ch)
+	mu.Lock()
+	medium, ok := n.mediumShard(ch)[ch]
+	mu.Unlock()
+	if !ok || !medium.options.GapRepair {
+		return
+	}
+	medium.observeSubscribedPosition(sp)
 }
 
 func (n *Node) checkPosition(ch string, clientPosition StreamPosition, historyMetaTTL, historyMetaTTLInitial time.Duration, isMap bool) (bool, error) {
