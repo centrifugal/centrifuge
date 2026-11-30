@@ -537,7 +537,7 @@ type positionCheckRepairTest struct {
 	beforeTop func()
 	// readErr, when set, fails the repair read.
 	readErr error
-	now       time.Time
+	now     time.Time
 }
 
 func newPositionCheckRepairTest(t *testing.T, opts ChannelMediumOptions) *positionCheckRepairTest {

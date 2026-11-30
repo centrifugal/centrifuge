@@ -111,10 +111,10 @@ type channelMedium struct {
 	// repair found by a position check, with no publication to tell, uses it.
 	lastDelta bool
 	// tailRepair tells whether the running repair was started by a position check.
-	tailRepair bool
-	repairing       bool
-	repairGen       uint64
-	repairTimer     *time.Timer
+	tailRepair  bool
+	repairing   bool
+	repairGen   uint64
+	repairTimer *time.Timer
 	// pending are the publications waiting for the repair, the first one showed the gap.
 	pending []queuedPub
 	// repairSeq is incremented when a repair starts and when it ends: it is odd
