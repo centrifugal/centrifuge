@@ -21,6 +21,9 @@
 -- ARGV[12] - channel (sweep index member)
 -- ARGV[13] - expire seconds of the keys with the sweep: longer than the
 --            entries' TTL, so the sweep sees the last entry expire
+-- ARGV[14] - expire seconds of what only the sweep removes (mark key, sweep
+--            index, marked fields in hash field TTL mode): long, the sweep
+--            renews it on each visit; it runs out when no node sweeps
 -- Returns 1 if join was published, 0 otherwise.
 
 local sweep = ARGV[11] ~= '0'
@@ -37,18 +40,22 @@ redis.call("expire", KEYS[2], keyExpire)
 if ARGV[7] == '0' then
     redis.call("zadd", KEYS[1], ARGV[2], ARGV[3])
     redis.call("expire", KEYS[1], keyExpire)
-    -- The mark key has no expiry: the sweep deletes it with the channel's
-    -- last entry (it stays until a sweep runs if all nodes are gone).
+    -- The sweep deletes the mark key with the channel's last entry; its long
+    -- expiry (renewed by the sweep) only drops it once no node sweeps.
     if marked and isNewClient then
         redis.call("sadd", KEYS[5], ARGV[3])
+        redis.call("expire", KEYS[5], ARGV[14])
     end
 elseif marked then
-    -- A marked entry has no field TTL: Redis must not drop it (and its info)
-    -- before the sweep publishes its leave. Its expiry is in the mark zset.
-    if isNewClient then
-        redis.call("hpersist", KEYS[2], "FIELDS", "1", ARGV[3])
-    end
+    -- A marked entry gets the long field TTL, not the entry's: Redis must
+    -- not drop it (and its info) before the sweep publishes its leave. Its
+    -- expiry is in the mark zset; the field TTL only drops it once no node
+    -- sweeps (or the mark zset is gone). HSET cleared the field's TTL.
+    redis.call("hexpire", KEYS[2], ARGV[14], "FIELDS", "1", ARGV[3])
     redis.call("zadd", KEYS[5], ARGV[2], ARGV[3])
+    if isNewClient then
+        redis.call("expire", KEYS[5], ARGV[14])
+    end
 else
     redis.call("hexpire", KEYS[2], ARGV[1], "FIELDS", "1", ARGV[3])
 end
@@ -61,6 +68,7 @@ if sweep and isNewClient and (ARGV[7] == '0' or marked) then
     local due = redis.call("zscore", KEYS[6], ARGV[12])
     if not due or tonumber(due) > tonumber(ARGV[2]) then
         redis.call("zadd", KEYS[6], ARGV[2], ARGV[12])
+        redis.call("expire", KEYS[6], ARGV[14])
     end
 end
 

@@ -258,3 +258,82 @@ func TestRedisPresenceSweepHeldAfterError(t *testing.T) {
 	pm.sweepIndex(s, pm.sweepIndexKey(s, ch))
 	require.Eventually(t, func() bool { return len(h.get()) == 2 }, 5*time.Second, 10*time.Millisecond)
 }
+
+// What only the sweep removes (the mark key, the sweep index, marked fields in
+// hash field TTL mode) has a long expiry, set when added and renewed by the
+// sweep's visits, so it does not stay in Redis for good once no node sweeps.
+func TestRedisPresenceSweepOnlyKeysExpire(t *testing.T) {
+	t.Parallel()
+	for _, c := range redisSweepCases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var clock atomic.Int64
+			start := time.Now().Unix()
+			clock.Store(start)
+			pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, &clock)
+			const ch = "room"
+			s := pm.getShard(ch)
+			ctx := context.Background()
+			markKey, indexKey, hashKey := string(pm.markKey(s, ch)), pm.sweepIndexKey(s, ch), string(pm.presenceHashKey(s, ch))
+			long := int64(sweepOnlyExpireSeconds(pm.sweepKeyExpireSeconds()))
+			require.Greater(t, long, int64(pm.sweepKeyExpireSeconds()))
+
+			ttl := func(key string) int64 {
+				v, err := s.client.Do(ctx, s.client.B().Ttl().Key(key).Build()).AsInt64()
+				require.NoError(t, err)
+				return v
+			}
+			fieldTTL := func(field string) int64 {
+				v, err := s.client.Do(ctx, s.client.B().Arbitrary("HTTL").Keys(hashKey).Args("FIELDS", "1", field).Build()).AsIntSlice()
+				require.NoError(t, err)
+				require.Len(t, v, 1)
+				return v[0]
+			}
+			requireLong := func(v int64) {
+				t.Helper()
+				require.Greater(t, v, long-10)
+				require.LessOrEqual(t, v, long)
+			}
+			shorten := func(key string) {
+				require.NoError(t, s.client.Do(ctx, s.client.B().Expire().Key(key).Seconds(100).Build()).Error())
+			}
+
+			c1 := &ClientInfo{ClientID: "c1", UserID: "u1"}
+			c2 := &ClientInfo{ClientID: "c2", UserID: "u2"}
+			_, err := pm.AddPresence(ch, "c1", c1, AddPresenceOptions{EmitJoin: true})
+			require.NoError(t, err)
+			requireLong(ttl(markKey))
+			requireLong(ttl(indexKey))
+			if c.fieldTTL {
+				requireLong(fieldTTL("c1"))
+				// A touch renews the field's long TTL (HSET clears it).
+				require.NoError(t, s.client.Do(ctx, s.client.B().Arbitrary("HEXPIRE").Keys(hashKey).Args("100", "FIELDS", "1", "c1").Build()).Error())
+				_, err = pm.AddPresence(ch, "c1", c1, AddPresenceOptions{EmitJoin: true})
+				require.NoError(t, err)
+				requireLong(fieldTTL("c1"))
+			}
+
+			// c2 stays past c1's expiry: the sweep visits the channel, leaves
+			// it in the index and renews the expiries.
+			clock.Store(start + 5)
+			_, err = pm.AddPresence(ch, "c2", c2, AddPresenceOptions{EmitJoin: true})
+			require.NoError(t, err)
+			shorten(markKey)
+			shorten(indexKey)
+			n, err := pm.sweepChannel(ctx, s, ch, start+11)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, n)
+			_, ok := sweepIndexScore(t, pm, ch)
+			require.True(t, ok)
+			requireLong(ttl(markKey))
+			requireLong(ttl(indexKey))
+
+			// The last entry swept: the mark key goes, and the index with it.
+			n, err = pm.sweepChannel(ctx, s, ch, start+100)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, n)
+			require.EqualValues(t, -2, ttl(markKey))
+			require.EqualValues(t, -2, ttl(indexKey))
+		})
+	}
+}

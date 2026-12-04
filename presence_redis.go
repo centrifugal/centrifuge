@@ -303,6 +303,7 @@ func (m *RedisPresenceManager) addPresenceScriptKeysArgs(s *RedisShard, ch strin
 		convert.BytesToString(infoBytes), info.UserID, useUserMapping, m.useHashFieldTTLArg(),
 		boolArg(emitJoin), eventChannel, m.publishCommandArg(s),
 		boolArg(m.sweepEnabled(s)), ch, strconv.Itoa(m.sweepKeyExpireSeconds()),
+		strconv.Itoa(sweepOnlyExpireSeconds(m.sweepKeyExpireSeconds())),
 	}
 
 	return keys, args, nil

@@ -16,6 +16,7 @@
 -- ARGV[5] - max entries per call
 -- ARGV[6] - PUB/SUB channel for leaves
 -- ARGV[7] - publish command: "publish" or "spublish"
+-- ARGV[8] - expire seconds of the mark and index keys (see presence_add.lua)
 -- Returns the number of leaves published.
 
 local zsetMode = ARGV[4] == '0'
@@ -59,9 +60,13 @@ end
 local next = redis.call("zrange", expiryKey, 0, 0, "WITHSCORES")
 if #next == 0 then
     redis.call("zrem", KEYS[6], ARGV[2])
-    -- Nothing left to sweep: the marks go too (the mark key has no expiry).
+    -- Nothing left to sweep: the marks go too.
     redis.call("del", KEYS[5])
 else
     redis.call("zadd", KEYS[6], next[2], ARGV[2])
+    -- Renew the long expiry of what only the sweep removes: it runs out
+    -- only when no node sweeps any more.
+    redis.call("expire", KEYS[6], ARGV[8])
+    redis.call("expire", KEYS[5], ARGV[8])
 end
 return leaves

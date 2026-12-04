@@ -66,6 +66,18 @@ func (m *RedisPresenceManager) sweepKeyExpireSeconds() int {
 	return ttl + max(ttl, 10)
 }
 
+// sweepOnlyExpireSeconds is the expiry of what only the sweep removes: a
+// channel's mark key, the sweep index, and marked entries' fields in hash field
+// TTL mode. Without it they would stay in Redis for good once no node sweeps
+// (all nodes gone, or the sweep off). The sweep renews it on each visit of a
+// channel, which comes at least once per entry TTL while the channel has
+// entries, so it is long: a sweep held off by Redis errors never lets it run
+// out under live entries. It outlives the presence keys (sweepKeyExpire), whose
+// expiry drops the infos a leave needs anyway.
+func sweepOnlyExpireSeconds(sweepKeyExpire int) int {
+	return max(int(time.Hour.Seconds()), 4*sweepKeyExpire)
+}
+
 func (m *RedisPresenceManager) sweepIndexPrefix() string {
 	return m.sweepIndexBase
 }
@@ -244,6 +256,7 @@ func (m *RedisPresenceManager) sweepChannel(ctx context.Context, s *RedisShard, 
 	args := []string{
 		strconv.FormatInt(now, 10), ch, m.useUserMappingArg(ch), m.useHashFieldTTLArg(),
 		strconv.Itoa(presenceSweepEntryBatch), m.eventChannelID(s, ch), m.publishCommandArg(s),
+		strconv.Itoa(sweepOnlyExpireSeconds(m.sweepKeyExpireSeconds())),
 	}
 	resp := m.sweepScript.Exec(ctx, s.client, keys, args)
 	s.noteError(resp.Error())
