@@ -38,9 +38,6 @@ type RedisPresenceManager struct {
 	now func() time.Time
 	// sweepIndexBase is the sweep index key without a partition tag.
 	sweepIndexBase string
-	// sweepHold is, per shard, the time (unix nanoseconds) until which this
-	// node does not sweep it, see holdSweep.
-	sweepHold map[*RedisShard]*atomic.Int64
 
 	// Join/leave PUB/SUB, see presence_redis_pubsub.go.
 	pubSubShards []*presencePubSubShard
@@ -51,6 +48,10 @@ type RedisPresenceManager struct {
 	shardChannel  string
 	closeOnce     sync.Once
 	closeCh       chan struct{}
+
+	// sweepHold is, per shard, the time (unix nanoseconds) until which this
+	// node does not sweep it, see holdSweep.
+	sweepHold map[*RedisShard]*atomic.Int64
 }
 
 // RedisPresenceManagerConfig is a config for RedisPresenceManager.
