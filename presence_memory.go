@@ -1,6 +1,7 @@
 package centrifuge
 
 import (
+	"container/heap"
 	"context"
 	"sync"
 )
@@ -102,9 +103,15 @@ func (m *MemoryPresenceManager) RemovePresence(ch string, info *ClientInfo, opts
 	return RemovePresenceResult{Left: true}, m.eventHandler.HandleLeave(ch, info)
 }
 
-// Presence - see PresenceManager interface description.
-func (m *MemoryPresenceManager) Presence(ch string) (map[string]*ClientInfo, error) {
-	return m.presenceHub.get(ch)
+// Presence - see PresenceManager interface description. Pages are in client
+// ID order, the cursor is the last client ID of the page.
+func (m *MemoryPresenceManager) Presence(ch string, opts PresenceOptions) (PresenceResult, error) {
+	if opts.Limit > 0 {
+		presence, cursor := m.presenceHub.getPage(ch, opts.Cursor, opts.Limit)
+		return PresenceResult{Presence: presence, Cursor: cursor}, nil
+	}
+	presence, err := m.presenceHub.get(ch)
+	return PresenceResult{Presence: presence}, err
 }
 
 // PresenceStats - see PresenceManager interface description.
@@ -195,6 +202,63 @@ func (h *presenceHub) get(ch string) (map[string]*ClientInfo, error) {
 		data[k] = v
 	}
 	return data, nil
+}
+
+// getPage returns up to limit clients with IDs after cursor, in ID order, and
+// the cursor of the next page ("" if there is none).
+func (h *presenceHub) getPage(ch string, cursor string, limit int) (map[string]*ClientInfo, string) {
+	h.RLock()
+	defer h.RUnlock()
+	return presencePage(h.presence[ch], cursor, limit)
+}
+
+// presencePage selects the limit smallest client IDs after cursor with a
+// bounded max-heap: O(N log limit) per page, no ordered index to maintain.
+func presencePage(presence map[string]*ClientInfo, cursor string, limit int) (map[string]*ClientInfo, string) {
+	if len(presence) == 0 {
+		return nil, ""
+	}
+	h := make(stringMaxHeap, 0, min(limit, len(presence)))
+	more := false
+	for id := range presence {
+		if id <= cursor && cursor != "" {
+			continue
+		}
+		if len(h) < limit {
+			heap.Push(&h, id)
+			continue
+		}
+		more = true
+		if id < h[0] {
+			h[0] = id
+			heap.Fix(&h, 0)
+		}
+	}
+	page := make(map[string]*ClientInfo, len(h))
+	last := ""
+	for _, id := range h {
+		page[id] = presence[id]
+		if id > last {
+			last = id
+		}
+	}
+	if !more {
+		return page, ""
+	}
+	return page, last
+}
+
+type stringMaxHeap []string
+
+func (h stringMaxHeap) Len() int           { return len(h) }
+func (h stringMaxHeap) Less(i, j int) bool { return h[i] > h[j] }
+func (h stringMaxHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *stringMaxHeap) Push(x any)        { *h = append(*h, x.(string)) }
+func (h *stringMaxHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
 }
 
 func (h *presenceHub) getStats(ch string) (PresenceStats, error) {

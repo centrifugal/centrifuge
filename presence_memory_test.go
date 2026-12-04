@@ -2,6 +2,8 @@ package centrifuge
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -25,12 +27,12 @@ func TestNewMemoryPresenceManager_RemovePresence(t *testing.T) {
 	require.NotEqual(t, nil, m.presenceHub)
 	_, err := m.AddPresence("channel", "uid", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
 	require.NoError(t, err)
-	p, err := m.Presence("channel")
+	p, err := presenceAll(m, "channel")
 	require.NoError(t, err)
 	require.Equal(t, 1, len(p))
 	_, err = m.RemovePresence("channel", &ClientInfo{ClientID: "uid"}, RemovePresenceOptions{})
 	require.NoError(t, err)
-	p, err = m.Presence("channel")
+	p, err = presenceAll(m, "channel")
 	require.NoError(t, err)
 	require.Equal(t, 0, len(p))
 }
@@ -104,7 +106,7 @@ func TestMemoryPresenceManager_JoinLeave(t *testing.T) {
 	rres, err = m.RemovePresence("ch", jo, RemovePresenceOptions{EmitLeave: true, SkipStore: true})
 	require.NoError(t, err)
 	require.True(t, rres.Left)
-	p, err := m.Presence("ch")
+	p, err := presenceAll(m, "ch")
 	require.NoError(t, err)
 	require.Len(t, p, 2) // c0, c2.
 
@@ -196,7 +198,7 @@ func BenchmarkMemoryPresence_OneChannel(b *testing.B) {
 	_, _ = e.AddPresence("channel", "uid", &ClientInfo{}, AddPresenceOptions{})
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := e.Presence("channel")
+		_, err := presenceAll(e, "channel")
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -212,10 +214,77 @@ func BenchmarkMemoryPresence_OneChannel_Parallel(b *testing.B) {
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			_, err := e.Presence("channel")
+			_, err := presenceAll(e, "channel")
 			if err != nil {
 				b.Fatal(err)
 			}
 		}
 	})
+}
+
+func memoryPresencePages(t *testing.T, m *MemoryPresenceManager, ch string, limit int, onPage func()) ([]string, map[string]*ClientInfo) {
+	var order []string
+	all := map[string]*ClientInfo{}
+	cursor := ""
+	for {
+		res, err := m.Presence(ch, PresenceOptions{Cursor: cursor, Limit: limit})
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(res.Presence), limit)
+		page := make([]string, 0, len(res.Presence))
+		for id, info := range res.Presence {
+			_, dup := all[id]
+			require.False(t, dup, id)
+			all[id] = info
+			page = append(page, id)
+		}
+		slices.Sort(page)
+		order = append(order, page...)
+		if res.Cursor == "" {
+			return order, all
+		}
+		require.Equal(t, page[len(page)-1], res.Cursor)
+		cursor = res.Cursor
+		if onPage != nil {
+			onPage()
+		}
+	}
+}
+
+func TestMemoryPresenceManagerPages(t *testing.T) {
+	m := testMemoryPresenceManager(t)
+
+	res, err := m.Presence("ch", PresenceOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Empty(t, res.Presence)
+	require.Empty(t, res.Cursor)
+
+	const n = 1000
+	for i := 0; i < n; i++ {
+		id := "c" + strconv.Itoa(i)
+		require.NoError(t, testAddPresence(m, "ch", id, &ClientInfo{ClientID: id}))
+	}
+	for _, limit := range []int{1, 7, 100, n, n + 1} {
+		order, all := memoryPresencePages(t, m, "ch", limit, nil)
+		require.Len(t, all, n)
+		require.True(t, slices.IsSorted(order), "pages in client ID order")
+	}
+
+	// Changes during the pagination: the cursor client leaving does not
+	// break it, clients present all along are returned once.
+	removed := map[string]bool{}
+	added := 0
+	_, all := memoryPresencePages(t, m, "ch", 50, func() {
+		id := "c" + strconv.Itoa(len(removed)*37)
+		removed[id] = true
+		require.NoError(t, testRemovePresence(m, "ch", id, ""))
+		newID := "z" + strconv.Itoa(added)
+		added++
+		require.NoError(t, testAddPresence(m, "ch", newID, &ClientInfo{ClientID: newID}))
+	})
+	for i := 0; i < n; i++ {
+		id := "c" + strconv.Itoa(i)
+		if !removed[id] {
+			require.Contains(t, all, id)
+		}
+	}
 }

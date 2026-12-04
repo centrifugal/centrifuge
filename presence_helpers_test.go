@@ -20,3 +20,9 @@ type noPresenceEvents struct{}
 func (noPresenceEvents) RegisterEventHandler(PresenceEventHandler) error { return nil }
 func (noPresenceEvents) Subscribe(...string) error                       { return nil }
 func (noPresenceEvents) Unsubscribe(...string) error                     { return nil }
+
+// presenceAll reads all presence of ch in one call.
+func presenceAll(pm PresenceManager, ch string) (map[string]*ClientInfo, error) {
+	res, err := pm.Presence(ch, PresenceOptions{})
+	return res.Presence, err
+}

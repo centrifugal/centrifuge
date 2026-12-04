@@ -114,7 +114,7 @@ func TestRedisPresenceManager(t *testing.T) {
 			// test adding presence
 			require.NoError(t, testAddPresence(pm, "channel", "uid", &ClientInfo{}))
 
-			p, err := pm.Presence("channel")
+			p, err := presenceAll(pm, "channel")
 			require.NoError(t, err)
 			require.Equal(t, 1, len(p))
 
@@ -126,7 +126,7 @@ func TestRedisPresenceManager(t *testing.T) {
 			err = testRemovePresence(pm, "channel", "uid", "")
 			require.NoError(t, err)
 
-			p, err = pm.Presence("channel")
+			p, err = presenceAll(pm, "channel")
 			require.NoError(t, err)
 			require.Equal(t, 0, len(p))
 		})
@@ -436,7 +436,7 @@ func TestRedisPresenceManagerWithHashFieldTTLExpire(t *testing.T) {
 			require.Equal(t, 1, stats.NumClients)
 			require.Equal(t, 1, stats.NumUsers)
 
-			presence, err := pm.Presence("channel")
+			presence, err := presenceAll(pm, "channel")
 			require.NoError(t, err)
 			require.Len(t, presence, 1)
 			require.Contains(t, presence, "uid")
@@ -448,7 +448,7 @@ func TestRedisPresenceManagerWithHashFieldTTLExpire(t *testing.T) {
 			require.Equal(t, 0, stats.NumClients)
 			require.Equal(t, 0, stats.NumUsers)
 
-			presence, err = pm.Presence("channel")
+			presence, err = presenceAll(pm, "channel")
 			require.NoError(t, err)
 			require.Len(t, presence, 0)
 		})
@@ -512,7 +512,7 @@ func BenchmarkRedisPresence_1Ch(b *testing.B) {
 			b.ResetTimer()
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
-					_, err := pm.Presence("channel")
+					_, err := presenceAll(pm, "channel")
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -540,7 +540,7 @@ func BenchmarkRedisPresence_ManyCh(b *testing.B) {
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
 					channel := "channel"
-					_, err := pm.Presence(channel)
+					_, err := presenceAll(pm, channel)
 					if err != nil {
 						b.Fatal(err)
 					}

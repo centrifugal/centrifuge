@@ -1657,6 +1657,7 @@ func (n *Node) removePresence(ch string, info *ClientInfo, opts RemovePresenceOp
 
 var (
 	presenceGroup      singleflight.Group
+	presencePageGroup  singleflight.Group
 	presenceStatsGroup singleflight.Group
 	historyGroup       singleflight.Group
 	mapStateGroup      singleflight.Group
@@ -1664,33 +1665,39 @@ var (
 	mapStatsGroup      singleflight.Group
 )
 
-// PresenceResult wraps presence.
-type PresenceResult struct {
-	Presence map[string]*ClientInfo
-}
-
-func (n *Node) presence(ch string, presenceManager PresenceManager) (PresenceResult, error) {
-	presence, err := presenceManager.Presence(ch)
-	if err != nil {
-		return PresenceResult{}, err
-	}
-	return PresenceResult{Presence: presence}, nil
-}
-
 // Presence returns a map with information about active clients in channel.
 func (n *Node) Presence(ch string) (PresenceResult, error) {
+	return n.PresenceWithOptions(ch, PresenceOptions{})
+}
+
+// PresenceWithOptions returns information about active clients in channel:
+// all of it, or a page of it - see PresenceOptions.
+func (n *Node) PresenceWithOptions(ch string, opts PresenceOptions) (PresenceResult, error) {
 	presenceManager := n.getPresenceManager(ch)
 	if presenceManager == nil {
 		return PresenceResult{}, ErrorNotAvailable
 	}
+	if opts.Limit <= 0 {
+		opts.Cursor = ""
+	}
 	n.metrics.incActionCount("presence", ch)
 	if n.config.UseSingleFlight {
-		result, err, _ := presenceGroup.Do(ch, func() (any, error) {
-			return n.presence(ch, presenceManager)
+		group, key := &presenceGroup, ch
+		if opts.Limit > 0 {
+			group, key = &presencePageGroup, presencePageKey(ch, opts)
+		}
+		result, err, _ := group.Do(key, func() (any, error) {
+			return presenceManager.Presence(ch, opts)
 		})
 		return result.(PresenceResult), err
 	}
-	return n.presence(ch, presenceManager)
+	return presenceManager.Presence(ch, opts)
+}
+
+// presencePageKey is unambiguous: the channel is length-prefixed, the cursor
+// is the rest.
+func presencePageKey(ch string, opts PresenceOptions) string {
+	return strconv.Itoa(len(ch)) + ":" + ch + strconv.Itoa(opts.Limit) + ":" + opts.Cursor
 }
 
 func infoFromProto(v *protocol.ClientInfo) *ClientInfo {

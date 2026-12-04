@@ -8,6 +8,36 @@ type PresenceStats struct {
 	NumUsers int
 }
 
+// PresenceOptions define how Presence reads a channel's presence.
+type PresenceOptions struct {
+	// Cursor is the pagination cursor from a previous Presence call (the
+	// Cursor of its PresenceResult). Empty string starts from the beginning.
+	// Ignored when Limit <= 0.
+	Cursor string
+	// Limit controls how many entries a page returns:
+	//   - <= 0: all entries in one result, without pagination;
+	//   - > 0: a page of about Limit entries, continued with the returned Cursor.
+	//
+	// Limit is a hint: a page may have more or fewer entries (Redis returns all
+	// entries of a small presence hash at once), and a PresenceManager may ignore
+	// it and return all entries with an empty Cursor.
+	//
+	// Pages give the guarantees of Redis SCAN: a client present during the whole
+	// pagination is returned at least once; a client may be returned on several
+	// pages (deduplicate by client ID); clients joining or leaving during the
+	// pagination may or may not be returned.
+	Limit int
+}
+
+// PresenceResult wraps presence.
+type PresenceResult struct {
+	// Presence maps client IDs to client information.
+	Presence map[string]*ClientInfo
+	// Cursor is the pagination cursor for the next page, empty when this was
+	// the last one. See PresenceOptions.
+	Cursor string
+}
+
 // PresenceEventHandler handles join and leave messages a PresenceManager
 // receives for channels the node subscribed to (see PresenceManager.Subscribe).
 type PresenceEventHandler interface {
@@ -67,8 +97,9 @@ type PresenceManager interface {
 	// Unsubscribe node from channels to stop receiving their join/leave messages.
 	Unsubscribe(channels ...string) error
 
-	// Presence returns actual presence information for channel.
-	Presence(ch string) (map[string]*ClientInfo, error)
+	// Presence returns actual presence information for channel: all of it, or
+	// a page of it - see PresenceOptions.
+	Presence(ch string, opts PresenceOptions) (PresenceResult, error)
 	// PresenceStats returns short stats of current presence data
 	// suitable for scenarios when caller does not need full client
 	// info returned by presence method.

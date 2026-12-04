@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -158,11 +159,11 @@ func (e *TestPresenceManager) RemovePresence(_ string, _ *ClientInfo, opts Remov
 	return RemovePresenceResult{Left: opts.EmitLeave}, nil
 }
 
-func (e *TestPresenceManager) Presence(_ string) (map[string]*ClientInfo, error) {
+func (e *TestPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceResult, error) {
 	if e.errorOnPresence {
-		return nil, errors.New("boom")
+		return PresenceResult{}, errors.New("boom")
 	}
-	return map[string]*ClientInfo{}, nil
+	return PresenceResult{Presence: map[string]*ClientInfo{}}, nil
 }
 
 func (e *TestPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
@@ -2873,4 +2874,40 @@ func TestNode_LineagePeersWaitFromRun(t *testing.T) {
 	default:
 		t.Fatal("the wait ended")
 	}
+}
+
+func TestNodePresenceWithOptions(t *testing.T) {
+	for _, singleFlight := range []bool{false, true} {
+		node := defaultTestNodeT(t)
+		node.config.UseSingleFlight = singleFlight
+		for i := 0; i < 5; i++ {
+			id := "c" + strconv.Itoa(i)
+			_, err := node.presenceManager.AddPresence("ch", id, &ClientInfo{ClientID: id}, AddPresenceOptions{})
+			require.NoError(t, err)
+		}
+		res, err := node.Presence("ch")
+		require.NoError(t, err)
+		require.Len(t, res.Presence, 5)
+		require.Empty(t, res.Cursor)
+
+		res, err = node.PresenceWithOptions("ch", PresenceOptions{Limit: 3})
+		require.NoError(t, err)
+		require.Len(t, res.Presence, 3)
+		require.Equal(t, "c2", res.Cursor)
+		res, err = node.PresenceWithOptions("ch", PresenceOptions{Limit: 3, Cursor: res.Cursor})
+		require.NoError(t, err)
+		require.Len(t, res.Presence, 2)
+		require.Empty(t, res.Cursor)
+
+		// A cursor without a limit: everything.
+		res, err = node.PresenceWithOptions("ch", PresenceOptions{Cursor: "c2"})
+		require.NoError(t, err)
+		require.Len(t, res.Presence, 5)
+	}
+}
+
+func TestPresencePageKey(t *testing.T) {
+	require.NotEqual(t,
+		presencePageKey("a1", PresenceOptions{Limit: 2, Cursor: "x"}),
+		presencePageKey("a", PresenceOptions{Limit: 12, Cursor: "x"}))
 }

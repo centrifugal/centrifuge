@@ -897,8 +897,8 @@ func (m *slowPresenceManager) setRTT(rtt time.Duration) {
 	m.rttNanos.Store(int64(rtt))
 }
 
-func (m *slowPresenceManager) Presence(_ string) (map[string]*ClientInfo, error) {
-	return nil, nil
+func (m *slowPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceResult, error) {
+	return PresenceResult{}, nil
 }
 func (m *slowPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
@@ -1058,8 +1058,8 @@ func newTrackingPresenceManager(rtt time.Duration) *trackingPresenceManager {
 	}
 }
 
-func (m *trackingPresenceManager) Presence(_ string) (map[string]*ClientInfo, error) {
-	return nil, nil
+func (m *trackingPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceResult, error) {
+	return PresenceResult{}, nil
 }
 func (m *trackingPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
@@ -3625,8 +3625,8 @@ func (t *countingTransport) Close(_ Disconnect) error { return nil }
 // presence-tick benchmarks that measure tick overhead independent of a backend.
 type noopPresenceManager struct{ noPresenceEvents }
 
-func (m *noopPresenceManager) Presence(_ string) (map[string]*ClientInfo, error) {
-	return nil, nil
+func (m *noopPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceResult, error) {
+	return PresenceResult{}, nil
 }
 func (m *noopPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
@@ -4570,14 +4570,14 @@ func newGatedPresenceManager() *gatedPresenceManager {
 	}
 }
 
-func (m *gatedPresenceManager) Presence(ch string) (map[string]*ClientInfo, error) {
+func (m *gatedPresenceManager) Presence(ch string, _ PresenceOptions) (PresenceResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	res := map[string]*ClientInfo{}
 	for clientID := range m.present[ch] {
 		res[clientID] = &ClientInfo{ClientID: clientID}
 	}
-	return res, nil
+	return PresenceResult{Presence: res}, nil
 }
 
 func (m *gatedPresenceManager) PresenceStats(_ string) (PresenceStats, error) {

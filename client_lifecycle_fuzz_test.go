@@ -1339,7 +1339,7 @@ func (w *fzWorld) drain(rest []byte) bool {
 
 func (w *fzWorld) presenceOf(ch string) map[string]bool {
 	res := map[string]bool{}
-	p, _ := w.presence.Presence(ch)
+	p, _ := presenceAll(w.presence, ch)
 	for k := range p {
 		res[k] = true
 	}

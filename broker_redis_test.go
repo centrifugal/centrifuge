@@ -3174,7 +3174,7 @@ func TestRedisRejectsChannelStartingWithBrace(t *testing.T) {
 			return err
 		},
 		"PresenceSubscribe": func() error { return pm.Subscribe(ch) },
-		"Presence":          func() error { _, err := pm.Presence(ch); return err },
+		"Presence":          func() error { _, err := presenceAll(pm, ch); return err },
 		"PresenceStats":     func() error { _, err := pm.PresenceStats(ch); return err },
 	}
 	for name, call := range calls {
@@ -3252,7 +3252,7 @@ func TestRedisClusterChannelWithBraceInside(t *testing.T) {
 	require.Equal(t, res.StreamPosition, sp)
 	_, err = pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
 	require.NoError(t, err)
-	presence, err := pm.Presence(ch)
+	presence, err := presenceAll(pm, ch)
 	require.NoError(t, err)
 	require.Len(t, presence, 1)
 }

@@ -143,8 +143,8 @@ func (p natsPublisher) HandleLeave(ch string, info *centrifuge.ClientInfo) error
 }
 
 // Presence - see centrifuge.PresenceManager interface description.
-func (m *NatsPresenceManager) Presence(ch string) (map[string]*centrifuge.ClientInfo, error) {
-	return m.memory.Presence(ch)
+func (m *NatsPresenceManager) Presence(ch string, opts centrifuge.PresenceOptions) (centrifuge.PresenceResult, error) {
+	return m.memory.Presence(ch, opts)
 }
 
 // PresenceStats - see centrifuge.PresenceManager interface description.

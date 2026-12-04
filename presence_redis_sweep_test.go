@@ -107,7 +107,7 @@ func TestRedisPresenceSweep(t *testing.T) {
 
 			// Reads leave out the expired entries (hash field TTL mode: c2's
 			// field is still there until Redis expires it by its own clock).
-			p, err := pm1.Presence(ch)
+			p, err := presenceAll(pm1, ch)
 			require.NoError(t, err)
 			require.Contains(t, p, "c3")
 			require.NotContains(t, p, "c1")
@@ -135,7 +135,7 @@ func TestRedisPresenceSweep(t *testing.T) {
 			require.Eventually(t, func() bool { return len(h2.get()) == 3 }, 5*time.Second, 10*time.Millisecond)
 			require.Equal(t, c1, h2.get()[2])
 
-			p, err = pm1.Presence(ch)
+			p, err = presenceAll(pm1, ch)
 			require.NoError(t, err)
 			require.Contains(t, p, "c3")
 			require.NotContains(t, p, "c1")
@@ -203,7 +203,7 @@ func TestRedisPresenceNoSweepClusterWithoutPartitions(t *testing.T) {
 	require.NoError(t, err)
 	requireEvents(t, h, "join:room:c1")
 	clock.Store(start + 11)
-	p, err := pm.Presence(ch)
+	p, err := presenceAll(pm, ch)
 	require.NoError(t, err)
 	require.Empty(t, p)
 	// The read deleted it: a touch adds it again with a join (no leave between,

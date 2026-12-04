@@ -97,7 +97,7 @@ func TestRedisPresenceManagerJoinLeave(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, res.Joined)
 
-			p, err := pm1.Presence(ch)
+			p, err := presenceAll(pm1, ch)
 			require.NoError(t, err)
 			require.Len(t, p, 2)
 			stats, err := pm1.PresenceStats(ch)
@@ -121,7 +121,7 @@ func TestRedisPresenceManagerJoinLeave(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, rres.Left)
 			requireEvents(t, h2, "join:room:c1", "leave:room:c1", "join:room:j1", "leave:room:j1")
-			p, err = pm1.Presence(ch)
+			p, err = presenceAll(pm1, ch)
 			require.NoError(t, err)
 			require.Len(t, p, 1)
 			stats, err = pm1.PresenceStats(ch)

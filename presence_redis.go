@@ -29,6 +29,7 @@ type RedisPresenceManager struct {
 	addPresenceScript   *rueidis.Lua
 	remPresenceScript   *rueidis.Lua
 	presenceScript      *rueidis.Lua
+	presencePageScript  *rueidis.Lua
 	presenceStatsScript *rueidis.Lua
 	publishScript       *rueidis.Lua
 	sweepScript         *rueidis.Lua
@@ -142,6 +143,9 @@ var (
 	//go:embed internal/redis_lua/presence_get.lua
 	presenceScriptSource string
 
+	//go:embed internal/redis_lua/presence_get_page.lua
+	presencePageScriptSource string
+
 	//go:embed internal/redis_lua/presence_stats_get.lua
 	presenceStatsScriptSource string
 
@@ -198,6 +202,7 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 		addPresenceScript:   rueidis.NewLuaScript(addPresenceScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		remPresenceScript:   rueidis.NewLuaScript(remPresenceScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		presenceScript:      rueidis.NewLuaScript(presenceScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
+		presencePageScript:  rueidis.NewLuaScript(presencePageScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		presenceStatsScript: rueidis.NewLuaScript(presenceStatsScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		publishScript:       rueidis.NewLuaScript(presencePublishScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		sweepScript:         rueidis.NewLuaScript(presenceSweepScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
@@ -375,12 +380,66 @@ func (m *RedisPresenceManager) removePresence(s *RedisShard, ch string, info *Cl
 	return RemovePresenceResult{Left: left == 1}, nil
 }
 
-// Presence - see PresenceManager interface description.
-func (m *RedisPresenceManager) Presence(ch string) (map[string]*ClientInfo, error) {
+// Presence - see PresenceManager interface description. Pages come from
+// HSCAN of the presence hash, Limit is its COUNT hint, the cursor is HSCAN's.
+func (m *RedisPresenceManager) Presence(ch string, opts PresenceOptions) (PresenceResult, error) {
 	if err := m.checkChannel(ch); err != nil {
-		return nil, err
+		return PresenceResult{}, err
 	}
-	return m.presence(m.getShard(ch), ch)
+	if opts.Limit > 0 {
+		return m.presencePage(m.getShard(ch), ch, opts)
+	}
+	presence, err := m.presence(m.getShard(ch), ch)
+	if err != nil {
+		return PresenceResult{}, err
+	}
+	return PresenceResult{Presence: presence}, nil
+}
+
+func (m *RedisPresenceManager) presencePageScriptKeysArgs(s *RedisShard, ch string, opts PresenceOptions) ([]string, []string) {
+	keys := []string{string(m.presenceSetKey(s, ch)), string(m.presenceHashKey(s, ch)), string(m.markKey(s, ch))}
+	cursor := opts.Cursor
+	if cursor == "" {
+		cursor = "0"
+	}
+	args := []string{strconv.FormatInt(m.now().Unix(), 10), m.useHashFieldTTLArg(), cursor, strconv.Itoa(opts.Limit)}
+	return keys, args
+}
+
+func (m *RedisPresenceManager) presencePage(s *RedisShard, ch string, opts PresenceOptions) (PresenceResult, error) {
+	if opts.Cursor != "" {
+		if _, err := strconv.ParseUint(opts.Cursor, 10, 64); err != nil {
+			return PresenceResult{}, ErrorBadRequest
+		}
+	}
+	keys, args := m.presencePageScriptKeysArgs(s, ch, opts)
+	client := s.client
+	if m.config.ReadFromReplica {
+		client = s.replicaClient
+	}
+	resp, err := m.presencePageScript.Exec(context.Background(), client, keys, args).ToArray()
+	if err != nil {
+		return PresenceResult{}, err
+	}
+	if len(resp) != 2 {
+		return PresenceResult{}, errors.New("wrong Redis reply: must have two values")
+	}
+	cursor, err := resp[0].ToString()
+	if err != nil {
+		return PresenceResult{}, errors.New("wrong Redis reply cursor")
+	}
+	entries, err := resp[1].ToArray()
+	if err != nil {
+		return PresenceResult{}, errors.New("wrong Redis reply entries")
+	}
+	presence, err := mapStringClientInfo(entries)
+	if err != nil {
+		return PresenceResult{}, err
+	}
+	if cursor == "0" {
+		cursor = ""
+	}
+	return PresenceResult{Presence: presence, Cursor: cursor}, nil
 }
 
 func (m *RedisPresenceManager) presenceScriptKeysArgs(s *RedisShard, ch string) ([]string, []string, error) {
@@ -488,7 +547,7 @@ func (m *RedisPresenceManager) PresenceStats(ch string) (PresenceStats, error) {
 		return m.presenceStats(m.getShard(ch), ch)
 	}
 
-	presence, err := m.Presence(ch)
+	presence, err := m.presence(m.getShard(ch), ch)
 	if err != nil {
 		return PresenceStats{}, err
 	}
