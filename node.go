@@ -1629,14 +1629,20 @@ func (n *Node) addPresence(ch string, info *ClientInfo, opts AddPresenceOptions)
 	if presenceManager == nil {
 		return nil
 	}
+	res, err := presenceManager.AddPresence(ch, info.ClientID, info, opts)
+	n.countPresenceAdd(ch, opts, res)
+	return err
+}
+
+// countPresenceAdd counts a presence add of ch made with opts, whatever its
+// error: the action, and the join it published.
+func (n *Node) countPresenceAdd(ch string, opts AddPresenceOptions, res AddPresenceResult) {
 	if !opts.SkipStore {
 		n.metrics.incActionCount("add_presence", ch)
 	}
-	res, err := presenceManager.AddPresence(ch, info.ClientID, info, opts)
 	if res.Joined {
 		n.metrics.incMessagesSent("join", ch)
 	}
-	return err
 }
 
 // removePresence proxies presence removing (and leave publishing) to PresenceManager.
