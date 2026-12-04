@@ -63,7 +63,14 @@ func (m *MemoryPresenceManager) Unsubscribe(_ ...string) error {
 
 // AddPresence - see PresenceManager interface description.
 func (m *MemoryPresenceManager) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
-	if opts.EmitJoin {
+	if opts.EmitJoin && !opts.SkipStore && m.presenceHub.updateIfPresent(ch, uid, info) {
+		// A presence update of a present client: nothing to emit, so no
+		// order to keep.
+		return AddPresenceResult{}, nil
+	}
+	if opts.EmitJoin && !opts.SkipStore {
+		// Only a join decided by the store needs the order (see emitLocks):
+		// an unconditional one is ordered by its caller.
 		mu := &m.emitLocks[index(ch, numMemoryPresenceEmitLocks)]
 		mu.Lock()
 		defer mu.Unlock()
@@ -80,7 +87,7 @@ func (m *MemoryPresenceManager) AddPresence(ch string, uid string, info *ClientI
 
 // RemovePresence - see PresenceManager interface description.
 func (m *MemoryPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
-	if opts.EmitLeave {
+	if opts.EmitLeave && !opts.SkipStore {
 		mu := &m.emitLocks[index(ch, numMemoryPresenceEmitLocks)]
 		mu.Lock()
 		defer mu.Unlock()
@@ -133,6 +140,22 @@ func (h *presenceHub) add(ch string, uid string, info *ClientInfo) bool {
 	_, existed := h.presence[ch][uid]
 	h.presence[ch][uid] = info
 	return !existed
+}
+
+// updateIfPresent updates the client's info if it is present, and reports
+// whether it was.
+func (h *presenceHub) updateIfPresent(ch string, uid string, info *ClientInfo) bool {
+	h.Lock()
+	defer h.Unlock()
+	clients, ok := h.presence[ch]
+	if !ok {
+		return false
+	}
+	if _, ok := clients[uid]; !ok {
+		return false
+	}
+	clients[uid] = info
+	return true
 }
 
 // remove reports whether the client was present.

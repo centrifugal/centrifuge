@@ -59,6 +59,8 @@ end
 local next = redis.call("zrange", expiryKey, 0, 0, "WITHSCORES")
 if #next == 0 then
     redis.call("zrem", KEYS[6], ARGV[2])
+    -- Nothing left to sweep: the marks go too (the mark key has no expiry).
+    redis.call("del", KEYS[5])
 else
     redis.call("zadd", KEYS[6], next[2], ARGV[2])
 end

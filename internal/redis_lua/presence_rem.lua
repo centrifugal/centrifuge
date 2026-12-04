@@ -15,13 +15,8 @@
 -- ARGV[9] - sweep "0" or "1" (see presence_add.lua)
 -- Returns 1 if leave was published, 0 otherwise.
 
-local clientExists = false
-if ARGV[3] ~= '0' or ARGV[5] ~= '0' then
-    -- Check if client ID exists in hash.
-    clientExists = redis.call("hexists", KEYS[2], ARGV[1]) == 1
-end
-
-redis.call("hdel", KEYS[2], ARGV[1])
+-- HDEL returns 1 when the client was present.
+local clientExists = redis.call("hdel", KEYS[2], ARGV[1]) == 1
 if ARGV[4] == '0' then
     redis.call("zrem", KEYS[1], ARGV[1])
     if ARGV[9] ~= '0' then

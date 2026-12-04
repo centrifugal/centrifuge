@@ -34,6 +34,10 @@ type RedisPresenceManager struct {
 	sweepScript         *rueidis.Lua
 	// now is time.Now, set by tests.
 	now func() time.Time
+	// Constant script arguments and key parts, computed once.
+	sweepIndexBase string
+	keyExpireSweep string
+	presenceTTLArg string
 
 	// Join/leave PUB/SUB, see presence_redis_pubsub.go.
 	pubSubShards []*presencePubSubShard
@@ -204,6 +208,7 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 	if err := m.initPubSub(); err != nil {
 		return nil, err
 	}
+	m.sweepIndexBase = m.config.Prefix + ".presence.sweep"
 	return m, nil
 }
 

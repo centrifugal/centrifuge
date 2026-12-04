@@ -30,36 +30,34 @@ if sweep then
     keyExpire = ARGV[13]
 end
 
--- Check if client ID is new.
-local isNewClient = false
-if ARGV[6] ~= '0' or ARGV[8] ~= '0' then
-    isNewClient = redis.call("hexists", KEYS[2], ARGV[3]) == 0
-end
-
--- Add per-client presence.
-redis.call("hset", KEYS[2], ARGV[3], ARGV[4])
+-- Add per-client presence. HSET returns 1 when it created the field: the
+-- client is new (in hash field TTL mode also when its field had expired).
+local isNewClient = redis.call("hset", KEYS[2], ARGV[3], ARGV[4]) == 1
 redis.call("expire", KEYS[2], keyExpire)
 if ARGV[7] == '0' then
     redis.call("zadd", KEYS[1], ARGV[2], ARGV[3])
     redis.call("expire", KEYS[1], keyExpire)
-    if marked then
+    -- The mark key has no expiry: the sweep deletes it with the channel's
+    -- last entry (it stays until a sweep runs if all nodes are gone).
+    if marked and isNewClient then
         redis.call("sadd", KEYS[5], ARGV[3])
-        redis.call("expire", KEYS[5], keyExpire)
     end
 elseif marked then
     -- A marked entry has no field TTL: Redis must not drop it (and its info)
     -- before the sweep publishes its leave. Its expiry is in the mark zset.
-    redis.call("hpersist", KEYS[2], "FIELDS", "1", ARGV[3])
+    if isNewClient then
+        redis.call("hpersist", KEYS[2], "FIELDS", "1", ARGV[3])
+    end
     redis.call("zadd", KEYS[5], ARGV[2], ARGV[3])
-    redis.call("expire", KEYS[5], keyExpire)
 else
     redis.call("hexpire", KEYS[2], ARGV[1], "FIELDS", "1", ARGV[3])
 end
 
 -- The sweep index: the channel is due no later than this entry expires. The
--- score only moves earlier here (touches move entries later, the sweep
--- rescores). In hash field TTL mode Redis expires entries without a mark.
-if sweep and (ARGV[7] == '0' or marked) then
+-- score only moves earlier here, and only for a new entry: a touch moves an
+-- entry's expiry later, so the channel is indexed early enough already (the
+-- sweep rescores). In hash field TTL mode Redis expires entries without a mark.
+if sweep and isNewClient and (ARGV[7] == '0' or marked) then
     local due = redis.call("zscore", KEYS[6], ARGV[12])
     if not due or tonumber(due) > tonumber(ARGV[2]) then
         redis.call("zadd", KEYS[6], ARGV[2], ARGV[12])

@@ -60,7 +60,7 @@ func (m *RedisPresenceManager) sweepKeyExpireSeconds() int {
 }
 
 func (m *RedisPresenceManager) sweepIndexPrefix() string {
-	return m.config.Prefix + ".presence.sweep"
+	return m.sweepIndexBase
 }
 
 // sweepIndexKey is the sweep index the channel is in.
