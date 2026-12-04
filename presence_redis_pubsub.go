@@ -396,9 +396,7 @@ func (m *RedisPresenceManager) subscribeChannels(channels []string, unsub bool) 
 	var order []presenceConnKey
 	for _, ch := range channels {
 		key := presenceConnKey{psShardIdx: index(ch, m.config.numSubscribeShards)}
-		if m.sharding {
-			key.shardIdx = consistentIndex(ch, len(m.pubSubShards))
-		}
+		key.shardIdx = m.shardIndex(ch)
 		if m.useShardedPubSub(m.pubSubShards[key.shardIdx].shard) {
 			key.partition = m.partition(ch)
 		}

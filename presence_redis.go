@@ -221,10 +221,16 @@ func (m *RedisPresenceManager) Close(_ context.Context) error {
 }
 
 func (m *RedisPresenceManager) getShard(channel string) *RedisShard {
+	return m.shards[m.shardIndex(channel)]
+}
+
+// shardIndex is the index of the Redis shard of the channel: its presence
+// keys, sweep index and join/leave PUB/SUB.
+func (m *RedisPresenceManager) shardIndex(channel string) int {
 	if !m.sharding {
-		return m.shards[0]
+		return 0
 	}
-	return m.shards[consistentIndex(channel, len(m.shards))]
+	return consistentIndex(channel, len(m.shards))
 }
 
 // AddPresence - see PresenceManager interface description.
