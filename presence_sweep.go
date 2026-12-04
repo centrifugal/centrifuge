@@ -45,10 +45,17 @@ const (
 
 // sweepEnabled reports whether the shard has the sweep (see above).
 func (m *RedisPresenceManager) sweepEnabled(s *RedisShard) bool {
-	if m.config.sweepInterval < 0 {
+	return redisPresenceSweeps(s, m.config)
+}
+
+// redisPresenceSweeps tells whether a shard's presence is swept: it needs
+// the co-located sweep index, which a Redis Cluster only has with sharded
+// PUB/SUB partitions.
+func redisPresenceSweeps(s *RedisShard, config RedisPresenceManagerConfig) bool {
+	if config.sweepInterval < 0 {
 		return false
 	}
-	return !s.isCluster || m.useShardedPubSub(s)
+	return !s.isCluster || config.NumShardedPubSubPartitions > 0
 }
 
 // sweepKeyExpireSeconds is the expiry of a channel's presence keys with the

@@ -3,6 +3,7 @@
 package centrifuge
 
 import (
+	"context"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -89,6 +90,51 @@ func TestRedisPresencePages(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, res.Presence)
 			require.Empty(t, res.Cursor)
+		})
+	}
+}
+
+func evalRO(t *testing.T, s *RedisShard, src string, keys, args []string) error {
+	t.Helper()
+	cmd := s.client.B().EvalRo().Script(src).Numkeys(int64(len(keys))).Key(keys...).Arg(args...).Build()
+	return s.client.Do(context.Background(), cmd).Error()
+}
+
+// With the sweep every read script is read-only, so ReadFromReplica works
+// without hash field TTL: EVAL_RO refuses a script which writes, as a replica
+// does. Without the sweep a full read removes expired entries.
+func TestRedisPresenceReadsReadOnly(t *testing.T) {
+	t.Parallel()
+	cases := append([]redisJoinLeaveCase{}, redisSweepCases...)
+	cases = append(cases, redisJoinLeaveCase{name: "cluster_no_sweep", cluster: true})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var clock atomic.Int64
+			clock.Store(time.Now().Unix())
+			pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, &clock)
+			const ch = "room"
+			for i := 0; i < 5; i++ {
+				id := "c" + strconv.Itoa(i)
+				_, err := pm.AddPresence(ch, id, &ClientInfo{ClientID: id, UserID: "u" + strconv.Itoa(i)}, AddPresenceOptions{EmitJoin: true})
+				require.NoError(t, err)
+			}
+			clock.Add(11) // all expired, none swept.
+			s := pm.getShard(ch)
+
+			keys, args, err := pm.presenceScriptKeysArgs(s, ch)
+			require.NoError(t, err)
+			fullErr := evalRO(t, s, presenceScriptSource, keys, args)
+			if !pm.sweepEnabled(s) {
+				require.ErrorContains(t, fullErr, "Write commands are not allowed from read-only scripts", "a full read without the sweep removes expired entries")
+				return
+			}
+			require.NoError(t, fullErr)
+			keys, args, err = pm.presenceStatsScriptKeysArgs(s, ch)
+			require.NoError(t, err)
+			require.NoError(t, evalRO(t, s, presenceStatsScriptSource, keys, args))
+			keys, args = pm.presencePageScriptKeysArgs(s, ch, PresenceOptions{Limit: 2})
+			require.NoError(t, evalRO(t, s, presencePageScriptSource, keys, args))
 		})
 	}
 }

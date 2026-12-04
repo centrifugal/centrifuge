@@ -82,6 +82,8 @@ type RedisPresenceManagerConfig struct {
 	// ReadFromReplica enables reading presence information from replica Redis servers.
 	// This only works in Redis Cluster and Sentinel setups and requires replica client
 	// to be initialized in each RedisShard using RedisShardConfig.ReplicaClientEnabled.
+	// In Redis Cluster without NumShardedPubSubPartitions it also requires
+	// UseHashFieldTTL: there reads remove expired entries themselves.
 	ReadFromReplica bool
 
 	// LoadSHA1 enables loading SHA1 from Redis via SCRIPT LOAD instead of calculating
@@ -167,7 +169,14 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 	}
 
 	if config.ReadFromReplica && !config.UseHashFieldTTL {
-		return nil, errors.New("presence: ReadFromReplica requires UseHashFieldTTL to be enabled")
+		// Replicas take read-only scripts. Reads are read-only with the sweep
+		// (it removes expired entries) or with hash field TTL (Redis does);
+		// without both, a read removes expired entries itself.
+		for _, s := range config.Shards {
+			if !redisPresenceSweeps(s, config) {
+				return nil, errors.New("presence: ReadFromReplica requires UseHashFieldTTL in Redis Cluster without NumShardedPubSubPartitions")
+			}
+		}
 	}
 
 	if config.ReadFromReplica {

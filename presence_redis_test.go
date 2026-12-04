@@ -611,13 +611,25 @@ func TestNewRedisPresenceManagerErrors(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no Redis shards")
 
-	// ReadFromReplica requires UseHashFieldTTL.
+	// ReadFromReplica requires UseHashFieldTTL in a Cluster without partitions
+	// (no sweep there: reads remove expired entries).
 	_, err = NewRedisPresenceManager(node, RedisPresenceManagerConfig{
-		Shards:          []*RedisShard{{}},
+		Shards:          []*RedisShard{{isCluster: true}},
 		ReadFromReplica: true,
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "UseHashFieldTTL")
+
+	// With the sweep reads are read-only: no UseHashFieldTTL needed, only the
+	// replica client.
+	for _, conf := range []RedisPresenceManagerConfig{
+		{Shards: []*RedisShard{{}}, ReadFromReplica: true},
+		{Shards: []*RedisShard{{isCluster: true}}, ReadFromReplica: true, NumShardedPubSubPartitions: 4},
+	} {
+		_, err = NewRedisPresenceManager(node, conf)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "replica client")
+	}
 
 	// ReadFromReplica with UseHashFieldTTL but no replica client initialized.
 	_, err = NewRedisPresenceManager(node, RedisPresenceManagerConfig{
