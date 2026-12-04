@@ -915,30 +915,50 @@ func (c *Client) removePresenceAndLeave(channel string, chCtx ChannelContext) {
 		if err != nil {
 			c.node.logger.log(newErrorLogEntry(err, "error removing channel presence", map[string]any{"channel": channel, "user": c.user, "client": c.uid, "error": err.Error()}))
 		}
-	} else if channelHasFlag(chCtx.flags, flagEmitPresence) {
-		err := c.node.removePresence(channel, c.uid, c.user)
-		if err != nil {
-			c.node.logger.log(newErrorLogEntry(err, "error removing channel presence", map[string]any{"channel": channel, "user": c.user, "client": c.uid, "error": err.Error()}))
-		}
 	}
-	if channelHasFlag(chCtx.flags, flagEmitJoinLeave) {
-		c.mu.RLock()
-		connInfo := c.info
-		c.mu.RUnlock()
-		_ = c.node.publishLeave(channel, &ClientInfo{
-			ClientID: c.uid,
-			UserID:   c.user,
-			ConnInfo: connInfo,
-			ChanInfo: chCtx.info,
-		})
+	c.removeNodePresence(channel, chCtx.flags, chCtx.info, channelHasFlag(chCtx.flags, flagEmitJoinLeave))
+}
+
+// removeNodePresence removes the node presence of a subscription with these
+// flags and, with emitLeave, publishes its leave: decided by the
+// PresenceManager together with the removal (only if the client was present),
+// or unconditionally for join/leave without presence.
+func (c *Client) removeNodePresence(channel string, flags uint16, chanInfo []byte, emitLeave bool) {
+	hasPresence := channelHasFlag(flags, flagEmitPresence)
+	emitLeave = emitLeave && channelHasFlag(flags, flagEmitJoinLeave)
+	if !hasPresence && !emitLeave {
+		return
+	}
+	c.mu.RLock()
+	connInfo := c.info
+	c.mu.RUnlock()
+	err := c.node.removePresence(channel, &ClientInfo{
+		ClientID: c.uid,
+		UserID:   c.user,
+		ConnInfo: connInfo,
+		ChanInfo: chanInfo,
+	}, RemovePresenceOptions{EmitLeave: emitLeave, SkipStore: !hasPresence})
+	if err != nil {
+		c.node.logger.log(newErrorLogEntry(err, "error removing channel presence", map[string]any{"channel": channel, "user": c.user, "client": c.uid, "error": err.Error()}))
 	}
 }
 
 // publishJoinAndPresence publishes join notification and sets up map presence
 // for a channel after subscribe. Must be called with non-nil clientInfo.
+//
+// With presence, the join is published by the presence add: a subscription
+// with presence and join/leave adds its presence here, after the commit, so
+// the join reaches its own client too (the hub skips subscriptions not yet
+// committed). A failed add closes the client, as a failed presence add before
+// the commit fails the subscribe.
 func (c *Client) publishJoinAndPresence(channel string, chCtx ChannelContext, clientInfo *ClientInfo) {
 	if channelHasFlag(chCtx.flags, flagEmitJoinLeave) {
-		_ = c.node.publishJoin(channel, clientInfo)
+		hasPresence := channelHasFlag(chCtx.flags, flagEmitPresence)
+		err := c.node.addPresence(channel, clientInfo, AddPresenceOptions{EmitJoin: true, SkipStore: !hasPresence})
+		if err != nil && hasPresence {
+			c.node.logger.log(newErrorLogEntry(err, "error adding presence", map[string]any{"channel": channel, "user": c.user, "client": c.uid, "error": err.Error()}))
+			c.spawnCloseUnlessClosing(DisconnectServerError)
+		}
 	}
 	if chCtx.mapClientPresenceChannel != "" {
 		if err := c.addMapClientPresence(chCtx.mapClientPresenceChannel, clientInfo); err != nil {
@@ -987,7 +1007,9 @@ func (c *Client) updateChannelPresence(ch string, chCtx ChannelContext) (attempt
 	}
 
 	if channelHasFlag(chCtx.flags, flagEmitPresence) {
-		err := c.node.addPresence(ch, c.uid, info)
+		// With join/leave a client whose entry vanished (eviction) is added
+		// back with a join; a present one is touched silently.
+		err := c.node.addPresence(ch, info, AddPresenceOptions{EmitJoin: channelHasFlag(chCtx.flags, flagEmitJoinLeave)})
 		if err != nil {
 			return true, err
 		}
@@ -1209,10 +1231,10 @@ func (c *Client) compensateRacedPresenceAfterSubscribe(ch string, item ChannelCo
 // the channel can't add presence before it.
 func (c *Client) removeRacedPresence(ch string, chCtx ChannelContext, node, mapClient bool) {
 	if node {
-		if err := c.node.removePresence(ch, c.uid, c.user); err != nil {
-			c.node.logger.log(newErrorLogEntry(err, "error removing raced channel presence", map[string]any{
-				"channel": ch, "user": c.user, "client": c.uid, "error": err.Error()}))
-		}
+		// The tick's add may have published a join (the unsubscribe had
+		// removed the entry already): the removal publishes the matching
+		// leave, only if the entry is there.
+		c.removeNodePresence(ch, chCtx.flags, chCtx.info, true)
 	}
 	if mapClient {
 		if _, err := c.node.MapRemove(context.Background(), chCtx.mapClientPresenceChannel, c.uid, MapRemoveOptions{}); err != nil {
@@ -5004,7 +5026,9 @@ func (c *Client) removeSubscribePresence(channel string, flags uint16) {
 	if !channelHasFlag(flags, flagEmitPresence) {
 		return
 	}
-	if err := c.node.removePresence(channel, c.uid, c.user); err != nil {
+	// No leave: no join was published for this add.
+	err := c.node.removePresence(channel, &ClientInfo{ClientID: c.uid, UserID: c.user}, RemovePresenceOptions{})
+	if err != nil {
 		c.node.logger.log(newErrorLogEntry(err, "error removing presence on subscribe rollback", map[string]any{
 			"channel": channel, "user": c.user, "client": c.uid, "error": err.Error()}))
 	}
@@ -5241,7 +5265,7 @@ func (c *Client) subscribeCmd(req *protocol.SubscribeRequest, reply SubscribeRep
 		}
 	}
 	c.mu.Unlock()
-	sub := subInfo{client: c, deltaType: deltaTypeNone, useID: useID, subGen: subGen}
+	sub := subInfo{client: c, deltaType: deltaTypeNone, useID: useID, subGen: subGen, pushJoinLeave: reply.Options.PushJoinLeave}
 	if req.Tf != nil {
 		if !reply.Options.AllowTagsFilter {
 			c.node.logger.log(newLogEntry(LogLevelInfo, "tags filter not allowed", map[string]any{"channel": channel, "user": c.user, "client": c.uid}))
@@ -5330,8 +5354,10 @@ func (c *Client) subscribeCmd(req *protocol.SubscribeRequest, reply SubscribeRep
 		c.mu.Unlock()
 	}
 
-	if reply.Options.EmitPresence {
-		err = c.node.addPresence(channel, c.uid, info)
+	// With join/leave the presence is added after the commit, together with
+	// the join (see publishJoinAndPresence).
+	if reply.Options.EmitPresence && !reply.Options.EmitJoinLeave {
+		err = c.node.addPresence(channel, info, AddPresenceOptions{})
 		// Marked even on error: the add may have landed server-side before
 		// reporting failure, and removal is idempotent.
 		presenceAdded = true

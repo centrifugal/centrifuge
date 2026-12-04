@@ -882,6 +882,7 @@ func TestPositionTick_PositionCheckTimeAdvances(t *testing.T) {
 // RTT is atomic so a test can add latency only after the setup phase (each
 // subscribe with EmitPresence pays one AddPresence too).
 type slowPresenceManager struct {
+	noPresenceEvents
 	rttNanos atomic.Int64
 	calls    atomic.Int64
 }
@@ -902,14 +903,16 @@ func (m *slowPresenceManager) Presence(_ string) (map[string]*ClientInfo, error)
 func (m *slowPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
-func (m *slowPresenceManager) AddPresence(_ string, _ string, _ *ClientInfo) error {
+func (m *slowPresenceManager) AddPresence(_ string, _ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	m.calls.Add(1)
 	if rtt := m.rttNanos.Load(); rtt > 0 {
 		time.Sleep(time.Duration(rtt))
 	}
-	return nil
+	return AddPresenceResult{}, nil
 }
-func (m *slowPresenceManager) RemovePresence(_ string, _ string, _ string) error { return nil }
+func (m *slowPresenceManager) RemovePresence(_ string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+	return RemovePresenceResult{}, nil
+}
 
 func newSlowPresenceNode(t *testing.T, pm PresenceManager, presenceIvl time.Duration) *Node {
 	node, err := New(Config{
@@ -1040,6 +1043,7 @@ func TestPresenceLoop_BlocksClose(t *testing.T) {
 // re-added by a presence tick after close removed it) can be detected, and can
 // simulate PresenceManager latency.
 type trackingPresenceManager struct {
+	noPresenceEvents
 	mu      sync.Mutex
 	entries map[string]map[string]struct{} // channel -> clientID
 	rtt     time.Duration
@@ -1060,7 +1064,10 @@ func (m *trackingPresenceManager) Presence(_ string) (map[string]*ClientInfo, er
 func (m *trackingPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
-func (m *trackingPresenceManager) AddPresence(ch string, clientID string, _ *ClientInfo) error {
+func (m *trackingPresenceManager) AddPresence(ch string, clientID string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	if opts.SkipStore {
+		return AddPresenceResult{}, nil
+	}
 	if m.rtt > 0 {
 		time.Sleep(m.rtt)
 	}
@@ -1071,9 +1078,13 @@ func (m *trackingPresenceManager) AddPresence(ch string, clientID string, _ *Cli
 		m.entries[ch] = map[string]struct{}{}
 	}
 	m.entries[ch][clientID] = struct{}{}
-	return nil
+	return AddPresenceResult{}, nil
 }
-func (m *trackingPresenceManager) RemovePresence(ch string, clientID string, _ string) error {
+func (m *trackingPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+	if opts.SkipStore {
+		return RemovePresenceResult{}, nil
+	}
+	clientID := info.ClientID
 	m.removes.Add(1)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1083,7 +1094,7 @@ func (m *trackingPresenceManager) RemovePresence(ch string, clientID string, _ s
 			delete(m.entries, ch)
 		}
 	}
-	return nil
+	return RemovePresenceResult{}, nil
 }
 func (m *trackingPresenceManager) liveEntries() int {
 	m.mu.Lock()
@@ -3612,7 +3623,7 @@ func (t *countingTransport) Close(_ Disconnect) error { return nil }
 
 // noopPresenceManager is a PresenceManager whose operations do nothing, used by
 // presence-tick benchmarks that measure tick overhead independent of a backend.
-type noopPresenceManager struct{}
+type noopPresenceManager struct{ noPresenceEvents }
 
 func (m *noopPresenceManager) Presence(_ string) (map[string]*ClientInfo, error) {
 	return nil, nil
@@ -3620,8 +3631,12 @@ func (m *noopPresenceManager) Presence(_ string) (map[string]*ClientInfo, error)
 func (m *noopPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
-func (m *noopPresenceManager) AddPresence(_ string, _ string, _ *ClientInfo) error { return nil }
-func (m *noopPresenceManager) RemovePresence(_ string, _ string, _ string) error   { return nil }
+func (m *noopPresenceManager) AddPresence(_ string, _ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	return AddPresenceResult{}, nil
+}
+func (m *noopPresenceManager) RemovePresence(_ string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+	return RemovePresenceResult{}, nil
+}
 
 // ===========================================================================
 // writer_timermode_integrity_test.go
@@ -3959,12 +3974,12 @@ type blockingPresenceManager struct {
 	once    sync.Once
 }
 
-func (m *blockingPresenceManager) AddPresence(ch string, clientID string, info *ClientInfo) error {
+func (m *blockingPresenceManager) AddPresence(ch string, clientID string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	m.once.Do(func() {
 		close(m.entered)
 		<-m.release
 	})
-	return m.trackingPresenceManager.AddPresence(ch, clientID, info)
+	return m.trackingPresenceManager.AddPresence(ch, clientID, info, opts)
 }
 
 // TestSubscribeRollback_RemovesPresenceOnCloseDuringSubscribe guards the
@@ -4240,18 +4255,18 @@ type partialFailPresenceManager struct {
 	once    sync.Once
 }
 
-func (m *partialFailPresenceManager) AddPresence(ch string, clientID string, info *ClientInfo) error {
+func (m *partialFailPresenceManager) AddPresence(ch string, clientID string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if m.failing.Load() {
 		m.once.Do(func() {
 			close(m.entered)
 			<-m.release
 		})
 	}
-	_ = m.trackingPresenceManager.AddPresence(ch, clientID, info)
+	_, _ = m.trackingPresenceManager.AddPresence(ch, clientID, info, opts)
 	if m.failing.Load() {
-		return fmt.Errorf("partial presence failure")
+		return AddPresenceResult{}, fmt.Errorf("partial presence failure")
 	}
-	return nil
+	return AddPresenceResult{}, nil
 }
 
 // TestPresenceTick_CompensatesAfterPartialFailure pins the `attempted` return of
@@ -4531,6 +4546,7 @@ func TestMapCommit_InstallsOverOccupiedChannelSlot(t *testing.T) {
 // lets a test block exactly one AddPresence or RemovePresence call to hold the
 // connection's close path open at a chosen point.
 type gatedPresenceManager struct {
+	noPresenceEvents
 	mu      sync.Mutex
 	present map[string]map[string]bool
 
@@ -4568,7 +4584,10 @@ func (m *gatedPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
 
-func (m *gatedPresenceManager) AddPresence(ch string, clientID string, _ *ClientInfo) error {
+func (m *gatedPresenceManager) AddPresence(ch string, clientID string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	if opts.SkipStore {
+		return AddPresenceResult{}, nil
+	}
 	if m.addArmed.CompareAndSwap(true, false) {
 		m.addEntered <- ch
 		<-m.addRelease
@@ -4579,10 +4598,14 @@ func (m *gatedPresenceManager) AddPresence(ch string, clientID string, _ *Client
 		m.present[ch] = map[string]bool{}
 	}
 	m.present[ch][clientID] = true
-	return nil
+	return AddPresenceResult{}, nil
 }
 
-func (m *gatedPresenceManager) RemovePresence(ch string, clientID string, _ string) error {
+func (m *gatedPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+	if opts.SkipStore {
+		return RemovePresenceResult{}, nil
+	}
+	clientID := info.ClientID
 	if m.removeArmed.CompareAndSwap(true, false) {
 		m.removeEntered <- ch
 		<-m.removeRelease
@@ -4593,7 +4616,7 @@ func (m *gatedPresenceManager) RemovePresence(ch string, clientID string, _ stri
 	if len(m.present[ch]) == 0 {
 		delete(m.present, ch)
 	}
-	return nil
+	return RemovePresenceResult{}, nil
 }
 
 func (m *gatedPresenceManager) numPresent() int {

@@ -7,9 +7,14 @@
 -- ARGV[2] - user ID
 -- ARGV[3] - enable user mapping "0" or "1"
 -- ARGV[4] - use hash field TTL "0" or "1"
+-- ARGV[5] - emit leave "0" or "1"
+-- ARGV[6] - PUB/SUB channel for leave
+-- ARGV[7] - info payload for leave
+-- ARGV[8] - publish command: "publish" or "spublish"
+-- Returns 1 if leave was published, 0 otherwise.
 
 local clientExists = false
-if ARGV[3] ~= '0' then
+if ARGV[3] ~= '0' or ARGV[5] ~= '0' then
     -- Check if client ID exists in hash.
     clientExists = redis.call("hexists", KEYS[2], ARGV[1]) == 1
 end
@@ -30,3 +35,9 @@ if ARGV[3] ~= '0' and clientExists then
         redis.call("hdel", KEYS[4], ARGV[2])
     end
 end
+
+if ARGV[5] ~= '0' and clientExists then
+    redis.call(ARGV[8], ARGV[6], "l" .. ARGV[7])
+    return 1
+end
+return 0

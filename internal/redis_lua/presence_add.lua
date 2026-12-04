@@ -10,10 +10,14 @@
 -- ARGV[5] - user ID
 -- ARGV[6] - enable user mapping "0" or "1"
 -- ARGV[7] - use hash field TTL "0" or "1"
+-- ARGV[8] - emit join "0" or "1"
+-- ARGV[9] - PUB/SUB channel for join
+-- ARGV[10] - publish command: "publish" or "spublish"
+-- Returns 1 if join was published, 0 otherwise.
 
 -- Check if client ID is new.
 local isNewClient = false
-if ARGV[6] ~= '0' then
+if ARGV[6] ~= '0' or ARGV[8] ~= '0' then
     isNewClient = redis.call("hexists", KEYS[2], ARGV[3]) == 0
 end
 
@@ -40,3 +44,9 @@ if ARGV[6] ~= '0' then
         redis.call("hexpire", KEYS[4], ARGV[1], "FIELDS", "1", ARGV[5])
     end
 end
+
+if ARGV[8] ~= '0' and isNewClient then
+    redis.call(ARGV[10], ARGV[9], "j" .. ARGV[4])
+    return 1
+end
+return 0

@@ -9,6 +9,8 @@ import (
 // Centrifuge-based server without any external storage. All data managed inside process
 // memory.
 //
+// Join and leave messages are delivered to the local node only.
+//
 // With this PresenceManager you can only run single Centrifuge node. If you need to scale
 // you should consider using another PresenceManager implementation instead – for example
 // RedisPresenceManager.
@@ -17,10 +19,17 @@ import (
 // need maximum performance and not too many online clients. Consider configuring
 // your load balancer to have one backup Centrifuge node for HA in this case.
 type MemoryPresenceManager struct {
-	node        *Node
-	config      MemoryPresenceManagerConfig
-	presenceHub *presenceHub
+	node         *Node
+	config       MemoryPresenceManagerConfig
+	presenceHub  *presenceHub
+	eventHandler PresenceEventHandler
+	// emitLocks order join/leave of a channel as decided: a decision and the
+	// delivery of its join/leave happen under the channel's lock, so a leave
+	// decided after a join is never delivered before it.
+	emitLocks [numMemoryPresenceEmitLocks]sync.Mutex
 }
+
+const numMemoryPresenceEmitLocks = 64
 
 var _ PresenceManager = (*MemoryPresenceManager)(nil)
 
@@ -36,14 +45,54 @@ func NewMemoryPresenceManager(n *Node, c MemoryPresenceManagerConfig) (*MemoryPr
 	}, nil
 }
 
+// RegisterEventHandler - see PresenceManager interface description.
+func (m *MemoryPresenceManager) RegisterEventHandler(h PresenceEventHandler) error {
+	m.eventHandler = h
+	return nil
+}
+
+// Subscribe is noop here: join and leave are delivered locally.
+func (m *MemoryPresenceManager) Subscribe(_ ...string) error {
+	return nil
+}
+
+// Unsubscribe is noop here.
+func (m *MemoryPresenceManager) Unsubscribe(_ ...string) error {
+	return nil
+}
+
 // AddPresence - see PresenceManager interface description.
-func (m *MemoryPresenceManager) AddPresence(ch string, uid string, info *ClientInfo) error {
-	return m.presenceHub.add(ch, uid, info)
+func (m *MemoryPresenceManager) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	if opts.EmitJoin {
+		mu := &m.emitLocks[index(ch, numMemoryPresenceEmitLocks)]
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	isNew := true
+	if !opts.SkipStore {
+		isNew = m.presenceHub.add(ch, uid, info)
+	}
+	if !opts.EmitJoin || !isNew || m.eventHandler == nil {
+		return AddPresenceResult{}, nil
+	}
+	return AddPresenceResult{Joined: true}, m.eventHandler.HandleJoin(ch, info)
 }
 
 // RemovePresence - see PresenceManager interface description.
-func (m *MemoryPresenceManager) RemovePresence(ch string, clientID string, _ string) error {
-	return m.presenceHub.remove(ch, clientID)
+func (m *MemoryPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+	if opts.EmitLeave {
+		mu := &m.emitLocks[index(ch, numMemoryPresenceEmitLocks)]
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	existed := true
+	if !opts.SkipStore {
+		existed = m.presenceHub.remove(ch, info.ClientID)
+	}
+	if !opts.EmitLeave || !existed || m.eventHandler == nil {
+		return RemovePresenceResult{}, nil
+	}
+	return RemovePresenceResult{Left: true}, m.eventHandler.HandleLeave(ch, info)
 }
 
 // Presence - see PresenceManager interface description.
@@ -72,7 +121,8 @@ func newPresenceHub() *presenceHub {
 	}
 }
 
-func (h *presenceHub) add(ch string, uid string, info *ClientInfo) error {
+// add reports whether the client was not present.
+func (h *presenceHub) add(ch string, uid string, info *ClientInfo) bool {
 	h.Lock()
 	defer h.Unlock()
 
@@ -80,19 +130,21 @@ func (h *presenceHub) add(ch string, uid string, info *ClientInfo) error {
 	if !ok {
 		h.presence[ch] = make(map[string]*ClientInfo)
 	}
+	_, existed := h.presence[ch][uid]
 	h.presence[ch][uid] = info
-	return nil
+	return !existed
 }
 
-func (h *presenceHub) remove(ch string, uid string) error {
+// remove reports whether the client was present.
+func (h *presenceHub) remove(ch string, uid string) bool {
 	h.Lock()
 	defer h.Unlock()
 
 	if _, ok := h.presence[ch]; !ok {
-		return nil
+		return false
 	}
 	if _, ok := h.presence[ch][uid]; !ok {
-		return nil
+		return false
 	}
 
 	delete(h.presence[ch], uid)
@@ -102,7 +154,7 @@ func (h *presenceHub) remove(ch string, uid string) error {
 		delete(h.presence, ch)
 	}
 
-	return nil
+	return true
 }
 
 func (h *presenceHub) get(ch string) (map[string]*ClientInfo, error) {

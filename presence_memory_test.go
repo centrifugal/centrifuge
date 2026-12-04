@@ -2,6 +2,7 @@ package centrifuge
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,14 +23,92 @@ func TestNewMemoryPresenceManager_RemovePresence(t *testing.T) {
 	defer func() { _ = m.node.Shutdown(context.Background()) }()
 
 	require.NotEqual(t, nil, m.presenceHub)
-	require.NoError(t, m.AddPresence("channel", "uid", &ClientInfo{}))
+	_, err := m.AddPresence("channel", "uid", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
+	require.NoError(t, err)
 	p, err := m.Presence("channel")
 	require.NoError(t, err)
 	require.Equal(t, 1, len(p))
-	require.NoError(t, m.RemovePresence("channel", "uid", ""))
+	_, err = m.RemovePresence("channel", &ClientInfo{ClientID: "uid"}, RemovePresenceOptions{})
+	require.NoError(t, err)
 	p, err = m.Presence("channel")
 	require.NoError(t, err)
 	require.Equal(t, 0, len(p))
+}
+
+// recordingPresenceHandler records join/leave a PresenceManager delivers.
+type recordingPresenceHandler struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (h *recordingPresenceHandler) HandleJoin(ch string, info *ClientInfo) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.events = append(h.events, "join:"+ch+":"+info.ClientID)
+	return nil
+}
+
+func (h *recordingPresenceHandler) HandleLeave(ch string, info *ClientInfo) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.events = append(h.events, "leave:"+ch+":"+info.ClientID)
+	return nil
+}
+
+func (h *recordingPresenceHandler) get() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.events...)
+}
+
+func TestMemoryPresenceManager_JoinLeave(t *testing.T) {
+	t.Parallel()
+	m := testMemoryPresenceManager(t)
+	defer func() { _ = m.node.Shutdown(context.Background()) }()
+
+	// No handler yet: nothing delivered, nothing fails.
+	res, err := m.AddPresence("ch", "c0", &ClientInfo{ClientID: "c0"}, AddPresenceOptions{EmitJoin: true})
+	require.NoError(t, err)
+	require.False(t, res.Joined)
+
+	h := &recordingPresenceHandler{}
+	require.NoError(t, m.RegisterEventHandler(h))
+	info := &ClientInfo{ClientID: "c1", UserID: "u1"}
+
+	res, err = m.AddPresence("ch", "c1", info, AddPresenceOptions{EmitJoin: true})
+	require.NoError(t, err)
+	require.True(t, res.Joined)
+	// A touch of a present client publishes nothing.
+	res, err = m.AddPresence("ch", "c1", info, AddPresenceOptions{EmitJoin: true})
+	require.NoError(t, err)
+	require.False(t, res.Joined)
+	// Without EmitJoin nothing either.
+	_, err = m.AddPresence("ch", "c2", &ClientInfo{ClientID: "c2"}, AddPresenceOptions{})
+	require.NoError(t, err)
+
+	rres, err := m.RemovePresence("ch", info, RemovePresenceOptions{EmitLeave: true})
+	require.NoError(t, err)
+	require.True(t, rres.Left)
+	// Not present any more: no leave.
+	rres, err = m.RemovePresence("ch", info, RemovePresenceOptions{EmitLeave: true})
+	require.NoError(t, err)
+	require.False(t, rres.Left)
+
+	// Join/leave without presence: unconditional, nothing stored.
+	jo := &ClientInfo{ClientID: "j1"}
+	for i := 0; i < 2; i++ {
+		res, err = m.AddPresence("ch", "j1", jo, AddPresenceOptions{EmitJoin: true, SkipStore: true})
+		require.NoError(t, err)
+		require.True(t, res.Joined)
+	}
+	rres, err = m.RemovePresence("ch", jo, RemovePresenceOptions{EmitLeave: true, SkipStore: true})
+	require.NoError(t, err)
+	require.True(t, rres.Left)
+	p, err := m.Presence("ch")
+	require.NoError(t, err)
+	require.Len(t, p, 2) // c0, c2.
+
+	require.Equal(t, []string{"join:ch:c1", "leave:ch:c1", "join:ch:j1", "join:ch:j1", "leave:ch:j1"}, h.get())
 }
 
 func TestMemoryPresenceHub(t *testing.T) {
@@ -62,17 +141,14 @@ func TestMemoryPresenceHub(t *testing.T) {
 	require.Equal(t, 0, stats.NumClients)
 	require.Equal(t, 0, stats.NumUsers)
 
-	// remove non existing client ID must not fail.
-	err = h.remove(testCh1, "unknown_client_id")
-	require.NoError(t, err)
+	// remove non existing client ID.
+	require.False(t, h.remove(testCh1, "unknown_client_id"))
 
 	// valid remove.
-	err = h.remove(testCh1, uid)
-	require.NoError(t, err)
+	require.True(t, h.remove(testCh1, uid))
 
-	// remove non existing channel must not fail.
-	err = h.remove(testCh1, uid)
-	require.NoError(t, err)
+	// remove non existing channel.
+	require.False(t, h.remove(testCh1, uid))
 
 	require.Equal(t, 1, len(h.presence))
 	p, err := h.get(testCh1)
@@ -90,7 +166,7 @@ func BenchmarkMemoryAddPresence_OneChannel(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		err := e.AddPresence("channel", "uid", &ClientInfo{})
+		_, err := e.AddPresence("channel", "uid", &ClientInfo{}, AddPresenceOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -105,7 +181,7 @@ func BenchmarkMemoryAddPresence_OneChannel_Parallel(b *testing.B) {
 	b.SetParallelism(getBenchParallelism())
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			err := e.AddPresence("channel", "uid", &ClientInfo{})
+			_, err := e.AddPresence("channel", "uid", &ClientInfo{}, AddPresenceOptions{})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -117,7 +193,7 @@ func BenchmarkMemoryPresence_OneChannel(b *testing.B) {
 	e := testMemoryPresenceManager(b)
 	defer func() { _ = e.node.Shutdown(context.Background()) }()
 
-	_ = e.AddPresence("channel", "uid", &ClientInfo{})
+	_, _ = e.AddPresence("channel", "uid", &ClientInfo{}, AddPresenceOptions{})
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_, err := e.Presence("channel")
@@ -131,7 +207,7 @@ func BenchmarkMemoryPresence_OneChannel_Parallel(b *testing.B) {
 	e := testMemoryPresenceManager(b)
 	defer func() { _ = e.node.Shutdown(context.Background()) }()
 
-	_ = e.AddPresence("channel", "uid", &ClientInfo{})
+	_, _ = e.AddPresence("channel", "uid", &ClientInfo{}, AddPresenceOptions{})
 	b.SetParallelism(getBenchParallelism())
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {

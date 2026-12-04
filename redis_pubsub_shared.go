@@ -161,10 +161,11 @@ func publishResubscribed(
 }
 
 // pubSubCallbacks carries the type-varying behavior as function pointers.
-// Both RedisBroker and RedisMapBroker provide their own callbacks.
+// RedisBroker, RedisMapBroker and RedisPresenceManager provide their own callbacks.
 type pubSubCallbacks struct {
-	// handleMessage processes a message received from PUB/SUB.
-	handleMessage func(isCluster bool, handler BrokerEventHandler, ch string, data []byte) error
+	// handleMessage processes a message received from PUB/SUB. It carries
+	// the owner's event handler.
+	handleMessage func(isCluster bool, ch string, data []byte) error
 	// shardChannelID returns the shard channel ID for a given cluster shard index and pub/sub shard index.
 	shardChannelID func(clusterIdx, psIdx int, useShardedPubSub bool) string
 	// messageChannelID returns the pub/sub channel name for a given user channel.
@@ -194,7 +195,8 @@ func logResubscribed(node *Node, numChannels int, elapsed time.Duration, logFiel
 	node.logger.log(newLogEntry(LogLevelDebug, "resubscribed to channels", combinedLogFields))
 }
 
-// runPubSubLoop is the unified PUB/SUB loop used by both RedisBroker and RedisMapBroker.
+// runPubSubLoop is the unified PUB/SUB loop used by RedisBroker, RedisMapBroker
+// and RedisPresenceManager.
 // It handles connection setup, message processing, resubscription, and error handling.
 func runPubSubLoop(
 	shard *RedisShard,
@@ -211,7 +213,6 @@ func runPubSubLoop(
 	probeState *pubSubProbeState,
 	numProcessors, numResubscribeShards, numSubscribeShards, numPartitions int,
 	logFields map[string]any,
-	eventHandler BrokerEventHandler,
 	clusterShardIndex, psShardIndex int,
 	useShardedPubSub bool,
 	startOnce func(error),
@@ -253,7 +254,7 @@ func runPubSubLoop(
 	for i := range processors {
 		processors[i] = newPubSubQueue(budget)
 		go processors[i].run(func(channel string, data []byte) {
-			err := cb.handleMessage(shard.isCluster, eventHandler, channel, data)
+			err := cb.handleMessage(shard.isCluster, channel, data)
 			if err != nil {
 				psm.incErrors(name, "handle_client_message")
 				node.logger.log(newErrorLogEntry(err, "error handling client message", logFields))

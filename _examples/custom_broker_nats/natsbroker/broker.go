@@ -105,7 +105,9 @@ func (b *NatsBroker) Close(_ context.Context) error {
 type pushType int
 
 const (
-	pubPushType   pushType = 0
+	pubPushType pushType = 0
+	// Join and leave are published by NatsPresenceManager, with the same
+	// encoding, on its own subjects.
 	joinPushType  pushType = 1
 	leavePushType pushType = 2
 )
@@ -135,38 +137,6 @@ func (b *NatsBroker) Publish(ch string, data []byte, opts centrifuge.PublishOpti
 	return centrifuge.PublishResult{}, b.nc.Publish(string(b.clientChannel(ch)), byteMessage)
 }
 
-// PublishJoin - see centrifuge.Broker interface description.
-func (b *NatsBroker) PublishJoin(ch string, info *centrifuge.ClientInfo) error {
-	data, err := json.Marshal(info)
-	if err != nil {
-		return err
-	}
-	byteMessage, err := json.Marshal(push{
-		Type: joinPushType,
-		Data: data,
-	})
-	if err != nil {
-		return err
-	}
-	return b.nc.Publish(string(b.clientChannel(ch)), byteMessage)
-}
-
-// PublishLeave - see centrifuge.Broker interface description.
-func (b *NatsBroker) PublishLeave(ch string, info *centrifuge.ClientInfo) error {
-	data, err := json.Marshal(info)
-	if err != nil {
-		return err
-	}
-	byteMessage, err := json.Marshal(push{
-		Type: leavePushType,
-		Data: data,
-	})
-	if err != nil {
-		return err
-	}
-	return b.nc.Publish(string(b.clientChannel(ch)), byteMessage)
-}
-
 // PublishControl - see centrifuge.Broker interface description.
 func (b *NatsBroker) PublishControl(data []byte, nodeID, _ string) error {
 	var channelID channelID
@@ -193,20 +163,6 @@ func (b *NatsBroker) handleClientMessage(subject string, data []byte) error {
 			return err
 		}
 		_ = b.eventHandler.HandlePublication(channel, &pub, centrifuge.StreamPosition{}, false, nil)
-	case joinPushType:
-		var info centrifuge.ClientInfo
-		err := json.Unmarshal(p.Data, &info)
-		if err != nil {
-			return err
-		}
-		_ = b.eventHandler.HandleJoin(channel, &info)
-	case leavePushType:
-		var info centrifuge.ClientInfo
-		err := json.Unmarshal(p.Data, &info)
-		if err != nil {
-			return err
-		}
-		_ = b.eventHandler.HandleLeave(channel, &info)
 	default:
 	}
 	return nil

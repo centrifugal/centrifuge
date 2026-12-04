@@ -8,8 +8,65 @@ type PresenceStats struct {
 	NumUsers int
 }
 
-// PresenceManager is responsible for channel presence management.
+// PresenceEventHandler handles join and leave messages a PresenceManager
+// receives for channels the node subscribed to (see PresenceManager.Subscribe).
+type PresenceEventHandler interface {
+	// HandleJoin to handle received Join messages.
+	HandleJoin(ch string, info *ClientInfo) error
+	// HandleLeave to handle received Leave messages.
+	HandleLeave(ch string, info *ClientInfo) error
+}
+
+// AddPresenceOptions define how AddPresence works.
+type AddPresenceOptions struct {
+	// EmitJoin publishes a join message to the channel when the client was
+	// not present in it: decided together with the presence update, so a
+	// periodic presence update of a present client publishes nothing.
+	EmitJoin bool
+	// SkipStore stores nothing: only the join is published, unconditionally
+	// (with EmitJoin). Used for channels with join/leave but without presence.
+	SkipStore bool
+}
+
+// AddPresenceResult is the result of AddPresence.
+type AddPresenceResult struct {
+	// Joined is true if a join message was published.
+	Joined bool
+}
+
+// RemovePresenceOptions define how RemovePresence works.
+type RemovePresenceOptions struct {
+	// EmitLeave publishes a leave message to the channel when the client was
+	// present in it, decided together with the removal.
+	EmitLeave bool
+	// SkipStore removes nothing: only the leave is published, unconditionally
+	// (with EmitLeave). Used for channels with join/leave but without presence.
+	SkipStore bool
+}
+
+// RemovePresenceResult is the result of RemovePresence.
+type RemovePresenceResult struct {
+	// Left is true if a leave message was published.
+	Left bool
+}
+
+// PresenceManager is responsible for channel presence management, and for
+// join/leave messages: it publishes them together with presence changes and
+// delivers those of channels the node subscribed to to the registered
+// PresenceEventHandler. Join/leave are delivered at most once, and in no
+// order relative to channel publications.
 type PresenceManager interface {
+	// RegisterEventHandler is called once on node start, before any Subscribe.
+	// The manager delivers join/leave messages it receives to the handler.
+	RegisterEventHandler(PresenceEventHandler) error
+	// Subscribe node on channels to receive their join/leave messages. Called
+	// for channels with a local subscriber which wants join/leave pushes.
+	// Subscribe and Unsubscribe of the same channel are never called
+	// concurrently: callers serialize them per channel.
+	Subscribe(channels ...string) error
+	// Unsubscribe node from channels to stop receiving their join/leave messages.
+	Unsubscribe(channels ...string) error
+
 	// Presence returns actual presence information for channel.
 	Presence(ch string) (map[string]*ClientInfo, error)
 	// PresenceStats returns short stats of current presence data
@@ -19,9 +76,11 @@ type PresenceManager interface {
 	// AddPresence sets or updates presence information in channel
 	// for connection with specified identifier. PresenceManager should
 	// have a property to expire client information that was not updated
-	// (touched) after some configured time interval.
-	AddPresence(ch string, clientID string, info *ClientInfo) error
-	// RemovePresence removes presence information for connection
-	// with specified client and user identifiers.
-	RemovePresence(ch string, clientID string, userID string) error
+	// (touched) after some configured time interval. See AddPresenceOptions
+	// for publishing a join.
+	AddPresence(ch string, clientID string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error)
+	// RemovePresence removes presence information of the connection
+	// info.ClientID (of user info.UserID). See RemovePresenceOptions for
+	// publishing a leave, which carries info.
+	RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error)
 }

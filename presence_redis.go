@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "embed"
@@ -29,6 +30,17 @@ type RedisPresenceManager struct {
 	remPresenceScript   *rueidis.Lua
 	presenceScript      *rueidis.Lua
 	presenceStatsScript *rueidis.Lua
+	publishScript       *rueidis.Lua
+
+	// Join/leave PUB/SUB, see presence_redis_pubsub.go.
+	pubSubShards []*presencePubSubShard
+	// partitionTags, when UsePrecomputedPartitionTags is on, see RedisBroker.
+	partitionTags []string
+	pubSubBudget  *pubSubBudget
+	eventPrefix   string
+	shardChannel  string
+	closeOnce     sync.Once
+	closeCh       chan struct{}
 }
 
 // RedisPresenceManagerConfig is a config for RedisPresenceManager.
@@ -70,6 +82,42 @@ type RedisPresenceManagerConfig struct {
 	// it on the client side. This is useful for FIPS compliance. It is always on
 	// in FIPS-only mode (GODEBUG=fips140=only), where SHA-1 can't be computed here.
 	LoadSHA1 bool
+
+	// Join/leave PUB/SUB options below mirror RedisBrokerConfig: the presence
+	// manager publishes and receives join/leave over its own PUB/SUB.
+
+	// Name of the presence manager, for observability purposes – i.e. becomes
+	// part of metrics/logs (broker_name label of the presence_manager PUB/SUB
+	// metrics). By default, empty string is used.
+	Name string
+
+	// SubscribeOnReplica allows subscribing to join/leave PUB/SUB on replica
+	// Redis nodes, see RedisBrokerConfig.SubscribeOnReplica.
+	SubscribeOnReplica bool
+
+	// NumShardedPubSubPartitions when greater than zero turns on sharded
+	// PUB/SUB in Redis Cluster, see RedisBrokerConfig.NumShardedPubSubPartitions.
+	// Join/leave are published with SPUBLISH to partition channels, and the
+	// presence keys of a channel carry the partition hash tag instead of the
+	// channel name, so the presence scripts publish within their slot.
+	//
+	// Note (!), that turning it on changes the names of presence keys in Redis
+	// Cluster: presence written before is not seen after the change.
+	NumShardedPubSubPartitions int
+
+	// UsePrecomputedPartitionTags, see RedisBrokerConfig.UsePrecomputedPartitionTags.
+	UsePrecomputedPartitionTags bool
+
+	// PubSubQueueMaxSize is the maximum size in bytes of join/leave messages
+	// received over PUB/SUB which wait to be processed, see
+	// RedisBrokerConfig.PubSubQueueMaxSize. Zero value means 64MB.
+	PubSubQueueMaxSize int
+
+	// Join/leave PUB/SUB tuning, internal (as in RedisBrokerConfig).
+	numSubscribeShards   int
+	numResubscribeShards int
+	numPubSubProcessors  int
+	pubSubProbeInterval  time.Duration
 }
 
 var (
@@ -84,6 +132,9 @@ var (
 
 	//go:embed internal/redis_lua/presence_stats_get.lua
 	presenceStatsScriptSource string
+
+	//go:embed internal/redis_lua/presence_publish.lua
+	presencePublishScriptSource string
 )
 
 // NewRedisPresenceManager creates new RedisPresenceManager.
@@ -133,11 +184,19 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 		remPresenceScript:   rueidis.NewLuaScript(remPresenceScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		presenceScript:      rueidis.NewLuaScript(presenceScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		presenceStatsScript: rueidis.NewLuaScript(presenceStatsScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
+		publishScript:       rueidis.NewLuaScript(presencePublishScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
+	}
+	if err := m.initPubSub(); err != nil {
+		return nil, err
 	}
 	return m, nil
 }
 
+// Close stops the join/leave PUB/SUB.
 func (m *RedisPresenceManager) Close(_ context.Context) error {
+	m.closeOnce.Do(func() {
+		close(m.closeCh)
+	})
 	return nil
 }
 
@@ -149,14 +208,31 @@ func (m *RedisPresenceManager) getShard(channel string) *RedisShard {
 }
 
 // AddPresence - see PresenceManager interface description.
-func (m *RedisPresenceManager) AddPresence(ch string, uid string, info *ClientInfo) error {
+func (m *RedisPresenceManager) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if err := m.checkChannel(ch); err != nil {
-		return err
+		return AddPresenceResult{}, err
 	}
-	return m.addPresence(m.getShard(ch), ch, uid, info)
+	s := m.getShard(ch)
+	if opts.SkipStore {
+		if !opts.EmitJoin {
+			return AddPresenceResult{}, nil
+		}
+		if err := m.publishEvent(s, ch, presenceJoinMessage, info); err != nil {
+			return AddPresenceResult{}, err
+		}
+		return AddPresenceResult{Joined: true}, nil
+	}
+	return m.addPresence(s, ch, uid, info, opts.EmitJoin)
 }
 
-func (m *RedisPresenceManager) addPresenceScriptKeysArgs(s *RedisShard, ch string, uid string, info *ClientInfo) ([]string, []string, error) {
+func boolArg(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+func (m *RedisPresenceManager) addPresenceScriptKeysArgs(s *RedisShard, ch string, uid string, info *ClientInfo, emitJoin bool) ([]string, []string, error) {
 	expire := int(m.config.PresenceTTL.Seconds())
 	infoBytes, err := infoToProto(info).MarshalCF()
 	if err != nil {
@@ -171,9 +247,14 @@ func (m *RedisPresenceManager) addPresenceScriptKeysArgs(s *RedisShard, ch strin
 
 	expireAt := time.Now().Unix() + int64(expire)
 	useUserMapping := m.useUserMappingArg(ch)
+	var eventChannel string
+	if emitJoin {
+		eventChannel = m.eventChannelID(s, ch)
+	}
 	args := []string{
 		strconv.Itoa(expire), strconv.FormatInt(expireAt, 10), uid,
 		convert.BytesToString(infoBytes), info.UserID, useUserMapping, m.useHashFieldTTLArg(),
+		boolArg(emitJoin), eventChannel, m.publishCommandArg(s),
 	}
 
 	return keys, args, nil
@@ -195,28 +276,42 @@ func (m *RedisPresenceManager) useHashFieldTTLArg() string {
 	return useHashFieldTTL
 }
 
-func (m *RedisPresenceManager) addPresence(s *RedisShard, ch string, uid string, info *ClientInfo) error {
-	keys, args, err := m.addPresenceScriptKeysArgs(s, ch, uid, info)
+func (m *RedisPresenceManager) addPresence(s *RedisShard, ch string, uid string, info *ClientInfo, emitJoin bool) (AddPresenceResult, error) {
+	keys, args, err := m.addPresenceScriptKeysArgs(s, ch, uid, info, emitJoin)
 	if err != nil {
-		return err
+		return AddPresenceResult{}, err
 	}
 	resp := m.addPresenceScript.Exec(context.Background(), s.client, keys, args)
 	s.noteError(resp.Error())
 	if rueidis.IsRedisNil(resp.Error()) {
-		return nil
+		return AddPresenceResult{}, nil
 	}
-	return resp.Error()
+	if resp.Error() != nil {
+		return AddPresenceResult{}, resp.Error()
+	}
+	joined, _ := resp.AsInt64()
+	return AddPresenceResult{Joined: joined == 1}, nil
 }
 
 // RemovePresence - see PresenceManager interface description.
-func (m *RedisPresenceManager) RemovePresence(ch string, clientID string, userID string) error {
+func (m *RedisPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if err := m.checkChannel(ch); err != nil {
-		return err
+		return RemovePresenceResult{}, err
 	}
-	return m.removePresence(m.getShard(ch), ch, clientID, userID)
+	s := m.getShard(ch)
+	if opts.SkipStore {
+		if !opts.EmitLeave {
+			return RemovePresenceResult{}, nil
+		}
+		if err := m.publishEvent(s, ch, presenceLeaveMessage, info); err != nil {
+			return RemovePresenceResult{}, err
+		}
+		return RemovePresenceResult{Left: true}, nil
+	}
+	return m.removePresence(s, ch, info, opts.EmitLeave)
 }
 
-func (m *RedisPresenceManager) removePresenceScriptKeysArgs(s *RedisShard, ch string, uid string, userID string) ([]string, []string, error) {
+func (m *RedisPresenceManager) removePresenceScriptKeysArgs(s *RedisShard, ch string, info *ClientInfo, emitLeave bool) ([]string, []string, error) {
 	setKey := m.presenceSetKey(s, ch)
 	hashKey := m.presenceHashKey(s, ch)
 	userSetKey := m.userSetKey(s, ch)
@@ -224,22 +319,35 @@ func (m *RedisPresenceManager) removePresenceScriptKeysArgs(s *RedisShard, ch st
 
 	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey)}
 
+	var eventChannel, infoPayload string
+	if emitLeave {
+		infoBytes, err := infoToProto(info).MarshalCF()
+		if err != nil {
+			return nil, nil, err
+		}
+		eventChannel = m.eventChannelID(s, ch)
+		infoPayload = convert.BytesToString(infoBytes)
+	}
 	useUserMapping := m.useUserMappingArg(ch)
-	args := []string{uid, userID, useUserMapping, m.useHashFieldTTLArg()}
+	args := []string{info.ClientID, info.UserID, useUserMapping, m.useHashFieldTTLArg(), boolArg(emitLeave), eventChannel, infoPayload, m.publishCommandArg(s)}
 	return keys, args, nil
 }
 
-func (m *RedisPresenceManager) removePresence(s *RedisShard, ch string, clientID string, userID string) error {
-	keys, args, err := m.removePresenceScriptKeysArgs(s, ch, clientID, userID)
+func (m *RedisPresenceManager) removePresence(s *RedisShard, ch string, info *ClientInfo, emitLeave bool) (RemovePresenceResult, error) {
+	keys, args, err := m.removePresenceScriptKeysArgs(s, ch, info, emitLeave)
 	if err != nil {
-		return err
+		return RemovePresenceResult{}, err
 	}
 	resp := m.remPresenceScript.Exec(context.Background(), s.client, keys, args)
 	s.noteError(resp.Error())
 	if rueidis.IsRedisNil(resp.Error()) {
-		return nil
+		return RemovePresenceResult{}, nil
 	}
-	return resp.Error()
+	if resp.Error() != nil {
+		return RemovePresenceResult{}, resp.Error()
+	}
+	left, _ := resp.AsInt64()
+	return RemovePresenceResult{Left: left == 1}, nil
 }
 
 // Presence - see PresenceManager interface description.
@@ -378,75 +486,58 @@ func (m *RedisPresenceManager) PresenceStats(ch string) (PresenceStats, error) {
 	}, nil
 }
 
-// checkChannel refuses a channel whose keys could not share a slot. Presence
-// keys are tagged by channel in any cluster - see errRedisUnsupportedChannel.
+// checkChannel refuses a channel whose keys could not share a slot. Only a
+// cluster without sharded PUB/SUB tags presence keys by channel - see
+// errRedisUnsupportedChannel; sharded PUB/SUB tags them by partition.
 func (m *RedisPresenceManager) checkChannel(ch string) error {
-	if m.getShard(ch).isCluster {
+	if s := m.getShard(ch); s.isCluster && !m.useShardedPubSub(s) {
 		return checkRedisChannelTag(ch)
 	}
 	return nil
 }
 
 func (m *RedisPresenceManager) presenceHashKey(s *RedisShard, ch string) channelID {
-	if !s.isCluster {
-		// Fast path: simple concatenation is optimal for non-cluster
-		return channelID(m.config.Prefix + ".presence.data." + ch)
-	}
-
-	// Cluster path: use builder to avoid multiple allocations
-	var builder strings.Builder
-	builder.Grow(len(m.config.Prefix) + 16 + 1 + len(ch) + 1)
-	builder.WriteString(m.config.Prefix)
-	builder.WriteString(".presence.data.{")
-	builder.WriteString(ch)
-	builder.WriteByte('}')
-	return channelID(builder.String())
+	return m.presenceKey(s, ch, ".presence.data.")
 }
 
 func (m *RedisPresenceManager) presenceSetKey(s *RedisShard, ch string) channelID {
-	if !s.isCluster {
-		// Fast path: simple concatenation is optimal for non-cluster
-		return channelID(m.config.Prefix + ".presence.expire." + ch)
-	}
-
-	// Cluster path: use builder to avoid multiple allocations
-	var builder strings.Builder
-	builder.Grow(len(m.config.Prefix) + 18 + 1 + len(ch) + 1)
-	builder.WriteString(m.config.Prefix)
-	builder.WriteString(".presence.expire.{")
-	builder.WriteString(ch)
-	builder.WriteByte('}')
-	return channelID(builder.String())
+	return m.presenceKey(s, ch, ".presence.expire.")
 }
 
 func (m *RedisPresenceManager) userSetKey(s *RedisShard, ch string) channelID {
-	if !s.isCluster {
-		// Fast path: simple concatenation is optimal for non-cluster
-		return channelID(m.config.Prefix + ".presence.user.expire." + ch)
-	}
-
-	// Cluster path: use builder to avoid multiple allocations
-	var builder strings.Builder
-	builder.Grow(len(m.config.Prefix) + 23 + 1 + len(ch) + 1)
-	builder.WriteString(m.config.Prefix)
-	builder.WriteString(".presence.user.expire.{")
-	builder.WriteString(ch)
-	builder.WriteByte('}')
-	return channelID(builder.String())
+	return m.presenceKey(s, ch, ".presence.user.expire.")
 }
 
 func (m *RedisPresenceManager) userHashKey(s *RedisShard, ch string) channelID {
-	if !s.isCluster {
-		// Fast path: simple concatenation is optimal for non-cluster
-		return channelID(m.config.Prefix + ".presence.user.clients." + ch)
-	}
+	return m.presenceKey(s, ch, ".presence.user.clients.")
+}
 
-	// Cluster path: use builder to avoid multiple allocations
-	var builder strings.Builder
-	builder.Grow(len(m.config.Prefix) + 24 + 1 + len(ch) + 1)
-	builder.WriteString(m.config.Prefix)
-	builder.WriteString(".presence.user.clients.{")
-	builder.WriteString(ch)
-	builder.WriteByte('}')
-	return channelID(builder.String())
+// presenceKey names a presence key of the channel:
+//   - standalone: prefix + infix + ch
+//   - cluster: prefix + infix + "{" + ch + "}", tagged by channel
+//   - cluster with sharded PUB/SUB: prefix + infix + "{" + partition tag + "}." + ch,
+//     in the slot of the channel's join/leave PUB/SUB channel.
+func (m *RedisPresenceManager) presenceKey(s *RedisShard, ch string, infix string) channelID {
+	if !s.isCluster {
+		return channelID(m.config.Prefix + infix + ch)
+	}
+	var b strings.Builder
+	if m.useShardedPubSub(s) {
+		tag := m.pubSubPartitionHashTag(m.partition(ch))
+		b.Grow(len(m.config.Prefix) + len(infix) + len(tag) + 3 + len(ch))
+		b.WriteString(m.config.Prefix)
+		b.WriteString(infix)
+		b.WriteByte('{')
+		b.WriteString(tag)
+		b.WriteString("}.")
+		b.WriteString(ch)
+		return channelID(b.String())
+	}
+	b.Grow(len(m.config.Prefix) + len(infix) + len(ch) + 2)
+	b.WriteString(m.config.Prefix)
+	b.WriteString(infix)
+	b.WriteByte('{')
+	b.WriteString(ch)
+	b.WriteByte('}')
+	return channelID(b.String())
 }

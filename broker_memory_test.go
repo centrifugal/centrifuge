@@ -63,12 +63,6 @@ func TestMemoryBrokerPublishHistory(t *testing.T) {
 	_, err := e.Publish("channel", testPublicationData(), PublishOptions{})
 	require.NoError(t, err)
 
-	err = e.PublishJoin("channel", &ClientInfo{})
-	require.NoError(t, err)
-
-	err = e.PublishLeave("channel", &ClientInfo{})
-	require.NoError(t, err)
-
 	pub := newTestPublication()
 
 	// test adding history.

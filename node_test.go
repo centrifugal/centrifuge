@@ -50,15 +50,11 @@ type TestBroker struct {
 	errorOnSubscribe      bool
 	errorOnUnsubscribe    bool
 	errorOnPublish        bool
-	errorOnPublishJoin    bool
-	errorOnPublishLeave   bool
 	errorOnPublishControl bool
 	errorOnHistory        bool
 	errorOnRemoveHistory  bool
 
 	publishCount        int32
-	publishJoinCount    int32
-	publishLeaveCount   int32
 	publishControlCount int32
 
 	historyFunc func(_ string, _ HistoryOptions) ([]*Publication, StreamPosition, error)
@@ -81,22 +77,6 @@ func (e *TestBroker) Publish(_ string, _ []byte, _ PublishOptions) (PublishResul
 		return PublishResult{}, errors.New("boom")
 	}
 	return PublishResult{}, nil
-}
-
-func (e *TestBroker) PublishJoin(_ string, _ *ClientInfo) error {
-	atomic.AddInt32(&e.publishJoinCount, 1)
-	if e.errorOnPublishJoin {
-		return errors.New("boom")
-	}
-	return nil
-}
-
-func (e *TestBroker) PublishLeave(_ string, _ *ClientInfo) error {
-	atomic.AddInt32(&e.publishLeaveCount, 1)
-	if e.errorOnPublishLeave {
-		return errors.New("boom")
-	}
-	return nil
 }
 
 func (e *TestBroker) PublishControl(_ []byte, _, _ string) error {
@@ -143,24 +123,39 @@ type TestPresenceManager struct {
 	errorOnPresenceStats  bool
 	errorOnAddPresence    bool
 	errorOnRemovePresence bool
+
+	joinCount  int32
+	leaveCount int32
 }
 
 func NewTestPresenceManager() *TestPresenceManager {
 	return &TestPresenceManager{}
 }
 
-func (e *TestPresenceManager) AddPresence(_ string, _ string, _ *ClientInfo) error {
+func (e *TestPresenceManager) RegisterEventHandler(_ PresenceEventHandler) error { return nil }
+func (e *TestPresenceManager) Subscribe(_ ...string) error                       { return nil }
+func (e *TestPresenceManager) Unsubscribe(_ ...string) error                     { return nil }
+
+// AddPresence counts every EmitJoin as a published join.
+func (e *TestPresenceManager) AddPresence(_ string, _ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if e.errorOnAddPresence {
-		return errors.New("boom")
+		return AddPresenceResult{}, errors.New("boom")
 	}
-	return nil
+	if opts.EmitJoin {
+		atomic.AddInt32(&e.joinCount, 1)
+	}
+	return AddPresenceResult{Joined: opts.EmitJoin}, nil
 }
 
-func (e *TestPresenceManager) RemovePresence(_ string, _ string, _ string) error {
+// RemovePresence counts every EmitLeave as a published leave.
+func (e *TestPresenceManager) RemovePresence(_ string, _ *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if e.errorOnRemovePresence {
-		return errors.New("boom")
+		return RemovePresenceResult{}, errors.New("boom")
 	}
-	return nil
+	if opts.EmitLeave {
+		atomic.AddInt32(&e.leaveCount, 1)
+	}
+	return RemovePresenceResult{Left: opts.EmitLeave}, nil
 }
 
 func (e *TestPresenceManager) Presence(_ string) (map[string]*ClientInfo, error) {
@@ -193,6 +188,18 @@ func nodeWithBroker(broker Broker) *Node {
 
 func nodeWithTestBroker() *Node {
 	return nodeWithBroker(NewTestBroker())
+}
+
+func nodeWithTestPresenceManager() *Node {
+	n, err := New(Config{})
+	if err != nil {
+		panic(err)
+	}
+	n.SetPresenceManager(NewTestPresenceManager())
+	if err := n.Run(); err != nil {
+		panic(err)
+	}
+	return n
 }
 
 func nodeWithTestController() *Node {
@@ -385,8 +392,8 @@ func TestNode_SetPresenceManager_NilPresenceManager(t *testing.T) {
 	t.Parallel()
 	n, _ := New(Config{})
 	n.SetPresenceManager(nil)
-	require.NoError(t, n.addPresence("test", "uid", &ClientInfo{}))
-	require.NoError(t, n.removePresence("test", "uid", ""))
+	require.NoError(t, n.addPresence("test", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{EmitJoin: true}))
+	require.NoError(t, n.removePresence("test", &ClientInfo{ClientID: "uid"}, RemovePresenceOptions{EmitLeave: true}))
 	_, err := n.Presence("test")
 	require.Equal(t, ErrorNotAvailable, err)
 	_, err = n.PresenceStats("test")
@@ -580,40 +587,47 @@ func TestNode_pubDisconnect(t *testing.T) {
 
 func TestNode_publishJoin(t *testing.T) {
 	t.Parallel()
-	n := nodeWithTestBroker()
+	n := nodeWithTestPresenceManager()
 	defer func() { _ = n.Shutdown(context.Background()) }()
 
-	testBroker, _ := n.broker.(*TestBroker)
-	require.EqualValues(t, 0, testBroker.publishJoinCount)
+	pm, _ := n.presenceManager.(*TestPresenceManager)
+	require.EqualValues(t, 0, pm.joinCount)
 
-	// Publish without options.
-	err := n.publishJoin("test_channel", &ClientInfo{})
+	// Join of a channel without presence.
+	err := n.addPresence("test_channel", &ClientInfo{}, AddPresenceOptions{EmitJoin: true, SkipStore: true})
 	require.NoError(t, err)
-	require.EqualValues(t, 1, testBroker.publishJoinCount)
+	require.EqualValues(t, 1, pm.joinCount)
 
-	// Publish with default/correct options.
-	err = n.publishJoin("test_channel", &ClientInfo{})
+	// Join with presence.
+	err = n.addPresence("test_channel", &ClientInfo{}, AddPresenceOptions{EmitJoin: true})
 	require.NoError(t, err)
-	require.EqualValues(t, 2, testBroker.publishJoinCount)
+	require.EqualValues(t, 2, pm.joinCount)
+
+	// Presence update without join.
+	err = n.addPresence("test_channel", &ClientInfo{}, AddPresenceOptions{})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, pm.joinCount)
 }
 
 func TestNode_publishLeave(t *testing.T) {
 	t.Parallel()
-	n := nodeWithTestBroker()
+	n := nodeWithTestPresenceManager()
 	defer func() { _ = n.Shutdown(context.Background()) }()
 
-	testBroker, _ := n.broker.(*TestBroker)
-	require.EqualValues(t, 0, testBroker.publishLeaveCount)
+	pm, _ := n.presenceManager.(*TestPresenceManager)
+	require.EqualValues(t, 0, pm.leaveCount)
 
-	// Publish without options.
-	err := n.publishLeave("test_channel", &ClientInfo{})
+	err := n.removePresence("test_channel", &ClientInfo{}, RemovePresenceOptions{EmitLeave: true, SkipStore: true})
 	require.NoError(t, err)
-	require.EqualValues(t, 1, testBroker.publishLeaveCount)
+	require.EqualValues(t, 1, pm.leaveCount)
 
-	// Publish with default/correct options.
-	err = n.publishLeave("test_channel", &ClientInfo{})
+	err = n.removePresence("test_channel", &ClientInfo{}, RemovePresenceOptions{EmitLeave: true})
 	require.NoError(t, err)
-	require.EqualValues(t, 2, testBroker.publishLeaveCount)
+	require.EqualValues(t, 2, pm.leaveCount)
+
+	err = n.removePresence("test_channel", &ClientInfo{}, RemovePresenceOptions{})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, pm.leaveCount)
 }
 
 func TestNode_RemoveHistory(t *testing.T) {

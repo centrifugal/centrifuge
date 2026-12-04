@@ -112,7 +112,7 @@ func TestRedisPresenceManager(t *testing.T) {
 			defer stopRedisPresenceManager(pm)
 
 			// test adding presence
-			require.NoError(t, pm.AddPresence("channel", "uid", &ClientInfo{}))
+			require.NoError(t, testAddPresence(pm, "channel", "uid", &ClientInfo{}))
 
 			p, err := pm.Presence("channel")
 			require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestRedisPresenceManager(t *testing.T) {
 			require.Equal(t, 1, s.NumUsers)
 			require.Equal(t, 1, s.NumClients)
 
-			err = pm.RemovePresence("channel", "uid", "")
+			err = testRemovePresence(pm, "channel", "uid", "")
 			require.NoError(t, err)
 
 			p, err = pm.Presence("channel")
@@ -143,13 +143,13 @@ func TestRedisPresenceManagerWithUserMapping(t *testing.T) {
 			defer stopRedisPresenceManager(pm)
 
 			// adding presence for the first time.
-			require.NoError(t, pm.AddPresence("channel", "uid", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid", &ClientInfo{
 				ClientID: "uid",
 				UserID:   "1",
 			}))
 
 			// same conn, same user.
-			require.NoError(t, pm.AddPresence("channel", "uid", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid", &ClientInfo{
 				ClientID: "uid",
 				UserID:   "1",
 			}))
@@ -160,7 +160,7 @@ func TestRedisPresenceManagerWithUserMapping(t *testing.T) {
 			require.Equal(t, 1, stats.NumUsers)
 
 			// same user, different conn
-			require.NoError(t, pm.AddPresence("channel", "uid-2", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid-2", &ClientInfo{
 				ClientID: "uid-2",
 				UserID:   "1",
 			}))
@@ -171,7 +171,7 @@ func TestRedisPresenceManagerWithUserMapping(t *testing.T) {
 			require.Equal(t, 1, stats.NumUsers)
 
 			// different user, different conn
-			require.NoError(t, pm.AddPresence("channel", "uid-3", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid-3", &ClientInfo{
 				ClientID: "uid-3",
 				UserID:   "2",
 			}))
@@ -181,7 +181,7 @@ func TestRedisPresenceManagerWithUserMapping(t *testing.T) {
 			require.Equal(t, 3, stats.NumClients)
 			require.Equal(t, 2, stats.NumUsers)
 
-			err = pm.RemovePresence("channel", "uid", "1")
+			err = testRemovePresence(pm, "channel", "uid", "1")
 			require.NoError(t, err)
 
 			stats, err = pm.PresenceStats("channel")
@@ -189,7 +189,7 @@ func TestRedisPresenceManagerWithUserMapping(t *testing.T) {
 			require.Equal(t, 2, stats.NumClients)
 			require.Equal(t, 2, stats.NumUsers)
 
-			err = pm.RemovePresence("channel", "uid-2", "1")
+			err = testRemovePresence(pm, "channel", "uid-2", "1")
 			require.NoError(t, err)
 
 			stats, err = pm.PresenceStats("channel")
@@ -197,7 +197,7 @@ func TestRedisPresenceManagerWithUserMapping(t *testing.T) {
 			require.Equal(t, 1, stats.NumClients)
 			require.Equal(t, 1, stats.NumUsers)
 
-			err = pm.RemovePresence("channel", "uid-3", "2")
+			err = testRemovePresence(pm, "channel", "uid-3", "2")
 			require.NoError(t, err)
 
 			stats, err = pm.PresenceStats("channel")
@@ -246,13 +246,13 @@ func TestRedisPresenceManagerWithHashFieldTTL(t *testing.T) {
 				defer stopRedisPresenceManager(pm)
 
 				// adding presence for the first time.
-				require.NoError(t, pm.AddPresence("channel", "uid", &ClientInfo{
+				require.NoError(t, testAddPresence(pm, "channel", "uid", &ClientInfo{
 					ClientID: "uid",
 					UserID:   "1",
 				}))
 
 				// same conn, same user.
-				require.NoError(t, pm.AddPresence("channel", "uid", &ClientInfo{
+				require.NoError(t, testAddPresence(pm, "channel", "uid", &ClientInfo{
 					ClientID: "uid",
 					UserID:   "1",
 				}))
@@ -263,7 +263,7 @@ func TestRedisPresenceManagerWithHashFieldTTL(t *testing.T) {
 				require.Equal(t, 1, stats.NumUsers)
 
 				// same user, different conn
-				require.NoError(t, pm.AddPresence("channel", "uid-2", &ClientInfo{
+				require.NoError(t, testAddPresence(pm, "channel", "uid-2", &ClientInfo{
 					ClientID: "uid-2",
 					UserID:   "1",
 				}))
@@ -274,7 +274,7 @@ func TestRedisPresenceManagerWithHashFieldTTL(t *testing.T) {
 				require.Equal(t, 1, stats.NumUsers)
 
 				// different user, different conn
-				require.NoError(t, pm.AddPresence("channel", "uid-3", &ClientInfo{
+				require.NoError(t, testAddPresence(pm, "channel", "uid-3", &ClientInfo{
 					ClientID: "uid-3",
 					UserID:   "2",
 				}))
@@ -284,7 +284,7 @@ func TestRedisPresenceManagerWithHashFieldTTL(t *testing.T) {
 				require.Equal(t, 3, stats.NumClients)
 				require.Equal(t, 2, stats.NumUsers)
 
-				err = pm.RemovePresence("channel", "uid", "1")
+				err = testRemovePresence(pm, "channel", "uid", "1")
 				require.NoError(t, err)
 
 				stats, err = pm.PresenceStats("channel")
@@ -292,7 +292,7 @@ func TestRedisPresenceManagerWithHashFieldTTL(t *testing.T) {
 				require.Equal(t, 2, stats.NumClients)
 				require.Equal(t, 2, stats.NumUsers)
 
-				err = pm.RemovePresence("channel", "uid-2", "1")
+				err = testRemovePresence(pm, "channel", "uid-2", "1")
 				require.NoError(t, err)
 
 				stats, err = pm.PresenceStats("channel")
@@ -300,7 +300,7 @@ func TestRedisPresenceManagerWithHashFieldTTL(t *testing.T) {
 				require.Equal(t, 1, stats.NumClients)
 				require.Equal(t, 1, stats.NumUsers)
 
-				err = pm.RemovePresence("channel", "uid-3", "2")
+				err = testRemovePresence(pm, "channel", "uid-3", "2")
 				require.NoError(t, err)
 
 				stats, err = pm.PresenceStats("channel")
@@ -324,27 +324,27 @@ func TestRedisPresenceManagerWithUserMappingExpire(t *testing.T) {
 			defer stopRedisPresenceManager(pm)
 
 			// adding presence for the first time.
-			require.NoError(t, pm.AddPresence("channel", "uid", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid", &ClientInfo{
 				ClientID: "uid",
 				UserID:   "1",
 			}))
 			// same user, different conn
-			require.NoError(t, pm.AddPresence("channel", "uid-2", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid-2", &ClientInfo{
 				ClientID: "uid-2",
 				UserID:   "1",
 			}))
 			// different user, different conn
-			require.NoError(t, pm.AddPresence("channel", "uid-3", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid-3", &ClientInfo{
 				ClientID: "uid-3",
 				UserID:   "2",
 			}))
 			// anonymous user, different conn
-			require.NoError(t, pm.AddPresence("channel", "uid-4", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid-4", &ClientInfo{
 				ClientID: "uid-4",
 				UserID:   "",
 			}))
 			// anonymous user, different conn
-			require.NoError(t, pm.AddPresence("channel", "uid-5", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid-5", &ClientInfo{
 				ClientID: "uid-5",
 				UserID:   "",
 			}))
@@ -362,7 +362,7 @@ func TestRedisPresenceManagerWithUserMappingExpire(t *testing.T) {
 					break LOOP
 				case <-time.After(500 * time.Millisecond):
 					// keep one entry.
-					require.NoError(t, pm.AddPresence("channel", "uid-2", &ClientInfo{
+					require.NoError(t, testAddPresence(pm, "channel", "uid-2", &ClientInfo{
 						ClientID: "uid-2",
 						UserID:   "1",
 					}))
@@ -402,13 +402,13 @@ func TestRedisPresenceManagerWithHashFieldTTLExpire(t *testing.T) {
 			defer func() { _ = node.Shutdown(context.Background()) }()
 			defer stopRedisPresenceManager(pm)
 
-			require.NoError(t, pm.AddPresence("channel", "uid", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid", &ClientInfo{
 				ClientID: "uid",
 				UserID:   "1",
 			}))
 			// Different user, different conn - never refreshed below, so it is the
 			// one that must disappear.
-			require.NoError(t, pm.AddPresence("channel", "uid-2", &ClientInfo{
+			require.NoError(t, testAddPresence(pm, "channel", "uid-2", &ClientInfo{
 				ClientID: "uid-2",
 				UserID:   "2",
 			}))
@@ -423,7 +423,7 @@ func TestRedisPresenceManagerWithHashFieldTTLExpire(t *testing.T) {
 			// would drop to zero.
 			for i := 0; i < 5; i++ {
 				time.Sleep(500 * time.Millisecond)
-				require.NoError(t, pm.AddPresence("channel", "uid", &ClientInfo{
+				require.NoError(t, testAddPresence(pm, "channel", "uid", &ClientInfo{
 					ClientID: "uid",
 					UserID:   "1",
 				}))
@@ -466,7 +466,7 @@ func BenchmarkRedisAddPresence_1Ch(b *testing.B) {
 			b.ResetTimer()
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
-					err := pm.AddPresence("channel", "uid", &ClientInfo{})
+					err := testAddPresence(pm, "channel", "uid", &ClientInfo{})
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -490,7 +490,7 @@ func BenchmarkRedisAddPresence_ManyCh(b *testing.B) {
 				for pb.Next() {
 					jj := atomic.AddInt32(&j, 1)
 					channel := "channel" + strconv.Itoa(int(jj)%benchmarkNumDifferentChannels)
-					err := pm.AddPresence(channel, "uid", &ClientInfo{})
+					err := testAddPresence(pm, channel, "uid", &ClientInfo{})
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -508,7 +508,7 @@ func BenchmarkRedisPresence_1Ch(b *testing.B) {
 			defer func() { _ = node.Shutdown(context.Background()) }()
 			defer stopRedisPresenceManager(pm)
 			b.SetParallelism(getBenchParallelism())
-			_ = pm.AddPresence("channel", "uid", &ClientInfo{})
+			_ = testAddPresence(pm, "channel", "uid", &ClientInfo{})
 			b.ResetTimer()
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
@@ -531,7 +531,7 @@ func BenchmarkRedisPresence_ManyCh(b *testing.B) {
 			defer stopRedisPresenceManager(pm)
 			b.SetParallelism(getBenchParallelism())
 			for i := 0; i < 1000; i++ {
-				_ = pm.AddPresence("channel", uuid.NewString(), &ClientInfo{
+				_ = testAddPresence(pm, "channel", uuid.NewString(), &ClientInfo{
 					ClientID: uuid.NewString(),
 					UserID:   uuid.NewString(),
 				})
@@ -574,7 +574,7 @@ func BenchmarkRedisPresenceStatsWithMapping(b *testing.B) {
 					}()
 					clientID := "uid" + strconv.Itoa(i)
 					userID := "user" + strconv.Itoa(i)
-					_ = pm.AddPresence("channel", "uid"+strconv.Itoa(i), &ClientInfo{
+					_ = testAddPresence(pm, "channel", "uid"+strconv.Itoa(i), &ClientInfo{
 						ClientID: clientID,
 						UserID:   userID,
 					})

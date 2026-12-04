@@ -63,10 +63,6 @@ type ClientInfo struct {
 type BrokerEventHandler interface {
 	// HandlePublication to handle received Publications.
 	HandlePublication(ch string, pub *Publication, sp StreamPosition, useDelta bool, prevPub *Publication) error
-	// HandleJoin to handle received Join messages.
-	HandleJoin(ch string, info *ClientInfo) error
-	// HandleLeave to handle received Leave messages.
-	HandleLeave(ch string, info *ClientInfo) error
 }
 
 // HistoryFilter allows filtering history according to fields set.
@@ -207,10 +203,6 @@ type Broker interface {
 	// PublishResult.Suppressed and PublishResult.SuppressReason indicate whether
 	// publication was suppressed and why (e.g. idempotency deduplication, version skip).
 	Publish(ch string, data []byte, opts PublishOptions) (PublishResult, error)
-	// PublishJoin publishes Join Push message into channel.
-	PublishJoin(ch string, info *ClientInfo) error
-	// PublishLeave publishes Leave Push message into channel.
-	PublishLeave(ch string, info *ClientInfo) error
 
 	// History used to extract Publications from history stream.
 	// Publications returned according to HistoryFilter which allows to set several
