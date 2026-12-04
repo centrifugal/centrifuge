@@ -152,6 +152,10 @@ func TestRedisPresenceManagerJoinLeave(t *testing.T) {
 				require.Equal(t, &ClientInfo{ClientID: "c3", UserID: "u3", ConnInfo: []byte("x")}, got)
 			}
 
+			// pm2 gets c3's too, maybe later than pm3: in a cluster without
+			// sharded PUB/SUB they may come through another node over the bus.
+			requireEvents(t, h2, "join:room:c1", "leave:room:c1", "join:room:j1", "leave:room:j1", "join:room:c3", "leave:room:c3")
+
 			// After Unsubscribe nothing arrives.
 			require.NoError(t, pm2.Unsubscribe(ch))
 			_, err = pm1.AddPresence(ch, "c4", &ClientInfo{ClientID: "c4"}, AddPresenceOptions{EmitJoin: true})
