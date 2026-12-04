@@ -907,6 +907,13 @@ func hasPresenceOrLeave(flags uint16) bool {
 // removePresenceAndLeave removes the presence of a subscription which ended and
 // publishes its leave.
 func (c *Client) removePresenceAndLeave(channel string, chCtx ChannelContext) {
+	c.removeChannelMapPresence(channel, chCtx)
+	c.removeNodePresence(channel, chCtx.flags, chCtx.info, channelHasFlag(chCtx.flags, flagEmitJoinLeave))
+}
+
+// removeChannelMapPresence removes the map presence of a subscription which
+// ended and runs its cleanup on unsubscribe.
+func (c *Client) removeChannelMapPresence(channel string, chCtx ChannelContext) {
 	hasMapPresenceOrCleanup := channelHasFlag(chCtx.flags, flagMapClientPresence) ||
 		channelHasFlag(chCtx.flags, flagMapUserPresence) ||
 		channelHasFlag(chCtx.flags, flagCleanupOnUnsubscribe)
@@ -916,7 +923,6 @@ func (c *Client) removePresenceAndLeave(channel string, chCtx ChannelContext) {
 			c.node.logger.log(newErrorLogEntry(err, "error removing channel presence", map[string]any{"channel": channel, "user": c.user, "client": c.uid, "error": err.Error()}))
 		}
 	}
-	c.removeNodePresence(channel, chCtx.flags, chCtx.info, channelHasFlag(chCtx.flags, flagEmitJoinLeave))
 }
 
 // removeNodePresence removes the node presence of a subscription with these

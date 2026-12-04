@@ -1651,14 +1651,20 @@ func (n *Node) removePresence(ch string, info *ClientInfo, opts RemovePresenceOp
 	if presenceManager == nil {
 		return nil
 	}
+	res, err := presenceManager.RemovePresence(ch, info, opts)
+	n.countPresenceRemove(ch, opts, res)
+	return err
+}
+
+// countPresenceRemove counts a presence removal of ch made with opts, whatever
+// its error: the action, and the leave it published.
+func (n *Node) countPresenceRemove(ch string, opts RemovePresenceOptions, res RemovePresenceResult) {
 	if !opts.SkipStore {
 		n.metrics.incActionCount("remove_presence", ch)
 	}
-	res, err := presenceManager.RemovePresence(ch, info, opts)
 	if res.Left {
 		n.metrics.incMessagesSent("leave", ch)
 	}
-	return err
 }
 
 var (
