@@ -3,6 +3,7 @@
 -- KEYS[2] - presence hash key
 -- KEYS[3] - per-user zset key
 -- KEYS[4] - per-user hash key
+-- KEYS[5] - join/leave mark key (see presence_add.lua)
 -- ARGV[1] - client ID
 -- ARGV[2] - user ID
 -- ARGV[3] - enable user mapping "0" or "1"
@@ -11,6 +12,7 @@
 -- ARGV[6] - PUB/SUB channel for leave
 -- ARGV[7] - info payload for leave
 -- ARGV[8] - publish command: "publish" or "spublish"
+-- ARGV[9] - sweep "0" or "1" (see presence_add.lua)
 -- Returns 1 if leave was published, 0 otherwise.
 
 local clientExists = false
@@ -22,6 +24,11 @@ end
 redis.call("hdel", KEYS[2], ARGV[1])
 if ARGV[4] == '0' then
     redis.call("zrem", KEYS[1], ARGV[1])
+    if ARGV[9] ~= '0' then
+        redis.call("srem", KEYS[5], ARGV[1])
+    end
+elseif ARGV[9] ~= '0' then
+    redis.call("zrem", KEYS[5], ARGV[1])
 end
 
 if ARGV[3] ~= '0' and clientExists then

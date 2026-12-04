@@ -265,6 +265,7 @@ func (m *RedisPresenceManager) RegisterEventHandler(h PresenceEventHandler) erro
 			}
 		}
 	}
+	m.startSweep()
 	return nil
 }
 

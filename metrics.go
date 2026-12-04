@@ -172,6 +172,8 @@ type metrics struct {
 	mapBrokerPubSub redisPubSubMetrics
 	// presencePubSub is for the PUB/SUB of RedisPresenceManager (join/leave).
 	presencePubSub redisPubSubMetrics
+	// presenceSweepLeaves counts leaves the presence expiry sweep published.
+	presenceSweepLeaves prometheus.Counter
 
 	// Shared poll metrics.
 	sharedPollCycleDurationHistogram     *prometheus.HistogramVec
@@ -1076,6 +1078,13 @@ func newMetricsRegistry(config MetricsConfig) (*metrics, error) {
 		}, []string{"broker_name", "channel_type", "pub_sub_processor"}),
 	}
 
+	m.presenceSweepLeaves = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: metricsNamespace,
+		Subsystem: "presence_manager",
+		Name:      "sweep_leaves_count",
+		Help:      "Number of leaves published for expired presence (clients whose presence was not removed, e.g. of a crashed node).",
+	})
+
 	// Register every collector before deriving anything from it: when a
 	// collector is already registered (a second Node in the same process),
 	// the registered one is used, so label observers and seeded series below
@@ -1131,6 +1140,7 @@ func newMetricsRegistry(config MetricsConfig) (*metrics, error) {
 		registerCollector(registerer, &m.presencePubSub.errors),
 		registerCollector(registerer, &m.presencePubSub.dropped),
 		registerCollector(registerer, &m.presencePubSub.buffered),
+		registerCollector(registerer, &m.presenceSweepLeaves),
 		registerCollector(registerer, &m.sharedPollCycleDurationHistogram),
 		registerCollector(registerer, &m.sharedPollCycleWorkDurationHistogram),
 		registerCollector(registerer, &m.sharedPollHandlerDurationHistogram),
@@ -1951,4 +1961,11 @@ func (m *metrics) incPotentialLostWritesEpochReset(brokerName, kind, detection s
 // may have lost writes.
 func (m *metrics) incPotentialLostWritesDetection(brokerName, reason string) {
 	m.redisPotentialLostWritesDetections.WithLabelValues(brokerName, reason).Inc()
+}
+
+func (m *metrics) addPresenceSweepLeaves(n int64) {
+	if m == nil || m.presenceSweepLeaves == nil {
+		return
+	}
+	m.presenceSweepLeaves.Add(float64(n))
 }

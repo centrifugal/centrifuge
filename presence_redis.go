@@ -31,6 +31,9 @@ type RedisPresenceManager struct {
 	presenceScript      *rueidis.Lua
 	presenceStatsScript *rueidis.Lua
 	publishScript       *rueidis.Lua
+	sweepScript         *rueidis.Lua
+	// now is time.Now, set by tests.
+	now func() time.Time
 
 	// Join/leave PUB/SUB, see presence_redis_pubsub.go.
 	pubSubShards []*presencePubSubShard
@@ -113,6 +116,13 @@ type RedisPresenceManagerConfig struct {
 	// RedisBrokerConfig.PubSubQueueMaxSize. Zero value means 64MB.
 	PubSubQueueMaxSize int
 
+	// sweepInterval is how often each node sweeps expired presence (see
+	// presence_sweep.go). Zero means defaultPresenceSweepInterval, negative
+	// disables the sweep (expired entries are then deleted by reads, as
+	// without the sweep). Not exported: the default is expected to work, the
+	// knob exists for tests.
+	sweepInterval time.Duration
+
 	// Join/leave PUB/SUB tuning, internal (as in RedisBrokerConfig).
 	numSubscribeShards   int
 	numResubscribeShards int
@@ -135,6 +145,9 @@ var (
 
 	//go:embed internal/redis_lua/presence_publish.lua
 	presencePublishScriptSource string
+
+	//go:embed internal/redis_lua/presence_sweep.lua
+	presenceSweepScriptSource string
 )
 
 // NewRedisPresenceManager creates new RedisPresenceManager.
@@ -185,6 +198,8 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 		presenceScript:      rueidis.NewLuaScript(presenceScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		presenceStatsScript: rueidis.NewLuaScript(presenceStatsScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		publishScript:       rueidis.NewLuaScript(presencePublishScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
+		sweepScript:         rueidis.NewLuaScript(presenceSweepScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
+		now:                 time.Now,
 	}
 	if err := m.initPubSub(); err != nil {
 		return nil, err
@@ -243,9 +258,9 @@ func (m *RedisPresenceManager) addPresenceScriptKeysArgs(s *RedisShard, ch strin
 	hashKey := m.presenceHashKey(s, ch)
 	userSetKey := m.userSetKey(s, ch)
 	userHashKey := m.userHashKey(s, ch)
-	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey)}
+	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey), string(m.markKey(s, ch)), m.sweepIndexKeyOrSlot(s, ch)}
 
-	expireAt := time.Now().Unix() + int64(expire)
+	expireAt := m.now().Unix() + int64(expire)
 	useUserMapping := m.useUserMappingArg(ch)
 	var eventChannel string
 	if emitJoin {
@@ -255,6 +270,7 @@ func (m *RedisPresenceManager) addPresenceScriptKeysArgs(s *RedisShard, ch strin
 		strconv.Itoa(expire), strconv.FormatInt(expireAt, 10), uid,
 		convert.BytesToString(infoBytes), info.UserID, useUserMapping, m.useHashFieldTTLArg(),
 		boolArg(emitJoin), eventChannel, m.publishCommandArg(s),
+		boolArg(m.sweepEnabled(s)), ch, strconv.Itoa(m.sweepKeyExpireSeconds()),
 	}
 
 	return keys, args, nil
@@ -317,7 +333,7 @@ func (m *RedisPresenceManager) removePresenceScriptKeysArgs(s *RedisShard, ch st
 	userSetKey := m.userSetKey(s, ch)
 	userHashKey := m.userHashKey(s, ch)
 
-	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey)}
+	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey), string(m.markKey(s, ch))}
 
 	var eventChannel, infoPayload string
 	if emitLeave {
@@ -329,7 +345,7 @@ func (m *RedisPresenceManager) removePresenceScriptKeysArgs(s *RedisShard, ch st
 		infoPayload = convert.BytesToString(infoBytes)
 	}
 	useUserMapping := m.useUserMappingArg(ch)
-	args := []string{info.ClientID, info.UserID, useUserMapping, m.useHashFieldTTLArg(), boolArg(emitLeave), eventChannel, infoPayload, m.publishCommandArg(s)}
+	args := []string{info.ClientID, info.UserID, useUserMapping, m.useHashFieldTTLArg(), boolArg(emitLeave), eventChannel, infoPayload, m.publishCommandArg(s), boolArg(m.sweepEnabled(s))}
 	return keys, args, nil
 }
 
@@ -361,10 +377,10 @@ func (m *RedisPresenceManager) Presence(ch string) (map[string]*ClientInfo, erro
 func (m *RedisPresenceManager) presenceScriptKeysArgs(s *RedisShard, ch string) ([]string, []string, error) {
 	setKey := m.presenceSetKey(s, ch)
 	hashKey := m.presenceHashKey(s, ch)
-	keys := []string{string(setKey), string(hashKey)}
+	keys := []string{string(setKey), string(hashKey), string(m.markKey(s, ch))}
 
-	now := int(time.Now().Unix())
-	args := []string{strconv.Itoa(now), m.useHashFieldTTLArg()}
+	now := int(m.now().Unix())
+	args := []string{strconv.Itoa(now), m.useHashFieldTTLArg(), boolArg(m.sweepEnabled(s))}
 
 	return keys, args, nil
 }
@@ -374,10 +390,10 @@ func (m *RedisPresenceManager) presenceStatsScriptKeysArgs(s *RedisShard, ch str
 	hashKey := m.presenceHashKey(s, ch)
 	userSetKey := m.userSetKey(s, ch)
 	userHashKey := m.userHashKey(s, ch)
-	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey)}
+	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey), string(m.markKey(s, ch))}
 
-	now := int(time.Now().Unix())
-	args := []string{strconv.Itoa(now), m.useHashFieldTTLArg()}
+	now := int(m.now().Unix())
+	args := []string{strconv.Itoa(now), m.useHashFieldTTLArg(), boolArg(m.sweepEnabled(s))}
 
 	return keys, args, nil
 }
@@ -510,6 +526,16 @@ func (m *RedisPresenceManager) userSetKey(s *RedisShard, ch string) channelID {
 
 func (m *RedisPresenceManager) userHashKey(s *RedisShard, ch string) channelID {
 	return m.presenceKey(s, ch, ".presence.user.clients.")
+}
+
+// markKey is the key of the channel's join/leave mark: the client IDs whose
+// entries get a leave when the sweep removes them (a set in zset mode, a zset
+// of their expiry in hash field TTL mode). Used with the sweep only.
+func (m *RedisPresenceManager) markKey(s *RedisShard, ch string) channelID {
+	if m.config.UseHashFieldTTL {
+		return m.presenceKey(s, ch, ".presence.jl.expire.")
+	}
+	return m.presenceKey(s, ch, ".presence.jl.")
 }
 
 // presenceKey names a presence key of the channel:
