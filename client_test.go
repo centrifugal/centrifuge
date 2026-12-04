@@ -9408,12 +9408,23 @@ func newHoldJoinNode(t *testing.T) (*Node, *holdJoinBroker) {
 // An unsubscribe which comes after the subscription went live but before its
 // join was published publishes the leave after the join, and removes the
 // presence and map client presence the subscribe added, for every way of
-// subscribing.
+// subscribing. A stream subscription with presence publishes its join with
+// the presence add before it goes live (see
+// TestJoinLeaveOrder_UnsubscribeDuringPresenceAdd): the stream cases here are
+// join/leave without presence, whose join comes after.
 func TestJoinLeaveOrder_UnsubscribeBeforeJoinPublished(t *testing.T) {
 	t.Parallel()
 
 	const channel = "join_leave_order"
-	options := SubscribeOptions{EmitJoinLeave: true, EmitPresence: true}
+	presenceOptions := SubscribeOptions{EmitJoinLeave: true, EmitPresence: true}
+	joinOnlyOptions := SubscribeOptions{EmitJoinLeave: true}
+	optionsFor := func(name string) SubscribeOptions {
+		switch name {
+		case "connect", "client", "server_side":
+			return joinOnlyOptions
+		}
+		return presenceOptions
+	}
 
 	testCases := []struct {
 		name      string
@@ -9427,7 +9438,7 @@ func TestJoinLeaveOrder_UnsubscribeBeforeJoinPublished(t *testing.T) {
 			require.NoError(t, client.handleSubscribe(&protocol.SubscribeRequest{Channel: channel}, &protocol.Command{Id: 1}, time.Now(), rwWrapper.rw))
 		}},
 		{"server_side", func(t *testing.T, client *Client) {
-			require.NoError(t, client.Subscribe(channel, WithEmitJoinLeave(true), WithEmitPresence(true), func(o *SubscribeOptions) {
+			require.NoError(t, client.Subscribe(channel, WithEmitJoinLeave(true), func(o *SubscribeOptions) {
 				o.MapClientPresenceChannel = "clients:" + channel
 			}))
 		}},
@@ -9457,13 +9468,13 @@ func TestJoinLeaveOrder_UnsubscribeBeforeJoinPublished(t *testing.T) {
 				if tc.name != "connect" {
 					return ConnectReply{}, nil
 				}
-				opts := options
+				opts := optionsFor(tc.name)
 				opts.MapClientPresenceChannel = "clients:" + channel
 				return ConnectReply{Subscriptions: map[string]SubscribeOptions{channel: opts}}, nil
 			})
 			node.OnConnect(func(client *Client) {
 				client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
-					opts := options
+					opts := optionsFor(tc.name)
 					opts.Type = e.Type
 					opts.MapClientPresenceChannel = "clients:" + e.Channel
 					cb(SubscribeReply{Options: opts}, nil)
@@ -9513,6 +9524,63 @@ func TestJoinLeaveOrder_UnsubscribeBeforeJoinPublished(t *testing.T) {
 			clients, err := node.MapStateRead(context.Background(), "clients:"+ch, MapReadStateOptions{Limit: -1})
 			require.NoError(t, err)
 			require.Empty(t, clients.Publications, "map client presence left behind")
+		})
+	}
+}
+
+// A stream subscription with presence and join/leave publishes its join with
+// the presence add, before it goes live: an unsubscribe which comes meanwhile
+// waits for the subscribe, then removes the presence with the leave, after the
+// join.
+func TestJoinLeaveOrder_UnsubscribeDuringPresenceAdd(t *testing.T) {
+	t.Parallel()
+	const channel = "join_leave_presence_add"
+	for name, subscribe := range map[string]func(t *testing.T, client *Client){
+		"client": func(t *testing.T, client *Client) {
+			rwWrapper := testReplyWriterWrapper()
+			require.NoError(t, client.handleSubscribe(&protocol.SubscribeRequest{Channel: channel}, &protocol.Command{Id: 1}, time.Now(), rwWrapper.rw))
+		},
+		"server_side": func(t *testing.T, client *Client) {
+			require.NoError(t, client.Subscribe(channel, WithEmitJoinLeave(true), WithEmitPresence(true)))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			node, broker := newHoldJoinNode(t)
+			node.OnConnect(func(client *Client) {
+				client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
+					cb(SubscribeReply{Options: SubscribeOptions{EmitJoinLeave: true, EmitPresence: true}}, nil)
+				})
+			})
+			client := newTestConnectedClientV2(t, node, "user1")
+
+			subscribed := make(chan struct{})
+			go func() {
+				defer close(subscribed)
+				subscribe(t, client)
+			}()
+			<-broker.joinEntered
+			require.False(t, client.IsSubscribed(channel), "live before its presence add")
+			unsubscribed := make(chan struct{})
+			go func() {
+				defer close(unsubscribed)
+				client.Unsubscribe(channel)
+			}()
+			select {
+			case <-unsubscribed:
+			case <-time.After(100 * time.Millisecond):
+			}
+			require.Empty(t, broker.recorded(), "leave published before join")
+
+			close(broker.releaseJoin)
+			<-subscribed
+			<-unsubscribed
+			require.Eventually(t, func() bool {
+				return slices.Equal([]string{"join", "leave"}, broker.recorded())
+			}, 5*time.Second, time.Millisecond)
+			presence, err := node.Presence(channel)
+			require.NoError(t, err)
+			require.Empty(t, presence.Presence)
 		})
 	}
 }
@@ -9622,8 +9690,10 @@ func TestJoinLeaveOrder_ResubscribeWaitsForDeferredLeave(t *testing.T) {
 		require.Len(t, rwWrapper.replies, 1)
 		require.Nil(t, rwWrapper.replies[0].Error)
 	}
+	// Join/leave without presence: its join is published after the
+	// subscription went live (with presence it is published before).
 	serverSubscribe := func(t *testing.T, client *Client) {
-		require.NoError(t, client.Subscribe(channel, WithEmitJoinLeave(true), WithEmitPresence(true)))
+		require.NoError(t, client.Subscribe(channel, WithEmitJoinLeave(true)))
 	}
 
 	for name, subscribe := range map[string]func(t *testing.T, client *Client){
@@ -9635,7 +9705,7 @@ func TestJoinLeaveOrder_ResubscribeWaitsForDeferredLeave(t *testing.T) {
 			node, broker := newHoldJoinNode(t)
 			node.OnConnect(func(client *Client) {
 				client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
-					cb(SubscribeReply{Options: SubscribeOptions{EmitJoinLeave: true, EmitPresence: true}}, nil)
+					cb(SubscribeReply{Options: SubscribeOptions{EmitJoinLeave: true}}, nil)
 				})
 			})
 			client := newTestConnectedClientV2(t, node, "user1")
@@ -9664,22 +9734,20 @@ func TestJoinLeaveOrder_ResubscribeWaitsForDeferredLeave(t *testing.T) {
 			<-resubscribed
 			require.Equal(t, []string{"join", "leave", "join"}, broker.recorded())
 			require.True(t, client.IsSubscribed(channel))
-			presence, err := node.Presence(channel)
-			require.NoError(t, err)
-			require.Len(t, presence.Presence, 1)
 		})
 	}
 }
 
-// DisconnectHandler comes after the presence removal and leave which an
-// unsubscribe left to the subscribe still publishing the join.
+// DisconnectHandler comes after the leave which an unsubscribe left to the
+// subscribe still publishing the join (join/leave without presence: with
+// presence the join is published before the subscription goes live).
 func TestJoinLeaveOrder_DisconnectAfterDeferredLeave(t *testing.T) {
 	t.Parallel()
 	node, broker := newHoldJoinNode(t)
 	disconnected := make(chan []string, 1)
 	node.OnConnect(func(client *Client) {
 		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
-			cb(SubscribeReply{Options: SubscribeOptions{EmitJoinLeave: true, EmitPresence: true}}, nil)
+			cb(SubscribeReply{Options: SubscribeOptions{EmitJoinLeave: true}}, nil)
 		})
 		client.OnDisconnect(func(e DisconnectEvent) {
 			disconnected <- broker.recorded()
@@ -9690,7 +9758,7 @@ func TestJoinLeaveOrder_DisconnectAfterDeferredLeave(t *testing.T) {
 	subscribed := make(chan struct{})
 	go func() {
 		defer close(subscribed)
-		require.NoError(t, client.Subscribe("ch", WithEmitJoinLeave(true), WithEmitPresence(true)))
+		require.NoError(t, client.Subscribe("ch", WithEmitJoinLeave(true)))
 	}()
 	<-broker.joinEntered
 	go func() { _ = client.close(DisconnectForceNoReconnect) }()

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "embed"
@@ -37,6 +38,9 @@ type RedisPresenceManager struct {
 	now func() time.Time
 	// sweepIndexBase is the sweep index key without a partition tag.
 	sweepIndexBase string
+	// sweepHold is, per shard, the time (unix nanoseconds) until which this
+	// node does not sweep it, see holdSweep.
+	sweepHold map[*RedisShard]*atomic.Int64
 
 	// Join/leave PUB/SUB, see presence_redis_pubsub.go.
 	pubSubShards []*presencePubSubShard
@@ -216,6 +220,10 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 		publishScript:       rueidis.NewLuaScript(presencePublishScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		sweepScript:         rueidis.NewLuaScript(presenceSweepScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		now:                 time.Now,
+		sweepHold:           make(map[*RedisShard]*atomic.Int64, len(config.Shards)),
+	}
+	for _, s := range config.Shards {
+		m.sweepHold[s] = &atomic.Int64{}
 	}
 	if err := m.initPubSub(); err != nil {
 		return nil, err
@@ -322,6 +330,7 @@ func (m *RedisPresenceManager) addPresence(s *RedisShard, ch string, uid string,
 	}
 	resp := m.addPresenceScript.Exec(context.Background(), s.client, keys, args)
 	s.noteError(resp.Error())
+	m.holdSweep(s, resp.Error())
 	if rueidis.IsRedisNil(resp.Error()) {
 		return AddPresenceResult{}, nil
 	}

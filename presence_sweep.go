@@ -119,6 +119,50 @@ func (m *RedisPresenceManager) startSweep() {
 	}
 }
 
+// holdSweep puts off this node's sweep of the shard after an error on it:
+// presence updates may have failed meanwhile (Redis unavailable), so entries
+// of live clients may have expired. Until every live client of the node had
+// one presence update after the error, the sweep would publish their leaves,
+// and their next update a join. A node which could not reach Redis does not
+// sweep the clients of other nodes either; a node which could keeps sweeping,
+// and the clients of a node cut off from Redis leave as if it crashed.
+func (m *RedisPresenceManager) holdSweep(s *RedisShard, err error) {
+	if err == nil || rueidis.IsRedisNil(err) {
+		return
+	}
+	hold := m.sweepHold[s]
+	if hold == nil {
+		return
+	}
+	until := m.now().Add(m.sweepHoldDuration()).UnixNano()
+	for {
+		cur := hold.Load()
+		if cur >= until || hold.CompareAndSwap(cur, until) {
+			return
+		}
+	}
+}
+
+// sweepHoldDuration is how long holdSweep puts the sweep off: a presence
+// update interval of the node's clients and a sweep interval.
+func (m *RedisPresenceManager) sweepHoldDuration() time.Duration {
+	updateInterval := 25 * time.Second
+	if m.node != nil && m.node.config.ClientPresenceUpdateInterval > 0 {
+		updateInterval = m.node.config.ClientPresenceUpdateInterval
+	}
+	sweepInterval := m.config.sweepInterval
+	if sweepInterval <= 0 {
+		sweepInterval = defaultPresenceSweepInterval
+	}
+	return updateInterval + sweepInterval
+}
+
+// sweepHeld reports whether the sweep of the shard is put off (holdSweep).
+func (m *RedisPresenceManager) sweepHeld(s *RedisShard) bool {
+	hold := m.sweepHold[s]
+	return hold != nil && m.now().UnixNano() < hold.Load()
+}
+
 func (m *RedisPresenceManager) runSweep(s *RedisShard, indexKey string, interval time.Duration) {
 	// Spread the first round, nodes start together.
 	select {
@@ -140,6 +184,9 @@ func (m *RedisPresenceManager) runSweep(s *RedisShard, indexKey string, interval
 
 // sweepIndex sweeps the due channels of one index key.
 func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string) {
+	if m.sweepHeld(s) {
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -155,6 +202,7 @@ func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string) {
 		channels, err := s.client.Do(ctx, cmd).AsStrSlice()
 		if err != nil {
 			if ctx.Err() == nil {
+				m.holdSweep(s, err)
 				m.node.logger.log(newErrorLogEntry(err, "error reading presence sweep index", map[string]any{"error": err.Error()}))
 			}
 			return
@@ -199,6 +247,9 @@ func (m *RedisPresenceManager) sweepChannel(ctx context.Context, s *RedisShard, 
 	}
 	resp := m.sweepScript.Exec(ctx, s.client, keys, args)
 	s.noteError(resp.Error())
+	if ctx.Err() == nil {
+		m.holdSweep(s, resp.Error())
+	}
 	if err := resp.Error(); err != nil {
 		if rueidis.IsRedisNil(err) {
 			return 0, nil

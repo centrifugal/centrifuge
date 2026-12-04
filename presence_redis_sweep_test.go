@@ -4,6 +4,7 @@ package centrifuge
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -212,4 +213,48 @@ func TestRedisPresenceNoSweepClusterWithoutPartitions(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Joined)
 	requireEvents(t, h, "join:room:c1", "join:room:c1")
+}
+
+// After an error on a shard (presence updates may have failed, Redis was
+// unavailable) a node does not sweep it for a presence update interval and a
+// sweep interval, so live clients are updated before their entries are swept.
+func TestRedisPresenceSweepHeldAfterError(t *testing.T) {
+	t.Parallel()
+	c := redisJoinLeaveCase{name: "zset"}
+	prefix := getUniquePrefix()
+	var clock atomic.Int64
+	start := time.Now().Unix()
+	clock.Store(start)
+	pm := newRedisSweepManager(t, c, prefix, &recordingPresenceHandler{}, time.Hour, &clock)
+	h := &recordingInfoHandler{}
+	observer := newRedisSweepManager(t, c, prefix, h, time.Hour, &clock)
+	const ch = "room"
+	require.NoError(t, observer.Subscribe(ch))
+	s := pm.getShard(ch)
+
+	_, err := pm.AddPresence(ch, "c1", &ClientInfo{ClientID: "c1", UserID: "u1"}, AddPresenceOptions{EmitJoin: true})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(h.get()) == 1 }, 5*time.Second, 10*time.Millisecond)
+
+	// The entry expired while Redis was unavailable: the node saw an error.
+	clock.Store(start + 11)
+	pm.holdSweep(s, errors.New("redis unavailable"))
+	require.True(t, pm.sweepHeld(s))
+	pm.sweepIndex(s, pm.sweepIndexKey(s, ch))
+	p, err := presenceAll(pm, ch)
+	require.NoError(t, err)
+	require.Empty(t, p, "expired entries are left out of reads meanwhile")
+	_, ok := sweepIndexScore(t, pm, ch)
+	require.True(t, ok, "the held sweep must not visit the channel")
+
+	// A nil reply is not an error.
+	pm.holdSweep(s, nil)
+
+	// Past the hold the sweep removes the entry with its leave.
+	hold := pm.sweepHoldDuration()
+	require.Equal(t, 25*time.Second+time.Hour, hold, "an update interval and a sweep interval (an hour here)")
+	clock.Store(start + 11 + int64(hold.Seconds()) + 1)
+	require.False(t, pm.sweepHeld(s))
+	pm.sweepIndex(s, pm.sweepIndexKey(s, ch))
+	require.Eventually(t, func() bool { return len(h.get()) == 2 }, 5*time.Second, 10*time.Millisecond)
 }
