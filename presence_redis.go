@@ -34,10 +34,8 @@ type RedisPresenceManager struct {
 	sweepScript         *rueidis.Lua
 	// now is time.Now, set by tests.
 	now func() time.Time
-	// Constant script arguments and key parts, computed once.
+	// sweepIndexBase is the sweep index key without a partition tag.
 	sweepIndexBase string
-	keyExpireSweep string
-	presenceTTLArg string
 
 	// Join/leave PUB/SUB, see presence_redis_pubsub.go.
 	pubSubShards []*presencePubSubShard
