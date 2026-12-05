@@ -52,6 +52,7 @@ func newRedisJoinLeaveManager(t *testing.T, c redisJoinLeaveCase, prefix string,
 		UseHashFieldTTL:             c.fieldTTL,
 		NumShardedPubSubPartitions:  c.partitions,
 		UsePrecomputedPartitionTags: c.precomputed,
+		OrderedPresence:             c.ordered,
 	})
 	require.NoError(t, err)
 	require.NoError(t, pm.RegisterEventHandler(h))
