@@ -12,7 +12,9 @@ type PresenceStats struct {
 type PresenceOptions struct {
 	// Cursor is the pagination cursor from a previous Presence call (the
 	// Cursor of its PresenceResult). Empty string starts from the beginning.
-	// Ignored when Limit <= 0.
+	// Ignored when Limit <= 0. A cursor is opaque: pass it as received, never
+	// build or change one; its format belongs to the PresenceManager and may
+	// change.
 	Cursor string
 	// Limit controls how many entries a page returns:
 	//   - <= 0: all entries in one result, without pagination;
@@ -34,7 +36,7 @@ type PresenceResult struct {
 	// Presence maps client IDs to client information.
 	Presence map[string]*ClientInfo
 	// Cursor is the pagination cursor for the next page, empty when this was
-	// the last one. See PresenceOptions.
+	// the last one. Opaque: pass it as is in PresenceOptions.Cursor.
 	Cursor string
 }
 
