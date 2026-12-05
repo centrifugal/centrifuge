@@ -356,7 +356,7 @@ func (n *Node) Run() error {
 		}
 	}
 	n.lineagePeersFrom.Store(time.Now().UnixNano())
-	if err := n.broker.RegisterBrokerEventHandler(n); err != nil {
+	if err := n.broker.RegisterEventHandler(n); err != nil {
 		return err
 	}
 	if n.mapBroker != nil {
@@ -1629,7 +1629,7 @@ func (n *Node) addPresence(ch string, info *ClientInfo, opts AddPresenceOptions)
 	if presenceManager == nil {
 		return nil
 	}
-	res, err := presenceManager.AddPresence(ch, info.ClientID, info, opts)
+	res, err := presenceManager.AddPresence(ch, info, opts)
 	n.countPresenceAdd(ch, opts, res)
 	return err
 }

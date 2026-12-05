@@ -68,8 +68,8 @@ func NewMemoryBroker(n *Node, _ MemoryBrokerConfig) (*MemoryBroker, error) {
 	return b, nil
 }
 
-// RegisterBrokerEventHandler runs memory broker.
-func (b *MemoryBroker) RegisterBrokerEventHandler(h BrokerEventHandler) error {
+// RegisterEventHandler runs memory broker.
+func (b *MemoryBroker) RegisterEventHandler(h BrokerEventHandler) error {
 	b.eventHandler = h
 	go b.expireResultCache()
 	b.historyHub.runCleanups()

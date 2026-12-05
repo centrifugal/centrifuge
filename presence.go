@@ -30,8 +30,8 @@ type PresenceOptions struct {
 	// pagination may or may not be returned. Ordered reads give more, see
 	// Ordered.
 	Limit int
-	// Ordered reads presence ordered by join time, oldest first, into
-	// PresenceResult.Entries. Only for channels with ordered presence (see
+	// Ordered reads presence ordered by join time, oldest first, with
+	// PresenceEntry.JoinedAt set. Only for channels with ordered presence (see
 	// RedisPresenceManagerConfig.OrderedPresence), ErrorBadRequest otherwise.
 	// Pages are exact: Limit entries each (fewer only on the last page, or
 	// when a page has skipped many expired entries), no duplicates, and
@@ -44,27 +44,28 @@ type PresenceOptions struct {
 	Reverse bool
 }
 
-// OrderedPresenceEntry is a presence entry of an ordered read.
-type OrderedPresenceEntry struct {
+// PresenceEntry is a presence entry: a client connection in a channel.
+type PresenceEntry struct {
 	// Info is the client information.
 	Info *ClientInfo
-	// JoinedAt is the join time, Unix milliseconds: when the entry was
-	// created (or, for an entry created before ordering was turned on for
-	// its channel, when it was first refreshed after that). Members who
-	// joined in the same millisecond are ordered by client ID.
+	// JoinedAt is the join time, Unix milliseconds, set in an ordered read
+	// (PresenceOptions.Ordered), 0 otherwise: when the entry was created (or,
+	// for an entry created before ordering was turned on for its channel,
+	// when it was first refreshed after that). Members who joined in the
+	// same millisecond are ordered by client ID.
 	JoinedAt int64
 }
 
-// PresenceResult wraps presence.
+// PresenceResult is the result of a presence read.
 type PresenceResult struct {
-	// Presence maps client IDs to client information.
-	Presence map[string]*ClientInfo
+	// Entries are the channel's client connections, at most one entry per
+	// client ID in a result (pages may repeat one, see PresenceOptions.Limit).
+	// In no particular order, or ordered by join time in an ordered read
+	// (PresenceOptions.Ordered).
+	Entries []PresenceEntry
 	// Cursor is the pagination cursor for the next page, empty when this was
 	// the last one. Opaque: pass it as is in PresenceOptions.Cursor.
 	Cursor string
-	// Entries of an ordered read (PresenceOptions.Ordered), in order.
-	// Presence is empty then.
-	Entries []OrderedPresenceEntry
 }
 
 // PresenceEventHandler handles join and leave messages a PresenceManager
@@ -137,12 +138,12 @@ type PresenceManager interface {
 	// suitable for scenarios when caller does not need full client
 	// info returned by presence method.
 	PresenceStats(ch string) (PresenceStats, error)
-	// AddPresence sets or updates presence information in channel
-	// for connection with specified identifier. PresenceManager should
+	// AddPresence sets or updates presence information in channel for the
+	// connection info.ClientID (of user info.UserID). PresenceManager should
 	// have a property to expire client information that was not updated
 	// (touched) after some configured time interval. See AddPresenceOptions
 	// for publishing a join.
-	AddPresence(ch string, clientID string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error)
+	AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error)
 	// RemovePresence removes presence information of the connection
 	// info.ClientID (of user info.UserID). See RemovePresenceOptions for
 	// publishing a leave, which carries info.

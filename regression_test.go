@@ -903,7 +903,7 @@ func (m *slowPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceRes
 func (m *slowPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
-func (m *slowPresenceManager) AddPresence(_ string, _ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *slowPresenceManager) AddPresence(_ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	m.calls.Add(1)
 	if rtt := m.rttNanos.Load(); rtt > 0 {
 		time.Sleep(time.Duration(rtt))
@@ -1064,7 +1064,8 @@ func (m *trackingPresenceManager) Presence(_ string, _ PresenceOptions) (Presenc
 func (m *trackingPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
-func (m *trackingPresenceManager) AddPresence(ch string, clientID string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *trackingPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	clientID := info.ClientID
 	if opts.SkipStore {
 		return AddPresenceResult{}, nil
 	}
@@ -3631,7 +3632,7 @@ func (m *noopPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceRes
 func (m *noopPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
-func (m *noopPresenceManager) AddPresence(_ string, _ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *noopPresenceManager) AddPresence(_ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	return AddPresenceResult{}, nil
 }
 func (m *noopPresenceManager) RemovePresence(_ string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
@@ -3974,12 +3975,12 @@ type blockingPresenceManager struct {
 	once    sync.Once
 }
 
-func (m *blockingPresenceManager) AddPresence(ch string, clientID string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *blockingPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	m.once.Do(func() {
 		close(m.entered)
 		<-m.release
 	})
-	return m.trackingPresenceManager.AddPresence(ch, clientID, info, opts)
+	return m.trackingPresenceManager.AddPresence(ch, info, opts)
 }
 
 // TestSubscribeRollback_RemovesPresenceOnCloseDuringSubscribe guards the
@@ -4255,14 +4256,14 @@ type partialFailPresenceManager struct {
 	once    sync.Once
 }
 
-func (m *partialFailPresenceManager) AddPresence(ch string, clientID string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *partialFailPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if m.failing.Load() {
 		m.once.Do(func() {
 			close(m.entered)
 			<-m.release
 		})
 	}
-	_, _ = m.trackingPresenceManager.AddPresence(ch, clientID, info, opts)
+	_, _ = m.trackingPresenceManager.AddPresence(ch, info, opts)
 	if m.failing.Load() {
 		return AddPresenceResult{}, fmt.Errorf("partial presence failure")
 	}
@@ -4573,18 +4574,19 @@ func newGatedPresenceManager() *gatedPresenceManager {
 func (m *gatedPresenceManager) Presence(ch string, _ PresenceOptions) (PresenceResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	res := map[string]*ClientInfo{}
+	var entries []PresenceEntry
 	for clientID := range m.present[ch] {
-		res[clientID] = &ClientInfo{ClientID: clientID}
+		entries = append(entries, PresenceEntry{Info: &ClientInfo{ClientID: clientID}})
 	}
-	return PresenceResult{Presence: res}, nil
+	return PresenceResult{Entries: entries}, nil
 }
 
 func (m *gatedPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
 
-func (m *gatedPresenceManager) AddPresence(ch string, clientID string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *gatedPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	clientID := info.ClientID
 	if opts.SkipStore {
 		return AddPresenceResult{}, nil
 	}

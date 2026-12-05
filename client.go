@@ -3578,21 +3578,21 @@ func (c *Client) handlePresence(req *protocol.PresenceRequest, cmd *protocol.Com
 			return
 		}
 
-		var presence map[string]*ClientInfo
+		var entries []PresenceEntry
 		if reply.Result == nil {
 			result, err := c.node.Presence(event.Channel, PresenceOptions{})
 			if err != nil {
 				c.logWriteInternalErrorFlush(channel, protocol.FrameTypePresence, cmd, err, "error getting presence", started, rw)
 				return
 			}
-			presence = result.Presence
+			entries = result.Entries
 		} else {
-			presence = reply.Result.Presence
+			entries = reply.Result.Entries
 		}
 
-		protoPresence := make(map[string]*protocol.ClientInfo, len(presence))
-		for k, v := range presence {
-			protoPresence[k] = infoToProto(v)
+		protoPresence := make(map[string]*protocol.ClientInfo, len(entries))
+		for _, e := range entries {
+			protoPresence[e.Info.ClientID] = infoToProto(e.Info)
 		}
 
 		protoReply, err := c.getPresenceCommandReply(&protocol.PresenceResult{

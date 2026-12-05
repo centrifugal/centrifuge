@@ -27,7 +27,7 @@ func TestNewMemoryPresenceManager_RemovePresence(t *testing.T) {
 	defer func() { _ = m.node.Shutdown(context.Background()) }()
 
 	require.NotEqual(t, nil, m.presenceHub)
-	_, err := m.AddPresence("channel", "uid", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
+	_, err := m.AddPresence("channel", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
 	require.NoError(t, err)
 	p, err := presenceAll(m, "channel")
 	require.NoError(t, err)
@@ -71,7 +71,7 @@ func TestMemoryPresenceManager_JoinLeave(t *testing.T) {
 	defer func() { _ = m.node.Shutdown(context.Background()) }()
 
 	// No handler yet: nothing delivered, nothing fails.
-	res, err := m.AddPresence("ch", "c0", &ClientInfo{ClientID: "c0"}, AddPresenceOptions{EmitJoin: true})
+	res, err := m.AddPresence("ch", &ClientInfo{ClientID: "c0"}, AddPresenceOptions{EmitJoin: true})
 	require.NoError(t, err)
 	require.False(t, res.Joined)
 
@@ -79,15 +79,15 @@ func TestMemoryPresenceManager_JoinLeave(t *testing.T) {
 	require.NoError(t, m.RegisterEventHandler(h))
 	info := &ClientInfo{ClientID: "c1", UserID: "u1"}
 
-	res, err = m.AddPresence("ch", "c1", info, AddPresenceOptions{EmitJoin: true})
+	res, err = m.AddPresence("ch", info, AddPresenceOptions{EmitJoin: true})
 	require.NoError(t, err)
 	require.True(t, res.Joined)
 	// A touch of a present client publishes nothing.
-	res, err = m.AddPresence("ch", "c1", info, AddPresenceOptions{EmitJoin: true})
+	res, err = m.AddPresence("ch", info, AddPresenceOptions{EmitJoin: true})
 	require.NoError(t, err)
 	require.False(t, res.Joined)
 	// Without EmitJoin nothing either.
-	_, err = m.AddPresence("ch", "c2", &ClientInfo{ClientID: "c2"}, AddPresenceOptions{})
+	_, err = m.AddPresence("ch", &ClientInfo{ClientID: "c2"}, AddPresenceOptions{})
 	require.NoError(t, err)
 
 	rres, err := m.RemovePresence("ch", info, RemovePresenceOptions{EmitLeave: true})
@@ -101,7 +101,7 @@ func TestMemoryPresenceManager_JoinLeave(t *testing.T) {
 	// Join/leave without presence: unconditional, nothing stored.
 	jo := &ClientInfo{ClientID: "j1"}
 	for i := 0; i < 2; i++ {
-		res, err = m.AddPresence("ch", "j1", jo, AddPresenceOptions{EmitJoin: true, SkipStore: true})
+		res, err = m.AddPresence("ch", jo, AddPresenceOptions{EmitJoin: true, SkipStore: true})
 		require.NoError(t, err)
 		require.True(t, res.Joined)
 	}
@@ -155,13 +155,8 @@ func TestMemoryPresenceHub(t *testing.T) {
 	require.False(t, h.remove(testCh1, uid))
 
 	require.Equal(t, 1, len(h.presence))
-	p, err := h.get(testCh1)
-	require.NoError(t, err)
-	require.Equal(t, 0, len(p))
-
-	p, err = h.get(testCh2)
-	require.NoError(t, err)
-	require.Equal(t, 1, len(p))
+	require.Empty(t, h.get(testCh1))
+	require.Len(t, h.get(testCh2), 1)
 }
 
 func BenchmarkMemoryAddPresence_OneChannel(b *testing.B) {
@@ -170,7 +165,7 @@ func BenchmarkMemoryAddPresence_OneChannel(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, err := e.AddPresence("channel", "uid", &ClientInfo{}, AddPresenceOptions{})
+		_, err := e.AddPresence("channel", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -185,7 +180,7 @@ func BenchmarkMemoryAddPresence_OneChannel_Parallel(b *testing.B) {
 	b.SetParallelism(getBenchParallelism())
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			_, err := e.AddPresence("channel", "uid", &ClientInfo{}, AddPresenceOptions{})
+			_, err := e.AddPresence("channel", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -197,7 +192,7 @@ func BenchmarkMemoryPresence_OneChannel(b *testing.B) {
 	e := testMemoryPresenceManager(b)
 	defer func() { _ = e.node.Shutdown(context.Background()) }()
 
-	_, _ = e.AddPresence("channel", "uid", &ClientInfo{}, AddPresenceOptions{})
+	_, _ = e.AddPresence("channel", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_, err := presenceAll(e, "channel")
@@ -211,7 +206,7 @@ func BenchmarkMemoryPresence_OneChannel_Parallel(b *testing.B) {
 	e := testMemoryPresenceManager(b)
 	defer func() { _ = e.node.Shutdown(context.Background()) }()
 
-	_, _ = e.AddPresence("channel", "uid", &ClientInfo{}, AddPresenceOptions{})
+	_, _ = e.AddPresence("channel", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
 	b.SetParallelism(getBenchParallelism())
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
@@ -231,9 +226,9 @@ func memoryPresencePages(t *testing.T, m *MemoryPresenceManager, ch string, limi
 	for {
 		res, err := m.Presence(ch, PresenceOptions{Cursor: cursor, Limit: limit})
 		require.NoError(t, err)
-		require.LessOrEqual(t, len(res.Presence), limit)
-		page := make([]string, 0, len(res.Presence))
-		for id, info := range res.Presence {
+		require.LessOrEqual(t, len(presenceByClient(res)), limit)
+		page := make([]string, 0, len(presenceByClient(res)))
+		for id, info := range presenceByClient(res) {
 			_, dup := all[id]
 			require.False(t, dup, id)
 			all[id] = info
@@ -257,13 +252,13 @@ func TestMemoryPresenceManagerPages(t *testing.T) {
 
 	res, err := m.Presence("ch", PresenceOptions{Limit: 10})
 	require.NoError(t, err)
-	require.Empty(t, res.Presence)
+	require.Empty(t, presenceByClient(res))
 	require.Empty(t, res.Cursor)
 
 	const n = 1000
 	for i := 0; i < n; i++ {
 		id := "c" + strconv.Itoa(i)
-		require.NoError(t, testAddPresence(m, "ch", id, &ClientInfo{ClientID: id}))
+		require.NoError(t, testAddPresence(m, "ch", &ClientInfo{ClientID: id}))
 	}
 	for _, limit := range []int{1, 7, 100, n, n + 1} {
 		order, all := memoryPresencePages(t, m, "ch", limit, nil)
@@ -281,7 +276,7 @@ func TestMemoryPresenceManagerPages(t *testing.T) {
 		require.NoError(t, testRemovePresence(m, "ch", id, ""))
 		newID := "z" + strconv.Itoa(added)
 		added++
-		require.NoError(t, testAddPresence(m, "ch", newID, &ClientInfo{ClientID: newID}))
+		require.NoError(t, testAddPresence(m, "ch", &ClientInfo{ClientID: newID}))
 	})
 	for i := 0; i < n; i++ {
 		id := "c" + strconv.Itoa(i)
@@ -301,15 +296,17 @@ func newOrderedMemoryPresenceManager(t *testing.T, ordered func(string) bool) (*
 	return m, &clock
 }
 
-func memoryOrderedPages(t *testing.T, m *MemoryPresenceManager, ch string, limit int, reverse bool) ([]OrderedPresenceEntry, []int) {
+func memoryOrderedPages(t *testing.T, m *MemoryPresenceManager, ch string, limit int, reverse bool) ([]PresenceEntry, []int) {
 	t.Helper()
-	var all []OrderedPresenceEntry
+	var all []PresenceEntry
 	var sizes []int
 	cursor := ""
 	for {
 		res, err := m.Presence(ch, PresenceOptions{Ordered: true, Reverse: reverse, Limit: limit, Cursor: cursor})
 		require.NoError(t, err)
-		require.Empty(t, res.Presence)
+		for _, e := range res.Entries {
+			require.Positive(t, e.JoinedAt, "an ordered read carries join times")
+		}
 		all = append(all, res.Entries...)
 		sizes = append(sizes, len(res.Entries))
 		if res.Cursor == "" {
@@ -326,7 +323,7 @@ func TestMemoryPresenceOrdered(t *testing.T) {
 	m, clock := newOrderedMemoryPresenceManager(t, func(string) bool { return true })
 	const ch = "room"
 	add := func(id string) AddPresenceResult {
-		res, err := m.AddPresence(ch, id, &ClientInfo{ClientID: id}, AddPresenceOptions{EmitJoin: true})
+		res, err := m.AddPresence(ch, &ClientInfo{ClientID: id}, AddPresenceOptions{EmitJoin: true})
 		require.NoError(t, err)
 		return res
 	}
@@ -398,7 +395,7 @@ func TestMemoryPresenceOrderedTurnedOn(t *testing.T) {
 	m, clock := newOrderedMemoryPresenceManager(t, func(string) bool { return on.Load() })
 	const ch = "room"
 	for _, id := range []string{"c1", "c2"} {
-		res, err := m.AddPresence(ch, id, &ClientInfo{ClientID: id}, AddPresenceOptions{EmitJoin: true})
+		res, err := m.AddPresence(ch, &ClientInfo{ClientID: id}, AddPresenceOptions{EmitJoin: true})
 		require.NoError(t, err)
 		require.Zero(t, res.JoinedAt)
 	}
@@ -410,7 +407,7 @@ func TestMemoryPresenceOrderedTurnedOn(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, res.Entries)
 	clock.Add(5)
-	add, err := m.AddPresence(ch, "c2", &ClientInfo{ClientID: "c2"}, AddPresenceOptions{})
+	add, err := m.AddPresence(ch, &ClientInfo{ClientID: "c2"}, AddPresenceOptions{})
 	require.NoError(t, err)
 	require.Equal(t, clock.Load(), add.JoinedAt)
 	res, err = m.Presence(ch, PresenceOptions{Ordered: true, Limit: 10})
@@ -418,7 +415,7 @@ func TestMemoryPresenceOrderedTurnedOn(t *testing.T) {
 	require.Equal(t, []string{"c2"}, presenceEntryIDs(res.Entries))
 	require.Equal(t, clock.Load(), res.Entries[0].JoinedAt)
 
-	add, err = m.AddPresence(ch, "c3", &ClientInfo{ClientID: "c3"}, AddPresenceOptions{EmitJoin: true, SkipStore: true})
+	add, err = m.AddPresence(ch, &ClientInfo{ClientID: "c3"}, AddPresenceOptions{EmitJoin: true, SkipStore: true})
 	require.NoError(t, err)
 	require.Zero(t, add.JoinedAt)
 
@@ -441,7 +438,7 @@ func TestMemoryPresenceOrderedTurnedOff(t *testing.T) {
 	const ch = "room"
 	c1, c2 := &ClientInfo{ClientID: "c1"}, &ClientInfo{ClientID: "c2"}
 	for _, info := range []*ClientInfo{c1, c2} {
-		_, err := m.AddPresence(ch, info.ClientID, info, AddPresenceOptions{})
+		_, err := m.AddPresence(ch, info, AddPresenceOptions{})
 		require.NoError(t, err)
 	}
 	joined := clock.Load()
@@ -449,15 +446,15 @@ func TestMemoryPresenceOrderedTurnedOff(t *testing.T) {
 	on.Store(false)
 	_, err := m.RemovePresence(ch, c1, RemovePresenceOptions{})
 	require.NoError(t, err)
-	_, err = m.AddPresence(ch, "c1", c1, AddPresenceOptions{})
+	_, err = m.AddPresence(ch, c1, AddPresenceOptions{})
 	require.NoError(t, err)
 
 	on.Store(true)
 	clock.Add(5)
-	add, err := m.AddPresence(ch, "c1", c1, AddPresenceOptions{})
+	add, err := m.AddPresence(ch, c1, AddPresenceOptions{})
 	require.NoError(t, err)
 	require.Equal(t, clock.Load(), add.JoinedAt, "a new join time")
-	add, err = m.AddPresence(ch, "c2", c2, AddPresenceOptions{})
+	add, err = m.AddPresence(ch, c2, AddPresenceOptions{})
 	require.NoError(t, err)
 	require.Equal(t, joined, add.JoinedAt, "kept while ordering was off")
 	res, err := m.Presence(ch, PresenceOptions{Ordered: true})

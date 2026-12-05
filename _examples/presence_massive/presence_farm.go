@@ -77,7 +77,7 @@ func runPresenceFarm(ctx context.Context, pm centrifuge.PresenceManager, cfg pre
 				} else {
 					// A join is published only when the member is new: a
 					// refresh of a present member publishes nothing.
-					_, err = pm.AddPresence(cfg.Channel, op.info.ClientID, op.info, centrifuge.AddPresenceOptions{EmitJoin: true})
+					_, err = pm.AddPresence(cfg.Channel, op.info, centrifuge.AddPresenceOptions{EmitJoin: true})
 				}
 				if err != nil && ctx.Err() == nil {
 					log.Printf("presence farm: %v", err)

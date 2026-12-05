@@ -267,14 +267,15 @@ type fzPresence struct {
 
 // AddPresence holds before the call: at the join/leave hold point if it
 // may publish a join, at the presence one if it stores.
-func (p *fzPresence) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (p *fzPresence) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	uid := info.ClientID
 	if opts.EmitJoin {
 		p.w.hold(fzHoldJoinLeave, "join "+ch+" "+fzShortID(uid))
 	}
 	if !opts.SkipStore {
 		p.w.hold(fzHoldPresence, "addPresence "+ch+" "+fzShortID(uid))
 	}
-	return p.MemoryPresenceManager.AddPresence(ch, uid, info, opts)
+	return p.MemoryPresenceManager.AddPresence(ch, info, opts)
 }
 
 func (p *fzPresence) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {

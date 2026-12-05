@@ -86,7 +86,7 @@ func TestRedisBroker_ShardedPubSubResubscribesOnPrimaryAfterFailover(t *testing.
 	})
 	require.NoError(t, err)
 	var received atomic.Int64
-	require.NoError(t, b.RegisterBrokerEventHandler(&testBrokerEventHandler{
+	require.NoError(t, b.RegisterEventHandler(&testBrokerEventHandler{
 		HandlePublicationFunc: func(string, *Publication, StreamPosition, bool, *Publication) error {
 			received.Add(1)
 			return nil

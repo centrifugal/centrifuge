@@ -103,7 +103,7 @@ type shardWrapper struct {
 
 // brokerPubSubRunner abstracts the subscriber-side pub/sub strategy for
 // RedisBroker. One instance per shard, selected at construction time. init is
-// called from NewRedisBroker (no goroutines), run from RegisterBrokerEventHandler
+// called from NewRedisBroker (no goroutines), run from RegisterEventHandler
 // (launches subscribers and returns; readiness is signaled via
 // shardWrapper.pubSubStartChannels). subClientsIndex maps a partition-derived
 // cluster shard index to the first-dimension index used in
@@ -539,8 +539,8 @@ func (b *RedisBroker) publishControl(s *shardWrapper, data []byte, nodeID string
 	return resp.Error()
 }
 
-// RegisterBrokerEventHandler – see Broker.RegisterBrokerEventHandler.
-func (b *RedisBroker) RegisterBrokerEventHandler(h BrokerEventHandler) error {
+// RegisterEventHandler – see Broker.RegisterEventHandler.
+func (b *RedisBroker) RegisterEventHandler(h BrokerEventHandler) error {
 	// Run all shards.
 	for _, wrapper := range b.shards {
 		if err := wrapper.pubSubRunner.run(wrapper, h); err != nil {

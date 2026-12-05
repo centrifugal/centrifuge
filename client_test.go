@@ -3051,6 +3051,7 @@ func TestClientPresence(t *testing.T) {
 
 	result := rwWrapper.replies[0].Presence
 	require.Equal(t, 1, len(result.Presence))
+	require.Equal(t, "42", result.Presence[client.ID()].GetUser())
 
 	rwWrapper = testReplyWriterWrapper()
 	err = client.handlePresenceStats(&protocol.PresenceStatsRequest{
@@ -3105,6 +3106,7 @@ func TestClientPresenceTakeover(t *testing.T) {
 	require.Nil(t, rwWrapper.replies[0].Error)
 	result := rwWrapper.replies[0].Presence
 	require.Equal(t, 1, len(result.Presence))
+	require.Equal(t, "42", result.Presence[client.ID()].GetUser())
 
 	rwWrapper = testReplyWriterWrapper()
 	err = client.handlePresenceStats(&protocol.PresenceStatsRequest{
@@ -6275,11 +6277,11 @@ type slowJoinPresence struct {
 	joinDelay time.Duration
 }
 
-func (p *slowJoinPresence) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (p *slowJoinPresence) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if opts.EmitJoin {
 		time.Sleep(p.joinDelay)
 	}
-	return p.MemoryPresenceManager.AddPresence(ch, uid, info, opts)
+	return p.MemoryPresenceManager.AddPresence(ch, info, opts)
 }
 
 // TestSubscribe_JoinLeaveWireOrderOnQuickDisconnect asserts that an observer
@@ -7367,11 +7369,11 @@ type failingPresenceManager struct {
 	fail atomic.Bool
 }
 
-func (m *failingPresenceManager) AddPresence(ch string, clientID string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *failingPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if m.fail.Load() {
 		return AddPresenceResult{}, errors.New("presence failure")
 	}
-	return m.MemoryPresenceManager.AddPresence(ch, clientID, info, opts)
+	return m.MemoryPresenceManager.AddPresence(ch, info, opts)
 }
 
 type failingSubscribeMapBroker struct {
@@ -8207,8 +8209,8 @@ type laggingBroker struct {
 	lag *laggingDelivery
 }
 
-func (b *laggingBroker) RegisterBrokerEventHandler(h BrokerEventHandler) error {
-	return b.MemoryBroker.RegisterBrokerEventHandler(b.lag.wrap(h))
+func (b *laggingBroker) RegisterEventHandler(h BrokerEventHandler) error {
+	return b.MemoryBroker.RegisterEventHandler(b.lag.wrap(h))
 }
 
 type laggingMapBroker struct {
@@ -9329,12 +9331,12 @@ type holdJoinBroker struct {
 	events []string
 }
 
-func (b *holdJoinBroker) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (b *holdJoinBroker) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if opts.EmitJoin {
 		b.joinEntered <- struct{}{}
 		<-b.releaseJoin
 	}
-	return b.MemoryPresenceManager.AddPresence(ch, uid, info, opts)
+	return b.MemoryPresenceManager.AddPresence(ch, info, opts)
 }
 
 func (b *holdJoinBroker) RegisterEventHandler(h PresenceEventHandler) error {
@@ -9520,7 +9522,7 @@ func TestJoinLeaveOrder_UnsubscribeBeforeJoinPublished(t *testing.T) {
 			require.Equal(t, []string{"join", "leave"}, broker.recorded())
 			presence, err := node.Presence(ch, PresenceOptions{})
 			require.NoError(t, err)
-			require.Empty(t, presence.Presence)
+			require.Empty(t, presenceByClient(presence))
 			clients, err := node.MapStateRead(context.Background(), "clients:"+ch, MapReadStateOptions{Limit: -1})
 			require.NoError(t, err)
 			require.Empty(t, clients.Publications, "map client presence left behind")
@@ -9580,7 +9582,7 @@ func TestJoinLeaveOrder_UnsubscribeDuringPresenceAdd(t *testing.T) {
 			}, 5*time.Second, time.Millisecond)
 			presence, err := node.Presence(channel, PresenceOptions{})
 			require.NoError(t, err)
-			require.Empty(t, presence.Presence)
+			require.Empty(t, presenceByClient(presence))
 		})
 	}
 }
@@ -9649,7 +9651,7 @@ func TestJoinLeaveOrder_ServerSideSubscribeWithoutPush(t *testing.T) {
 			require.Equal(t, []string{"join", "leave"}, broker.recorded())
 			presence, err := node.Presence("ch", PresenceOptions{})
 			require.NoError(t, err)
-			require.Empty(t, presence.Presence)
+			require.Empty(t, presenceByClient(presence))
 		})
 	}
 }
@@ -9673,7 +9675,7 @@ func TestJoinLeaveOrder_UnsubscribeAfterJoin(t *testing.T) {
 	require.Equal(t, []string{"join", "leave"}, broker.recorded())
 	presence, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
-	require.Empty(t, presence.Presence)
+	require.Empty(t, presenceByClient(presence))
 }
 
 // A subscribe to the channel which comes while the presence removal and leave
@@ -9848,7 +9850,7 @@ func TestJoinLeaveOrder_ResubscribeWaitsForLeave(t *testing.T) {
 	require.Equal(t, []string{"join", "leave", "join"}, events)
 	presence, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
-	require.Len(t, presence.Presence, 1)
+	require.Len(t, presenceByClient(presence), 1)
 }
 
 // holdAddPresenceManager holds the next AddPresence, once armed, until released.
@@ -9859,12 +9861,12 @@ type holdAddPresenceManager struct {
 	release chan struct{}
 }
 
-func (p *holdAddPresenceManager) AddPresence(ch string, clientID string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (p *holdAddPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if p.armed.CompareAndSwap(true, false) {
 		close(p.entered)
 		<-p.release
 	}
-	return p.PresenceManager.AddPresence(ch, clientID, info, opts)
+	return p.PresenceManager.AddPresence(ch, info, opts)
 }
 
 // A presence tick add which lands after the subscription it was for was
@@ -9909,7 +9911,7 @@ func TestJoinLeaveOrder_PresenceTickAfterResubscribeWithoutPresence(t *testing.T
 
 	presence, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
-	require.Empty(t, presence.Presence)
+	require.Empty(t, presenceByClient(presence))
 }
 
 // slowPresenceMapBroker delays MapPublish to map client presence channels.
@@ -10151,7 +10153,7 @@ func TestJoinLeaveOrder_PresenceTickDuringResubscribe(t *testing.T) {
 			hasPresence := func() bool {
 				presence, err := node.Presence("ch", PresenceOptions{})
 				require.NoError(t, err)
-				_, ok := presence.Presence[client.ID()]
+				_, ok := presenceByClient(presence)[client.ID()]
 				return ok
 			}
 			if withPresence {
@@ -10172,12 +10174,12 @@ type holdPresenceManager struct {
 	release             chan struct{}
 }
 
-func (p *holdPresenceManager) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (p *holdPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if p.holdAdd.CompareAndSwap(true, false) {
 		p.entered <- "add"
 		<-p.release
 	}
-	return p.PresenceManager.AddPresence(ch, uid, info, opts)
+	return p.PresenceManager.AddPresence(ch, info, opts)
 }
 
 func (p *holdPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
@@ -10233,7 +10235,7 @@ func TestJoinLeaveOrder_ResubscribeWaitsForTickPresenceRemoval(t *testing.T) {
 
 	presence, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
-	require.Contains(t, presence.Presence, client.ID())
+	require.Contains(t, presenceByClient(presence), client.ID())
 }
 
 // A server-side Client.Subscribe releases an unsubscribe waiting for it only
@@ -10462,13 +10464,13 @@ func TestOrderTickCompensationRemovesLivePresence(t *testing.T) {
 	require.NoError(t, client.Subscribe(ch, WithEmitPresence(true)))
 	presence, err := node.Presence(ch, PresenceOptions{})
 	require.NoError(t, err)
-	require.Contains(t, presence.Presence, client.ID(), "the new subscription added its presence")
+	require.Contains(t, presenceByClient(presence), client.ID(), "the new subscription added its presence")
 
 	close(hb.release)
 	<-tickDone
 	presence, err = node.Presence(ch, PresenceOptions{})
 	require.NoError(t, err)
-	require.Contains(t, presence.Presence, client.ID(), "presence of the live subscription removed by the tick's compensation")
+	require.Contains(t, presenceByClient(presence), client.ID(), "presence of the live subscription removed by the tick's compensation")
 }
 
 type blockingAddPresenceManager struct {
@@ -10476,10 +10478,10 @@ type blockingAddPresenceManager struct {
 	entered, release chan struct{}
 }
 
-func (p *blockingAddPresenceManager) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (p *blockingAddPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	close(p.entered)
 	<-p.release
-	return p.PresenceManager.AddPresence(ch, uid, info, opts)
+	return p.PresenceManager.AddPresence(ch, info, opts)
 }
 
 // A publication without offset, broadcast while a subscription without
@@ -10631,7 +10633,7 @@ func TestTickCompensationWaitsForNextResubscribe(t *testing.T) {
 
 	presence, err := node.Presence(ch, PresenceOptions{})
 	require.NoError(t, err)
-	require.Contains(t, presence.Presence, client.ID(), "presence of attempt 3 removed")
+	require.Contains(t, presenceByClient(presence), client.ID(), "presence of attempt 3 removed")
 
 	client.mu.Lock()
 	client.channels[ch] = item
@@ -10744,14 +10746,15 @@ type hookPresenceManager struct {
 	joins    int
 }
 
-func (m *hookPresenceManager) AddPresence(ch string, clientID string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *hookPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	clientID := info.ClientID
 	if m.onAdd != nil {
 		m.onAdd(ch, clientID, opts)
 	}
 	if m.addErr.Load() {
 		return AddPresenceResult{}, errors.New("add failed")
 	}
-	res, err := m.MemoryPresenceManager.AddPresence(ch, clientID, info, opts)
+	res, err := m.MemoryPresenceManager.AddPresence(ch, info, opts)
 	if res.Joined {
 		m.mu.Lock()
 		m.joins++
@@ -10866,7 +10869,7 @@ func TestClientSubscribePresenceBeforeReply(t *testing.T) {
 
 			res, err := node.Presence("ch", PresenceOptions{})
 			require.NoError(t, err)
-			require.Contains(t, res.Presence, client.ID())
+			require.Contains(t, presenceByClient(res), client.ID())
 			if tc.opts.PushJoinLeave {
 				waitOwnJoin(t, transport.sink, "ch", client.ID())
 			}
@@ -10933,7 +10936,7 @@ func TestClientSubscribeRollbackPublishesLeave(t *testing.T) {
 
 	res, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
-	require.NotContains(t, res.Presence, client.ID())
+	require.NotContains(t, presenceByClient(res), client.ID())
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	left := 0
@@ -11045,7 +11048,7 @@ func TestClientSubscribePresenceJoinLeaveEveryExit(t *testing.T) {
 
 			require.Eventually(t, func() bool {
 				res, err := node.Presence("ch", PresenceOptions{})
-				return err == nil && len(res.Presence) == 0
+				return err == nil && len(presenceByClient(res)) == 0
 			}, 5*time.Second, time.Millisecond, "presence left behind")
 			require.Eventually(t, func() bool {
 				joins, leaves := pm.joinsLeaves()

@@ -121,8 +121,8 @@ func (m *NatsPresenceManager) publish(ch string, t pushType, info *centrifuge.Cl
 
 // AddPresence stores presence in memory. The memory manager decides the join,
 // natsPublisher publishes it over Nats.
-func (m *NatsPresenceManager) AddPresence(ch string, clientID string, info *centrifuge.ClientInfo, opts centrifuge.AddPresenceOptions) (centrifuge.AddPresenceResult, error) {
-	return m.memory.AddPresence(ch, clientID, info, opts)
+func (m *NatsPresenceManager) AddPresence(ch string, info *centrifuge.ClientInfo, opts centrifuge.AddPresenceOptions) (centrifuge.AddPresenceResult, error) {
+	return m.memory.AddPresence(ch, info, opts)
 }
 
 // RemovePresence removes presence from memory, the leave goes over Nats.

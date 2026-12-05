@@ -1152,7 +1152,7 @@ func TestRedisPubSubTwoNodes(t *testing.T) {
 				},
 			}
 			_ = b1.RegisterControlEventHandler(brokerEventHandler)
-			_ = b1.RegisterBrokerEventHandler(brokerEventHandler)
+			_ = b1.RegisterEventHandler(brokerEventHandler)
 
 			for i := 0; i < msgNum; i++ {
 				require.NoError(t, b1.Subscribe("test"+strconv.Itoa(i)))
@@ -1243,7 +1243,7 @@ func TestRedisPubSubTwoNodesWithDelta(t *testing.T) {
 				},
 			}
 			_ = b1.RegisterControlEventHandler(brokerEventHandler)
-			_ = b1.RegisterBrokerEventHandler(brokerEventHandler)
+			_ = b1.RegisterEventHandler(brokerEventHandler)
 
 			require.NoError(t, b1.Subscribe(ch))
 
@@ -1328,7 +1328,7 @@ func TestRedisClusterShardedPubSub(t *testing.T) {
 		},
 	}
 	_ = b1.RegisterControlEventHandler(brokerEventHandler)
-	_ = b1.RegisterBrokerEventHandler(brokerEventHandler)
+	_ = b1.RegisterEventHandler(brokerEventHandler)
 
 	for i := 0; i < msgNum; i++ {
 		require.NoError(t, b1.Subscribe("test"+strconv.Itoa(i)))
@@ -1903,7 +1903,7 @@ func BenchmarkPubSubThroughput(b *testing.B) {
 				},
 			}
 			_ = b1.RegisterControlEventHandler(brokerEventHandler)
-			_ = b1.RegisterBrokerEventHandler(brokerEventHandler)
+			_ = b1.RegisterEventHandler(brokerEventHandler)
 
 			for i := 0; i < numChannels; i++ {
 				require.NoError(b, b1.Subscribe("test"+strconv.Itoa(i)))
@@ -2560,7 +2560,7 @@ func TestRedisBroker_UsePrecomputedPartitionTags_ClusterE2E(t *testing.T) {
 		},
 	}
 	require.NoError(t, b1.RegisterControlEventHandler(brokerEventHandler))
-	require.NoError(t, b1.RegisterBrokerEventHandler(brokerEventHandler))
+	require.NoError(t, b1.RegisterEventHandler(brokerEventHandler))
 
 	for i := 0; i < msgNum; i++ {
 		require.NoError(t, b1.Subscribe("ch_precomputed_"+strconv.Itoa(i)))
@@ -2739,7 +2739,7 @@ func TestRedisClusterMultipleChannelsTwoNodes(t *testing.T) {
 		},
 	}
 	_ = b1.RegisterControlEventHandler(brokerEventHandler)
-	_ = b1.RegisterBrokerEventHandler(brokerEventHandler)
+	_ = b1.RegisterEventHandler(brokerEventHandler)
 
 	// Subscribe to all channels on node1
 	for i := 0; i < numChannels; i++ {
@@ -3046,7 +3046,7 @@ func TestRedisBrokerIdempotentPublishDuringSlotMigration(t *testing.T) {
 	require.NoError(t, err)
 	var mu sync.Mutex
 	var got []string
-	require.NoError(t, b.RegisterBrokerEventHandler(&testBrokerEventHandler{
+	require.NoError(t, b.RegisterEventHandler(&testBrokerEventHandler{
 		HandlePublicationFunc: func(ch string, pub *Publication, _ StreamPosition, _ bool, _ *Publication) error {
 			mu.Lock()
 			got = append(got, string(pub.Data))
@@ -3163,11 +3163,11 @@ func TestRedisRejectsChannelStartingWithBrace(t *testing.T) {
 		"History":         func() error { _, _, err := b.History(ch, HistoryOptions{}); return err },
 		"RemoveHistory":   func() error { return b.RemoveHistory(ch) },
 		"AddPresence": func() error {
-			_, err := pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{EmitJoin: true})
+			_, err := pm.AddPresence(ch, &ClientInfo{ClientID: "uid"}, AddPresenceOptions{EmitJoin: true})
 			return err
 		},
 		"AddPresence join only": func() error {
-			_, err := pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{EmitJoin: true, SkipStore: true})
+			_, err := pm.AddPresence(ch, &ClientInfo{ClientID: "uid"}, AddPresenceOptions{EmitJoin: true, SkipStore: true})
 			return err
 		},
 		"RemovePresence": func() error {
@@ -3219,7 +3219,7 @@ func TestRedisShardedChannelStartingWithBrace(t *testing.T) {
 		Prefix: getUniquePrefix(), Shards: []*RedisShard{s}, NumShardedPubSubPartitions: 4,
 	})
 	require.NoError(t, err)
-	require.NoError(t, b.RegisterBrokerEventHandler(&testBrokerEventHandler{}))
+	require.NoError(t, b.RegisterEventHandler(&testBrokerEventHandler{}))
 	defer stopRedisBroker(b)
 
 	const ch = "}x"
@@ -3251,7 +3251,7 @@ func TestRedisClusterChannelWithBraceInside(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pubs, 1)
 	require.Equal(t, res.StreamPosition, sp)
-	_, err = pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
+	_, err = pm.AddPresence(ch, &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
 	require.NoError(t, err)
 	presence, err := presenceAll(pm, ch)
 	require.NoError(t, err)

@@ -45,7 +45,7 @@ func TestRedisBrokerPubSubQueueMaxSize(t *testing.T) {
 		received.Add(1)
 		return nil
 	}}
-	require.NoError(t, b.RegisterBrokerEventHandler(handler))
+	require.NoError(t, b.RegisterEventHandler(handler))
 	require.NoError(t, b.Subscribe("queue"))
 
 	data := []byte(strings.Repeat("x", 1024))

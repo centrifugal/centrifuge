@@ -81,14 +81,14 @@ type heldJoinBroker struct {
 	released chan struct{}
 }
 
-func (b *heldJoinBroker) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (b *heldJoinBroker) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if opts.EmitJoin {
 		b.once.Do(func() {
 			close(b.entered)
 			<-b.released
 		})
 	}
-	return b.MemoryPresenceManager.AddPresence(ch, uid, info, opts)
+	return b.MemoryPresenceManager.AddPresence(ch, info, opts)
 }
 
 // A unidirectional client closed while its connect applies the connect-time

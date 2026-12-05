@@ -74,8 +74,8 @@ func (b *NatsBroker) extractChannel(subject string) string {
 	return strings.TrimPrefix(subject, b.config.Prefix+".client.")
 }
 
-// RegisterBrokerEventHandler ...
-func (b *NatsBroker) RegisterBrokerEventHandler(h centrifuge.BrokerEventHandler) error {
+// RegisterEventHandler ...
+func (b *NatsBroker) RegisterEventHandler(h centrifuge.BrokerEventHandler) error {
 	b.eventHandler = h
 	servers := b.config.Servers
 	if servers == "" {

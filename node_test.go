@@ -64,7 +64,7 @@ func NewTestBroker() *TestBroker {
 	return &TestBroker{}
 }
 
-func (e *TestBroker) RegisterBrokerEventHandler(_ BrokerEventHandler) error {
+func (e *TestBroker) RegisterEventHandler(_ BrokerEventHandler) error {
 	if e.errorOnRegister {
 		return errors.New("boom")
 	}
@@ -137,7 +137,7 @@ func (e *TestPresenceManager) Subscribe(_ ...string) error                      
 func (e *TestPresenceManager) Unsubscribe(_ ...string) error                     { return nil }
 
 // AddPresence counts every EmitJoin as a published join.
-func (e *TestPresenceManager) AddPresence(_ string, _ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (e *TestPresenceManager) AddPresence(_ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if e.errorOnAddPresence {
 		return AddPresenceResult{}, errors.New("boom")
 	}
@@ -162,7 +162,7 @@ func (e *TestPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceRes
 	if e.errorOnPresence {
 		return PresenceResult{}, errors.New("boom")
 	}
-	return PresenceResult{Presence: map[string]*ClientInfo{}}, nil
+	return PresenceResult{}, nil
 }
 
 func (e *TestPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
@@ -1275,7 +1275,7 @@ func TestSingleFlightPresence(t *testing.T) {
 	defer func() { _ = node.Shutdown(context.Background()) }()
 	result, err := node.Presence("test", PresenceOptions{})
 	require.NoError(t, err)
-	require.Len(t, result.Presence, 0)
+	require.Len(t, presenceByClient(result), 0)
 
 	client := newTestClient(t, node, "42")
 	connectClientV2(t, client)
@@ -1283,7 +1283,7 @@ func TestSingleFlightPresence(t *testing.T) {
 
 	result, err = node.Presence("test", PresenceOptions{})
 	require.NoError(t, err)
-	require.Len(t, result.Presence, 1)
+	require.Len(t, presenceByClient(result), 1)
 
 	stats, err := node.PresenceStats("test")
 	require.NoError(t, err)
@@ -2881,27 +2881,27 @@ func TestNodePresenceOptions(t *testing.T) {
 		node.config.UseSingleFlight = singleFlight
 		for i := 0; i < 5; i++ {
 			id := "c" + strconv.Itoa(i)
-			_, err := node.presenceManager.AddPresence("ch", id, &ClientInfo{ClientID: id}, AddPresenceOptions{})
+			_, err := node.presenceManager.AddPresence("ch", &ClientInfo{ClientID: id}, AddPresenceOptions{})
 			require.NoError(t, err)
 		}
 		res, err := node.Presence("ch", PresenceOptions{})
 		require.NoError(t, err)
-		require.Len(t, res.Presence, 5)
+		require.Len(t, presenceByClient(res), 5)
 		require.Empty(t, res.Cursor)
 
 		res, err = node.Presence("ch", PresenceOptions{Limit: 3})
 		require.NoError(t, err)
-		require.Len(t, res.Presence, 3)
+		require.Len(t, presenceByClient(res), 3)
 		require.Equal(t, "c2", res.Cursor)
 		res, err = node.Presence("ch", PresenceOptions{Limit: 3, Cursor: res.Cursor})
 		require.NoError(t, err)
-		require.Len(t, res.Presence, 2)
+		require.Len(t, presenceByClient(res), 2)
 		require.Empty(t, res.Cursor)
 
 		// A cursor without a limit: everything.
 		res, err = node.Presence("ch", PresenceOptions{Cursor: "c2"})
 		require.NoError(t, err)
-		require.Len(t, res.Presence, 5)
+		require.Len(t, presenceByClient(res), 5)
 	}
 }
 
@@ -2944,7 +2944,7 @@ func TestNodePresenceOrderedSingleFlight(t *testing.T) {
 	node.SetPresenceManager(pm)
 	for i := 0; i < 3; i++ {
 		id := "c" + strconv.Itoa(i)
-		_, err := pm.AddPresence("ch", id, &ClientInfo{ClientID: id}, AddPresenceOptions{})
+		_, err := pm.AddPresence("ch", &ClientInfo{ClientID: id}, AddPresenceOptions{})
 		require.NoError(t, err)
 	}
 	results := make([]PresenceResult, 3)
@@ -2961,13 +2961,16 @@ func TestNodePresenceOrderedSingleFlight(t *testing.T) {
 	}
 	close(pm.release)
 	wg.Wait()
-	require.Len(t, results[0].Presence, 3)
-	require.Empty(t, results[0].Entries)
+	require.Len(t, results[0].Entries, 3)
+	for _, e := range results[0].Entries {
+		require.Zero(t, e.JoinedAt, "the unordered read did not share an ordered flight")
+	}
+	require.Positive(t, results[1].Entries[0].JoinedAt)
 	require.Equal(t, []string{"c0", "c1", "c2"}, presenceEntryIDs(results[1].Entries))
 	require.Equal(t, []string{"c2", "c1", "c0"}, presenceEntryIDs(results[2].Entries))
 }
 
-func presenceEntryIDs(entries []OrderedPresenceEntry) []string {
+func presenceEntryIDs(entries []PresenceEntry) []string {
 	ids := make([]string, len(entries))
 	for i, e := range entries {
 		ids[i] = e.Info.ClientID
@@ -2977,8 +2980,8 @@ func presenceEntryIDs(entries []OrderedPresenceEntry) []string {
 
 // testAddPresence adds presence without join, as AddPresence did before it
 // took options.
-func testAddPresence(pm PresenceManager, ch string, clientID string, info *ClientInfo) error {
-	_, err := pm.AddPresence(ch, clientID, info, AddPresenceOptions{})
+func testAddPresence(pm PresenceManager, ch string, info *ClientInfo) error {
+	_, err := pm.AddPresence(ch, info, AddPresenceOptions{})
 	return err
 }
 
@@ -2999,7 +3002,16 @@ func (noPresenceEvents) Unsubscribe(...string) error                     { retur
 // presenceAll reads all presence of ch in one call.
 func presenceAll(pm PresenceManager, ch string) (map[string]*ClientInfo, error) {
 	res, err := pm.Presence(ch, PresenceOptions{})
-	return res.Presence, err
+	return presenceByClient(res), err
+}
+
+// presenceByClient maps the entries of a presence result by client ID.
+func presenceByClient(res PresenceResult) map[string]*ClientInfo {
+	m := make(map[string]*ClientInfo, len(res.Entries))
+	for _, e := range res.Entries {
+		m[e.Info.ClientID] = e.Info
+	}
+	return m
 }
 
 func TestHubJoinLeaveSubsTransitions(t *testing.T) {
@@ -3269,7 +3281,7 @@ func TestClientPresenceTouchJoinDedup(t *testing.T) {
 	require.Equal(t, []string{"join:" + c.uid, "join:" + c.uid, "leave:" + c.uid}, rec.events())
 	p, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
-	require.Empty(t, p.Presence)
+	require.Empty(t, presenceByClient(p))
 }
 
 // Join/leave without presence publish on every subscribe and unsubscribe and
@@ -3293,7 +3305,7 @@ func TestClientJoinLeaveOnlyChannel(t *testing.T) {
 	require.Equal(t, []string{"join:" + c.uid}, rec.events())
 	p, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
-	require.Empty(t, p.Presence)
+	require.Empty(t, presenceByClient(p))
 
 	// Its own join reached the subscribing client.
 	require.Eventually(t, func() bool {

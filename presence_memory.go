@@ -75,7 +75,8 @@ func (m *MemoryPresenceManager) ordered(ch string) bool {
 }
 
 // AddPresence - see PresenceManager interface description.
-func (m *MemoryPresenceManager) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *MemoryPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	uid := info.ClientID
 	ordered := m.ordered(ch)
 	if opts.EmitJoin && !opts.SkipStore {
 		if joinedAt, ok := m.presenceHub.updateIfPresent(ch, uid, info, ordered); ok {
@@ -145,11 +146,10 @@ func (m *MemoryPresenceManager) Presence(ch string, opts PresenceOptions) (Prese
 			// The cursor of an ordered read.
 			return PresenceResult{}, ErrorBadRequest
 		}
-		presence, cursor := m.presenceHub.getPage(ch, opts.Cursor, opts.Limit)
-		return PresenceResult{Presence: presence, Cursor: cursor}, nil
+		entries, cursor := m.presenceHub.getPage(ch, opts.Cursor, opts.Limit)
+		return PresenceResult{Entries: entries, Cursor: cursor}, nil
 	}
-	presence, err := m.presenceHub.get(ch)
-	return PresenceResult{Presence: presence}, err
+	return PresenceResult{Entries: m.presenceHub.get(ch)}, nil
 }
 
 // PresenceStats - see PresenceManager interface description.
@@ -257,26 +257,26 @@ func (h *presenceHub) remove(ch string, uid string) bool {
 	return true
 }
 
-func (h *presenceHub) get(ch string) (map[string]*ClientInfo, error) {
+func (h *presenceHub) get(ch string) []PresenceEntry {
 	h.RLock()
 	defer h.RUnlock()
 
 	presence, ok := h.presence[ch]
 	if !ok {
-		// return empty map
-		return nil, nil
+		return nil
 	}
 
-	data := make(map[string]*ClientInfo, len(presence))
-	for k, v := range presence {
-		data[k] = v
+	entries := make([]PresenceEntry, 0, len(presence))
+	for _, v := range presence {
+		entries = append(entries, PresenceEntry{Info: v})
 	}
-	return data, nil
+	return entries
 }
 
-// getPage returns up to limit clients with IDs after cursor, in ID order, and
+// getPage returns the limit smallest client IDs after cursor (in no order
+// within the page), and
 // the cursor of the next page ("" if there is none).
-func (h *presenceHub) getPage(ch string, cursor string, limit int) (map[string]*ClientInfo, string) {
+func (h *presenceHub) getPage(ch string, cursor string, limit int) ([]PresenceEntry, string) {
 	h.RLock()
 	defer h.RUnlock()
 	return presencePage(h.presence[ch], cursor, limit)
@@ -284,7 +284,7 @@ func (h *presenceHub) getPage(ch string, cursor string, limit int) (map[string]*
 
 // presencePage selects the limit smallest client IDs after cursor with a
 // bounded max-heap: O(N log limit) per page, no ordered index to maintain.
-func presencePage(presence map[string]*ClientInfo, cursor string, limit int) (map[string]*ClientInfo, string) {
+func presencePage(presence map[string]*ClientInfo, cursor string, limit int) ([]PresenceEntry, string) {
 	if len(presence) == 0 {
 		return nil, ""
 	}
@@ -304,10 +304,10 @@ func presencePage(presence map[string]*ClientInfo, cursor string, limit int) (ma
 			heap.Fix(&h, 0)
 		}
 	}
-	page := make(map[string]*ClientInfo, len(h))
+	page := make([]PresenceEntry, 0, len(h))
 	last := ""
 	for _, id := range h {
-		page[id] = presence[id]
+		page = append(page, PresenceEntry{Info: presence[id]})
 		if id > last {
 			last = id
 		}
@@ -322,7 +322,7 @@ func presencePage(presence map[string]*ClientInfo, cursor string, limit int) (ma
 // join time order (newest first with reverse), and the position to continue
 // from (empty if nothing is left). Entries without a join time (created
 // before ordering was turned on, not refreshed since) are left out.
-func (h *presenceHub) getOrdered(ch string, pos presencePosition, limit int, reverse bool) ([]OrderedPresenceEntry, presencePosition) {
+func (h *presenceHub) getOrdered(ch string, pos presencePosition, limit int, reverse bool) ([]PresenceEntry, presencePosition) {
 	h.RLock()
 	defer h.RUnlock()
 	presence := h.presence[ch]
@@ -365,9 +365,9 @@ func (h *presenceHub) getOrdered(ch string, pos presencePosition, limit int, rev
 	for i := len(page) - 1; i >= 0; i-- {
 		page[i] = heap.Pop(sel).(presencePosition)
 	}
-	entries := make([]OrderedPresenceEntry, len(page))
+	entries := make([]PresenceEntry, len(page))
 	for i, p := range page {
-		entries[i] = OrderedPresenceEntry{Info: presence[p.clientID], JoinedAt: p.joinedAt}
+		entries[i] = PresenceEntry{Info: presence[p.clientID], JoinedAt: p.joinedAt}
 	}
 	if !more {
 		return entries, presencePosition{}

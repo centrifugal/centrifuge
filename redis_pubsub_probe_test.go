@@ -143,7 +143,7 @@ func newProbeTestSentinelBroker(tb testing.TB, probeInterval time.Duration, name
 		},
 	}
 	require.NoError(tb, b.RegisterControlEventHandler(handler))
-	require.NoError(tb, b.RegisterBrokerEventHandler(handler))
+	require.NoError(tb, b.RegisterEventHandler(handler))
 	return b, received, controlReceived
 }
 
@@ -331,7 +331,7 @@ func TestRedisBrokerPubSubProbeIdleConnection(t *testing.T) {
 			return nil
 		},
 	}
-	require.NoError(t, b.RegisterBrokerEventHandler(handler))
+	require.NoError(t, b.RegisterEventHandler(handler))
 	channel := "probe-idle-ch"
 	require.NoError(t, b.Subscribe(channel))
 
@@ -589,7 +589,7 @@ func TestRedisBrokerPubSubProbeShardedIdle(t *testing.T) {
 			return nil
 		},
 	}
-	require.NoError(t, b.RegisterBrokerEventHandler(handler))
+	require.NoError(t, b.RegisterEventHandler(handler))
 
 	// Observe every partition's shard channel: each partition loop must
 	// probe its own channel.
@@ -757,7 +757,7 @@ func TestRedisBrokerPubSubRestartRestoresSharedPollKeyChannels(t *testing.T) {
 			return nil
 		},
 	}
-	require.NoError(t, b.RegisterBrokerEventHandler(handler))
+	require.NoError(t, b.RegisterEventHandler(handler))
 
 	// Subscribe a key channel through the real shared poll path.
 	channel := "sp-channel"
@@ -919,7 +919,7 @@ func TestRedisBrokersResubscribeOnlyRoutedChannels(t *testing.T) {
 		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) { cb(SubscribeReply{}, nil) })
 	})
 	require.NoError(t, node.Run())
-	require.NoError(t, b2.RegisterBrokerEventHandler(node))
+	require.NoError(t, b2.RegisterEventHandler(node))
 	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b1)

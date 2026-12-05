@@ -29,7 +29,7 @@ type controllableBroker struct {
 	unsubscribeFunc func(ch string) error
 }
 
-func (b *controllableBroker) RegisterBrokerEventHandler(_ BrokerEventHandler) error { return nil }
+func (b *controllableBroker) RegisterEventHandler(_ BrokerEventHandler) error { return nil }
 func (b *controllableBroker) Publish(_ string, _ []byte, _ PublishOptions) (PublishResult, error) {
 	return PublishResult{}, nil
 }
