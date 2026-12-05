@@ -36,9 +36,10 @@
     return { client, user, name: info.name || user, country: info.country || '', since: info.since || 0 };
   }
 
-  async function fetchPage(cursor, limit) {
+  async function fetchPage(cursor, limit, order) {
     const q = new URLSearchParams({ limit: String(limit) });
     if (cursor) q.set('cursor', cursor);
+    if (order) q.set('order', order);
     const started = performance.now();
     const resp = await fetch('/api/presence?' + q);
     if (!resp.ok) throw new Error(await resp.text());
@@ -78,7 +79,7 @@
   function renderCards(entries) {
     const frag = document.createDocumentFragment();
     entries
-      .map((e) => person(e.client, e.user, e.conn_info))
+      .map((e) => Object.assign(person(e.client, e.user, e.conn_info), { joinedAt: e.joined_at || 0 }))
       .forEach((p) => {
         const card = el('div', 'card');
         const avatar = el('div', 'avatar', initials(p.name));
@@ -86,7 +87,10 @@
         const who = el('div', 'who');
         who.append(
           el('div', 'name', `${flag(p.country)} ${p.name}`),
-          el('div', 'meta', `${p.user} · ${p.client}` + (p.since ? ` · online ${ago(p.since)}` : '')),
+          // Ordered reads give the join time kept by presence; otherwise
+          // the farm's "since" in conn_info.
+          el('div', 'meta', `${p.user} · ${p.client}` +
+            (p.joinedAt ? ` · joined ${ago(p.joinedAt)} ago` : p.since ? ` · online ${ago(p.since)}` : '')),
         );
         card.append(avatar, who);
         frag.appendChild(card);
@@ -101,7 +105,8 @@
     $('next').disabled = true;
     try {
       const limit = +$('pageSize').value;
-      const page = await fetchPage(cursor, limit);
+      const order = $('order').value;
+      const page = await fetchPage(cursor, limit, order);
       pageNo++;
       seenTotal += page.entries.length;
       cursor = page.next_cursor;
@@ -114,7 +119,7 @@
       const pagesAbout = total ? Math.max(pageNo, Math.ceil(total / Math.max(1, seenTotal / pageNo))) : 0;
       $('pageMeta').innerHTML =
         `Page <b>${pageNo}</b>` + (pagesAbout && cursor ? ` of about <b>${fmt(pagesAbout)}</b>` : '') + ` · ` +
-        `<b>${fmt(page.entries.length)}</b> entries (limit ${fmt(limit)} is a hint) · ` +
+        `<b>${fmt(page.entries.length)}</b> entries` + (order ? '' : ` (limit ${fmt(limit)} is a hint)`) + ` · ` +
         `seen <b>${fmt(seenTotal)}</b>` + (total ? ` of ${fmt(total)}` : '') + ` · ` +
         `read <b>${page.read_ms.toFixed(1)} ms</b>, rendered in ${Math.round(renderMs)} ms · ` +
         (cursor ? `next cursor <code>${cursor}</code>` : '<b>last page</b>');
@@ -129,6 +134,8 @@
   $('first').addEventListener('click', () => loadPage(true));
   $('next').addEventListener('click', () => loadPage(false));
   $('pageSize').addEventListener('change', () => loadPage(true));
+  // A cursor belongs to the order it was read in: start over.
+  $('order').addEventListener('change', () => loadPage(true));
   loadPage(true);
 
   // ---- Full scan: all pages until the cursor is empty ----
@@ -158,7 +165,9 @@
     $('scan').textContent = 'Stop';
     $('scanSummary').textContent = '';
     const limit = +$('scanLimit').value;
+    const order = $('scanOrder').value;
     const seen = new Set();
+    let outOfOrder = 0, lastJoined = 0;
     const times = [];
     let pages = 0, entries = 0, next = '';
     scanJoins = 0; scanLeaves = 0;
@@ -179,10 +188,16 @@
 
     try {
       do {
-        const page = await fetchPage(next, limit);
+        const page = await fetchPage(next, limit, order);
         pages++;
         entries += page.entries.length;
-        for (const e of page.entries) seen.add(e.client);
+        for (const e of page.entries) {
+          seen.add(e.client);
+          if (order) {
+            if (e.joined_at < lastJoined) outOfOrder++;
+            lastJoined = e.joined_at;
+          }
+        }
         times.push(page.read_ms);
         next = page.next_cursor;
         if (pages % 5 === 0 || !next) update();
@@ -192,7 +207,9 @@
       $('scanBar').style.width = done ? '100%' : $('scanBar').style.width;
       $('scanSummary').innerHTML = done
         ? `Read <b>${fmt(seen.size)}</b> members in <b>${fmt(pages)}</b> pages. ` +
-          `${fmt(entries - seen.size)} duplicates (pages work like Redis SCAN: deduplicate by client ID). ` +
+          (order
+            ? `${fmt(entries - seen.size)} duplicates and ${fmt(outOfOrder)} out of order (ordered pages are exact). `
+            : `${fmt(entries - seen.size)} duplicates (pages work like Redis SCAN: deduplicate by client ID). `) +
           `${fmt(scanJoins)} joined and ${fmt(scanLeaves)} left during the read, so they may or may not be in it.`
         : 'Stopped.';
     } catch (e) {

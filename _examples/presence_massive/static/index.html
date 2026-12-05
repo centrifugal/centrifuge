@@ -15,8 +15,8 @@
     </div>
     <p class="subtitle">
         100,000 members in Redis presence. The backend reads them page by page
-        (<code>Node.PresenceWithOptions</code> with a limit and a cursor, served here as
-        <code>GET /api/presence</code>). Counts come from presence stats; joins and
+        (<code>Node.Presence</code> with a limit and a cursor, served here as
+        <code>GET /api/presence</code>), unordered or ordered by join time. Counts come from presence stats; joins and
         leaves come over a subscription.
     </p>
     <div class="stats">
@@ -32,6 +32,13 @@
         <div class="panel-head">
             <h2>Directory</h2>
             <div class="controls">
+                <label>Order
+                    <select id="order">
+                        <option value="">Unordered</option>
+                        <option value="joined">Oldest first</option>
+                        <option value="recent">Newest first</option>
+                    </select>
+                </label>
                 <label>Page size
                     <select id="pageSize">
                         <option>48</option>
@@ -53,6 +60,12 @@
             <div class="panel-head">
                 <h2>Full scan</h2>
                 <div class="controls">
+                    <label>Order
+                        <select id="scanOrder">
+                            <option value="">Unordered</option>
+                            <option value="joined">Oldest first</option>
+                        </select>
+                    </label>
                     <label>Limit
                         <select id="scanLimit">
                             <option>100</option>

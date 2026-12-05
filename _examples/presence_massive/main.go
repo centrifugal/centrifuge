@@ -6,9 +6,10 @@
 // channel one reply with everything is too large, so the backend reads it in
 // pages: Node.Presence with a Limit, continued with the returned
 // Cursor until it is empty. This example exposes that as
-// GET /api/presence?cursor=...&limit=... and shows it in a browser:
+// GET /api/presence?cursor=...&limit=...&order=... and shows it in a browser:
 //
-//   - a member directory browsed page by page;
+//   - a member directory browsed page by page, unordered or ordered by join
+//     time (ordered presence, on for the channel here);
 //   - a full scan through all pages (pages, duplicates, time);
 //   - live presence stats, and joins and leaves over a subscription.
 //
@@ -81,6 +82,10 @@ func main() {
 		// Keeps a per-user count, so presence stats give the number of
 		// unique users without reading the whole presence.
 		EnableUserMapping: func(string) bool { return true },
+		// Keeps each member's join time, so presence can be read ordered by
+		// it (oldest or newest first) in exact pages. Costs one more sorted
+		// set per channel.
+		OrderedPresence: func(ch string) bool { return ch == channel },
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -149,6 +154,8 @@ type presenceEntry struct {
 	Client   string          `json:"client"`
 	User     string          `json:"user"`
 	ConnInfo json.RawMessage `json:"conn_info,omitempty"`
+	// JoinedAt is the join time (Unix ms) in ordered reads.
+	JoinedAt int64 `json:"joined_at,omitempty"`
 }
 
 type presencePage struct {
@@ -160,20 +167,38 @@ type presencePage struct {
 
 // presenceHandler returns one page of the channel's presence. Pass an empty
 // cursor to start and the returned next_cursor to continue; an empty
-// next_cursor means the read is complete. As with Redis SCAN, limit is a hint
-// for the page size, and a client present during the whole read is returned
-// at least once (possibly twice: deduplicate by client ID).
+// next_cursor means the read is complete. A cursor belongs to the order it
+// was read in.
+//
+// Unordered (no order): as with Redis SCAN, limit is a hint for the page
+// size, and a client present during the whole read is returned at least once
+// (possibly twice: deduplicate by client ID).
+//
+// order=joined (oldest first) or order=recent (newest first): ordered by
+// join time, pages of exactly limit entries (the last one may be shorter),
+// each client present during the whole read returned once.
 func presenceHandler(node *centrifuge.Node) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		if limit <= 0 || limit > maxLimit {
 			limit = 100
 		}
-		start := time.Now()
-		result, err := node.Presence(channel, centrifuge.PresenceOptions{
+		opts := centrifuge.PresenceOptions{
 			Cursor: r.URL.Query().Get("cursor"),
 			Limit:  limit,
-		})
+		}
+		switch r.URL.Query().Get("order") {
+		case "":
+		case "joined":
+			opts.Ordered = true
+		case "recent":
+			opts.Ordered, opts.Reverse = true, true
+		default:
+			http.Error(w, "bad order", http.StatusBadRequest)
+			return
+		}
+		start := time.Now()
+		result, err := node.Presence(channel, opts)
 		if err != nil {
 			if errors.Is(err, centrifuge.ErrorBadRequest) {
 				http.Error(w, "bad cursor", http.StatusBadRequest)
@@ -183,12 +208,15 @@ func presenceHandler(node *centrifuge.Node) http.HandlerFunc {
 			return
 		}
 		page := presencePage{
-			Entries:    make([]presenceEntry, 0, len(result.Presence)),
+			Entries:    make([]presenceEntry, 0, len(result.Presence)+len(result.Entries)),
 			NextCursor: result.Cursor,
 			ReadMs:     float64(time.Since(start).Microseconds()) / 1000,
 		}
 		for _, info := range result.Presence {
 			page.Entries = append(page.Entries, presenceEntry{Client: info.ClientID, User: info.UserID, ConnInfo: info.ConnInfo})
+		}
+		for _, e := range result.Entries {
+			page.Entries = append(page.Entries, presenceEntry{Client: e.Info.ClientID, User: e.Info.UserID, ConnInfo: e.Info.ConnInfo, JoinedAt: e.JoinedAt})
 		}
 		writeJSON(w, page)
 	}
