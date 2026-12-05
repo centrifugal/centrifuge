@@ -96,9 +96,9 @@
     return e;
   }
 
-  function renderCards(entries) {
+  function renderCards(items) {
     const frag = document.createDocumentFragment();
-    entries
+    items
       .map((e) => Object.assign(person(e.client, e.user, e.conn_info), { joinedAt: e.joined_at || 0 }))
       .forEach((p) => {
         const card = el('div', 'card');
@@ -128,19 +128,19 @@
       const order = $('order').value;
       // A page may be empty and still have a cursor: an ordered read
       // examines a bounded number of members per call, and members without a
-      // presence entry are skipped. Keep reading until entries come or the
+      // presence entry are skipped. Keep reading until items come or the
       // cursor ends.
       let page = await fetchPage(cursor, limit, order);
-      for (let i = 0; i < 100 && !page.entries.length && page.next_cursor; i++) {
+      for (let i = 0; i < 100 && !page.items.length && page.next_cursor; i++) {
         const next = await fetchPage(page.next_cursor, limit, order);
         next.read_ms += page.read_ms;
         page = next;
       }
       pageNo++;
-      seenTotal += page.entries.length;
+      seenTotal += page.items.length;
       cursor = page.next_cursor;
       const started = performance.now();
-      renderCards(page.entries);
+      renderCards(page.items);
       const renderMs = performance.now() - started;
       // The cursor only moves forward (no jumping to a page), so the number
       // of pages is an estimate from the presence stats.
@@ -148,7 +148,7 @@
       const pagesAbout = total ? Math.max(pageNo, Math.ceil(total / Math.max(1, seenTotal / pageNo))) : 0;
       $('pageMeta').innerHTML =
         `Page <b>${pageNo}</b>` + (pagesAbout && cursor ? ` of about <b>${fmt(pagesAbout)}</b>` : '') + ` · ` +
-        `<b>${fmt(page.entries.length)}</b> entries` + (order ? '' : ` (limit ${fmt(limit)} is a hint)`) + ` · ` +
+        `<b>${fmt(page.items.length)}</b> items` + (order ? '' : ` (limit ${fmt(limit)} is a hint)`) + ` · ` +
         `seen <b>${fmt(seenTotal)}</b>` + (total ? ` of ${fmt(total)}` : '') + ` · ` +
         `read <b>${page.read_ms.toFixed(1)} ms</b>, rendered in ${Math.round(renderMs)} ms · ` +
         (cursor ? `next cursor <code>${cursor}</code>` : '<b>last page</b>');
@@ -198,7 +198,7 @@
     const seen = new Set();
     let outOfOrder = 0, lastJoined = 0;
     const times = [];
-    let pages = 0, entries = 0, next = '';
+    let pages = 0, items = 0, next = '';
     scanJoins = 0; scanLeaves = 0;
     const expected = lastStats ? lastStats.num_clients : 0;
     const started = performance.now();
@@ -206,11 +206,11 @@
     const update = () => {
       const elapsed = performance.now() - started;
       $('scanPages').textContent = fmt(pages);
-      $('scanEntries').textContent = fmt(entries);
+      $('scanItems').textContent = fmt(items);
       $('scanUnique').textContent = fmt(seen.size);
-      $('scanDups').textContent = fmt(entries - seen.size);
+      $('scanDups').textContent = fmt(items - seen.size);
       $('scanElapsed').textContent = elapsed < 1000 ? Math.round(elapsed) + ' ms' : (elapsed / 1000).toFixed(2) + ' s';
-      $('scanRate').textContent = fmt(Math.round(entries / Math.max(elapsed, 1) * 1000));
+      $('scanRate').textContent = fmt(Math.round(items / Math.max(elapsed, 1) * 1000));
       if (expected) $('scanBar').style.width = Math.min(100, seen.size / expected * 100).toFixed(1) + '%';
       drawChart(times);
     };
@@ -219,8 +219,8 @@
       do {
         const page = await fetchPage(next, limit, order);
         pages++;
-        entries += page.entries.length;
-        for (const e of page.entries) {
+        items += page.items.length;
+        for (const e of page.items) {
           seen.add(e.client);
           if (order) {
             if (e.joined_at < lastJoined) outOfOrder++;
@@ -237,8 +237,8 @@
       $('scanSummary').innerHTML = done
         ? `Read <b>${fmt(seen.size)}</b> members in <b>${fmt(pages)}</b> pages. ` +
           (order
-            ? `${fmt(entries - seen.size)} duplicates and ${fmt(outOfOrder)} out of order (ordered pages are exact). `
-            : `${fmt(entries - seen.size)} duplicates (pages work like Redis SCAN: deduplicate by client ID). `) +
+            ? `${fmt(items - seen.size)} duplicates and ${fmt(outOfOrder)} out of order (ordered pages are exact). `
+            : `${fmt(items - seen.size)} duplicates (pages work like Redis SCAN: deduplicate by client ID). `) +
           `${fmt(scanJoins)} joined and ${fmt(scanLeaves)} left during the read, so they may or may not be in it.`
         : 'Stopped.';
     } catch (e) {

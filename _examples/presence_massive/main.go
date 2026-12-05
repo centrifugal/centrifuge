@@ -150,7 +150,7 @@ func main() {
 	_ = node.Shutdown(ctx)
 }
 
-type presenceEntry struct {
+type presenceItem struct {
 	Client   string          `json:"client"`
 	User     string          `json:"user"`
 	ConnInfo json.RawMessage `json:"conn_info,omitempty"`
@@ -159,8 +159,8 @@ type presenceEntry struct {
 }
 
 type presencePage struct {
-	Entries    []presenceEntry `json:"entries"`
-	NextCursor string          `json:"next_cursor"`
+	Items      []presenceItem `json:"items"`
+	NextCursor string         `json:"next_cursor"`
 	// ReadMs is the time the page took to read, for the demo.
 	ReadMs float64 `json:"read_ms"`
 }
@@ -208,12 +208,12 @@ func presenceHandler(node *centrifuge.Node) http.HandlerFunc {
 			return
 		}
 		page := presencePage{
-			Entries:    make([]presenceEntry, 0, len(result.Items)),
+			Items:      make([]presenceItem, 0, len(result.Items)),
 			NextCursor: result.Cursor,
 			ReadMs:     float64(time.Since(start).Microseconds()) / 1000,
 		}
 		for _, e := range result.Items {
-			page.Entries = append(page.Entries, presenceEntry{Client: e.Info.ClientID, User: e.Info.UserID, ConnInfo: e.Info.ConnInfo, JoinedAt: e.JoinedAt})
+			page.Items = append(page.Items, presenceItem{Client: e.Info.ClientID, User: e.Info.UserID, ConnInfo: e.Info.ConnInfo, JoinedAt: e.JoinedAt})
 		}
 		writeJSON(w, page)
 	}
