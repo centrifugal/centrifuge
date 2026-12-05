@@ -473,7 +473,7 @@ func (m *RedisPresenceManager) Presence(ch string, opts PresenceOptions) (Presen
 	if err != nil {
 		return PresenceResult{}, err
 	}
-	return PresenceResult{Entries: entries}, nil
+	return PresenceResult{Items: entries}, nil
 }
 
 func (m *RedisPresenceManager) presencePageScriptKeysArgs(s *RedisShard, ch string, opts PresenceOptions) ([]string, []string) {
@@ -519,7 +519,7 @@ func (m *RedisPresenceManager) presencePage(s *RedisShard, ch string, opts Prese
 	if cursor == "0" {
 		cursor = ""
 	}
-	return PresenceResult{Entries: page, Cursor: cursor}, nil
+	return PresenceResult{Items: page, Cursor: cursor}, nil
 }
 
 func (m *RedisPresenceManager) presenceOrderedScriptKeysArgs(s *RedisShard, ch string, opts PresenceOptions, pos presencePosition) ([]string, []string) {
@@ -567,7 +567,7 @@ func (m *RedisPresenceManager) presenceOrdered(s *RedisShard, ch string, opts Pr
 	if err != nil || len(values)%3 != 0 {
 		return PresenceResult{}, errors.New("wrong Redis reply entries")
 	}
-	entries := make([]PresenceEntry, 0, len(values)/3)
+	entries := make([]PresenceItem, 0, len(values)/3)
 	for i := 0; i < len(values); i += 3 {
 		payload, err := values[i+1].ToString()
 		if err != nil {
@@ -585,9 +585,9 @@ func (m *RedisPresenceManager) presenceOrdered(s *RedisShard, ch string, opts Pr
 		if err != nil {
 			return PresenceResult{}, errors.New("wrong Redis reply join time")
 		}
-		entries = append(entries, PresenceEntry{Info: infoFromProto(&f), JoinedAt: joinedAt})
+		entries = append(entries, PresenceItem{Info: infoFromProto(&f), JoinedAt: joinedAt})
 	}
-	result := PresenceResult{Entries: entries}
+	result := PresenceResult{Items: entries}
 	if opts.Limit > 0 && nextID != "" {
 		joinedAt, err := parseJoinTime(nextScore)
 		if err != nil {
@@ -634,7 +634,7 @@ func (m *RedisPresenceManager) presenceStatsScriptKeysArgs(s *RedisShard, ch str
 	return keys, args, nil
 }
 
-func (m *RedisPresenceManager) presence(s *RedisShard, ch string) ([]PresenceEntry, error) {
+func (m *RedisPresenceManager) presence(s *RedisShard, ch string) ([]PresenceItem, error) {
 	keys, args, err := m.presenceScriptKeysArgs(s, ch)
 	if err != nil {
 		return nil, err
@@ -651,11 +651,11 @@ func (m *RedisPresenceManager) presence(s *RedisShard, ch string) ([]PresenceEnt
 }
 
 // presenceEntries decodes client ID / client info pairs (HGETALL, HSCAN).
-func presenceEntries(result []rueidis.RedisMessage) ([]PresenceEntry, error) {
+func presenceEntries(result []rueidis.RedisMessage) ([]PresenceItem, error) {
 	if len(result)%2 != 0 {
 		return nil, errors.New("presenceEntries expects even number of values result")
 	}
-	entries := make([]PresenceEntry, 0, len(result)/2)
+	entries := make([]PresenceItem, 0, len(result)/2)
 	for i := 0; i < len(result); i += 2 {
 		value, err := result[i+1].ToString()
 		if err != nil {
@@ -666,7 +666,7 @@ func presenceEntries(result []rueidis.RedisMessage) ([]PresenceEntry, error) {
 		if err != nil {
 			return nil, errors.New("can not unmarshal value to ClientInfo")
 		}
-		entries = append(entries, PresenceEntry{Info: infoFromProto(&f)})
+		entries = append(entries, PresenceItem{Info: infoFromProto(&f)})
 	}
 	return entries, nil
 }

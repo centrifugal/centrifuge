@@ -139,7 +139,7 @@ func (m *MemoryPresenceManager) Presence(ch string, opts PresenceOptions) (Prese
 		if next.clientID != "" {
 			cursor = next.cursor()
 		}
-		return PresenceResult{Entries: entries, Cursor: cursor}, nil
+		return PresenceResult{Items: entries, Cursor: cursor}, nil
 	}
 	if opts.Limit > 0 {
 		if strings.HasPrefix(opts.Cursor, presenceOrderedCursorPrefix) {
@@ -147,9 +147,9 @@ func (m *MemoryPresenceManager) Presence(ch string, opts PresenceOptions) (Prese
 			return PresenceResult{}, ErrorBadRequest
 		}
 		entries, cursor := m.presenceHub.getPage(ch, opts.Cursor, opts.Limit)
-		return PresenceResult{Entries: entries, Cursor: cursor}, nil
+		return PresenceResult{Items: entries, Cursor: cursor}, nil
 	}
-	return PresenceResult{Entries: m.presenceHub.get(ch)}, nil
+	return PresenceResult{Items: m.presenceHub.get(ch)}, nil
 }
 
 // PresenceStats - see PresenceManager interface description.
@@ -257,7 +257,7 @@ func (h *presenceHub) remove(ch string, uid string) bool {
 	return true
 }
 
-func (h *presenceHub) get(ch string) []PresenceEntry {
+func (h *presenceHub) get(ch string) []PresenceItem {
 	h.RLock()
 	defer h.RUnlock()
 
@@ -266,9 +266,9 @@ func (h *presenceHub) get(ch string) []PresenceEntry {
 		return nil
 	}
 
-	entries := make([]PresenceEntry, 0, len(presence))
+	entries := make([]PresenceItem, 0, len(presence))
 	for _, v := range presence {
-		entries = append(entries, PresenceEntry{Info: v})
+		entries = append(entries, PresenceItem{Info: v})
 	}
 	return entries
 }
@@ -276,7 +276,7 @@ func (h *presenceHub) get(ch string) []PresenceEntry {
 // getPage returns the limit smallest client IDs after cursor (in no order
 // within the page), and
 // the cursor of the next page ("" if there is none).
-func (h *presenceHub) getPage(ch string, cursor string, limit int) ([]PresenceEntry, string) {
+func (h *presenceHub) getPage(ch string, cursor string, limit int) ([]PresenceItem, string) {
 	h.RLock()
 	defer h.RUnlock()
 	return presencePage(h.presence[ch], cursor, limit)
@@ -284,7 +284,7 @@ func (h *presenceHub) getPage(ch string, cursor string, limit int) ([]PresenceEn
 
 // presencePage selects the limit smallest client IDs after cursor with a
 // bounded max-heap: O(N log limit) per page, no ordered index to maintain.
-func presencePage(presence map[string]*ClientInfo, cursor string, limit int) ([]PresenceEntry, string) {
+func presencePage(presence map[string]*ClientInfo, cursor string, limit int) ([]PresenceItem, string) {
 	if len(presence) == 0 {
 		return nil, ""
 	}
@@ -304,10 +304,10 @@ func presencePage(presence map[string]*ClientInfo, cursor string, limit int) ([]
 			heap.Fix(&h, 0)
 		}
 	}
-	page := make([]PresenceEntry, 0, len(h))
+	page := make([]PresenceItem, 0, len(h))
 	last := ""
 	for _, id := range h {
-		page = append(page, PresenceEntry{Info: presence[id]})
+		page = append(page, PresenceItem{Info: presence[id]})
 		if id > last {
 			last = id
 		}
@@ -322,7 +322,7 @@ func presencePage(presence map[string]*ClientInfo, cursor string, limit int) ([]
 // join time order (newest first with reverse), and the position to continue
 // from (empty if nothing is left). Entries without a join time (created
 // before ordering was turned on, not refreshed since) are left out.
-func (h *presenceHub) getOrdered(ch string, pos presencePosition, limit int, reverse bool) ([]PresenceEntry, presencePosition) {
+func (h *presenceHub) getOrdered(ch string, pos presencePosition, limit int, reverse bool) ([]PresenceItem, presencePosition) {
 	h.RLock()
 	defer h.RUnlock()
 	presence := h.presence[ch]
@@ -365,9 +365,9 @@ func (h *presenceHub) getOrdered(ch string, pos presencePosition, limit int, rev
 	for i := len(page) - 1; i >= 0; i-- {
 		page[i] = heap.Pop(sel).(presencePosition)
 	}
-	entries := make([]PresenceEntry, len(page))
+	entries := make([]PresenceItem, len(page))
 	for i, p := range page {
-		entries[i] = PresenceEntry{Info: presence[p.clientID], JoinedAt: p.joinedAt}
+		entries[i] = PresenceItem{Info: presence[p.clientID], JoinedAt: p.joinedAt}
 	}
 	if !more {
 		return entries, presencePosition{}

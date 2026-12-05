@@ -4574,11 +4574,11 @@ func newGatedPresenceManager() *gatedPresenceManager {
 func (m *gatedPresenceManager) Presence(ch string, _ PresenceOptions) (PresenceResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var entries []PresenceEntry
+	var entries []PresenceItem
 	for clientID := range m.present[ch] {
-		entries = append(entries, PresenceEntry{Info: &ClientInfo{ClientID: clientID}})
+		entries = append(entries, PresenceItem{Info: &ClientInfo{ClientID: clientID}})
 	}
-	return PresenceResult{Entries: entries}, nil
+	return PresenceResult{Items: entries}, nil
 }
 
 func (m *gatedPresenceManager) PresenceStats(_ string) (PresenceStats, error) {

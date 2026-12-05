@@ -31,7 +31,7 @@ type PresenceOptions struct {
 	// Ordered.
 	Limit int
 	// Ordered reads presence ordered by join time, oldest first, with
-	// PresenceEntry.JoinedAt set. Only for channels with ordered presence (see
+	// PresenceItem.JoinedAt set. Only for channels with ordered presence (see
 	// RedisPresenceManagerConfig.OrderedPresence), ErrorBadRequest otherwise.
 	// Pages are exact: Limit entries each (fewer only on the last page, or
 	// when a page has skipped many expired entries), no duplicates, and
@@ -44,8 +44,8 @@ type PresenceOptions struct {
 	Reverse bool
 }
 
-// PresenceEntry is a presence entry: a client connection in a channel.
-type PresenceEntry struct {
+// PresenceItem is a presence entry: a client connection in a channel.
+type PresenceItem struct {
 	// Info is the client information.
 	Info *ClientInfo
 	// JoinedAt is the join time, Unix milliseconds, set in an ordered read
@@ -58,11 +58,11 @@ type PresenceEntry struct {
 
 // PresenceResult is the result of a presence read.
 type PresenceResult struct {
-	// Entries are the channel's client connections, at most one entry per
+	// Items are the channel's client connections, at most one item per
 	// client ID in a result (pages may repeat one, see PresenceOptions.Limit).
 	// In no particular order, or ordered by join time in an ordered read
 	// (PresenceOptions.Ordered).
-	Entries []PresenceEntry
+	Items []PresenceItem
 	// Cursor is the pagination cursor for the next page, empty when this was
 	// the last one. Opaque: pass it as is in PresenceOptions.Cursor.
 	Cursor string

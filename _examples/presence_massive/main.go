@@ -208,11 +208,11 @@ func presenceHandler(node *centrifuge.Node) http.HandlerFunc {
 			return
 		}
 		page := presencePage{
-			Entries:    make([]presenceEntry, 0, len(result.Entries)),
+			Entries:    make([]presenceEntry, 0, len(result.Items)),
 			NextCursor: result.Cursor,
 			ReadMs:     float64(time.Since(start).Microseconds()) / 1000,
 		}
-		for _, e := range result.Entries {
+		for _, e := range result.Items {
 			page.Entries = append(page.Entries, presenceEntry{Client: e.Info.ClientID, User: e.Info.UserID, ConnInfo: e.Info.ConnInfo, JoinedAt: e.JoinedAt})
 		}
 		writeJSON(w, page)

@@ -296,19 +296,19 @@ func newOrderedMemoryPresenceManager(t *testing.T, ordered func(string) bool) (*
 	return m, &clock
 }
 
-func memoryOrderedPages(t *testing.T, m *MemoryPresenceManager, ch string, limit int, reverse bool) ([]PresenceEntry, []int) {
+func memoryOrderedPages(t *testing.T, m *MemoryPresenceManager, ch string, limit int, reverse bool) ([]PresenceItem, []int) {
 	t.Helper()
-	var all []PresenceEntry
+	var all []PresenceItem
 	var sizes []int
 	cursor := ""
 	for {
 		res, err := m.Presence(ch, PresenceOptions{Ordered: true, Reverse: reverse, Limit: limit, Cursor: cursor})
 		require.NoError(t, err)
-		for _, e := range res.Entries {
+		for _, e := range res.Items {
 			require.Positive(t, e.JoinedAt, "an ordered read carries join times")
 		}
-		all = append(all, res.Entries...)
-		sizes = append(sizes, len(res.Entries))
+		all = append(all, res.Items...)
+		sizes = append(sizes, len(res.Items))
 		if res.Cursor == "" {
 			return all, sizes
 		}
@@ -352,13 +352,13 @@ func TestMemoryPresenceOrdered(t *testing.T) {
 	require.Equal(t, reversed, presenceEntryIDs(desc))
 	full, err := m.Presence(ch, PresenceOptions{Ordered: true})
 	require.NoError(t, err)
-	require.Equal(t, expected, presenceEntryIDs(full.Entries))
+	require.Equal(t, expected, presenceEntryIDs(full.Items))
 	require.Empty(t, full.Cursor)
 
 	// Stable: the member at the position leaves, one ahead leaves, one joins.
 	page, err := m.Presence(ch, PresenceOptions{Ordered: true, Limit: 4})
 	require.NoError(t, err)
-	require.Equal(t, expected[:4], presenceEntryIDs(page.Entries))
+	require.Equal(t, expected[:4], presenceEntryIDs(page.Items))
 	_, err = m.RemovePresence(ch, &ClientInfo{ClientID: expected[3]}, RemovePresenceOptions{})
 	require.NoError(t, err)
 	_, err = m.RemovePresence(ch, &ClientInfo{ClientID: expected[5]}, RemovePresenceOptions{})
@@ -367,7 +367,7 @@ func TestMemoryPresenceOrdered(t *testing.T) {
 	page, err = m.Presence(ch, PresenceOptions{Ordered: true, Limit: 100, Cursor: page.Cursor})
 	require.NoError(t, err)
 	rest := append(append([]string{expected[4]}, expected[6:]...), "z")
-	require.Equal(t, rest, presenceEntryIDs(page.Entries))
+	require.Equal(t, rest, presenceEntryIDs(page.Items))
 	require.Empty(t, page.Cursor)
 
 	// Removed and added again: a new join time.
@@ -383,7 +383,7 @@ func TestMemoryPresenceOrdered(t *testing.T) {
 	require.ErrorIs(t, err, ErrorBadRequest, "an ordered cursor in an unordered read")
 	res2, err := m.Presence("empty", PresenceOptions{Ordered: true, Limit: 2})
 	require.NoError(t, err)
-	require.Empty(t, res2.Entries)
+	require.Empty(t, res2.Items)
 	require.Empty(t, res2.Cursor)
 }
 
@@ -405,15 +405,15 @@ func TestMemoryPresenceOrderedTurnedOn(t *testing.T) {
 	on.Store(true)
 	res, err := m.Presence(ch, PresenceOptions{Ordered: true})
 	require.NoError(t, err)
-	require.Empty(t, res.Entries)
+	require.Empty(t, res.Items)
 	clock.Add(5)
 	add, err := m.AddPresence(ch, &ClientInfo{ClientID: "c2"}, AddPresenceOptions{})
 	require.NoError(t, err)
 	require.Equal(t, clock.Load(), add.JoinedAt)
 	res, err = m.Presence(ch, PresenceOptions{Ordered: true, Limit: 10})
 	require.NoError(t, err)
-	require.Equal(t, []string{"c2"}, presenceEntryIDs(res.Entries))
-	require.Equal(t, clock.Load(), res.Entries[0].JoinedAt)
+	require.Equal(t, []string{"c2"}, presenceEntryIDs(res.Items))
+	require.Equal(t, clock.Load(), res.Items[0].JoinedAt)
 
 	add, err = m.AddPresence(ch, &ClientInfo{ClientID: "c3"}, AddPresenceOptions{EmitJoin: true, SkipStore: true})
 	require.NoError(t, err)
@@ -459,5 +459,5 @@ func TestMemoryPresenceOrderedTurnedOff(t *testing.T) {
 	require.Equal(t, joined, add.JoinedAt, "kept while ordering was off")
 	res, err := m.Presence(ch, PresenceOptions{Ordered: true})
 	require.NoError(t, err)
-	require.Equal(t, []string{"c2", "c1"}, presenceEntryIDs(res.Entries))
+	require.Equal(t, []string{"c2", "c1"}, presenceEntryIDs(res.Items))
 }

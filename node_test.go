@@ -2961,16 +2961,16 @@ func TestNodePresenceOrderedSingleFlight(t *testing.T) {
 	}
 	close(pm.release)
 	wg.Wait()
-	require.Len(t, results[0].Entries, 3)
-	for _, e := range results[0].Entries {
+	require.Len(t, results[0].Items, 3)
+	for _, e := range results[0].Items {
 		require.Zero(t, e.JoinedAt, "the unordered read did not share an ordered flight")
 	}
-	require.Positive(t, results[1].Entries[0].JoinedAt)
-	require.Equal(t, []string{"c0", "c1", "c2"}, presenceEntryIDs(results[1].Entries))
-	require.Equal(t, []string{"c2", "c1", "c0"}, presenceEntryIDs(results[2].Entries))
+	require.Positive(t, results[1].Items[0].JoinedAt)
+	require.Equal(t, []string{"c0", "c1", "c2"}, presenceEntryIDs(results[1].Items))
+	require.Equal(t, []string{"c2", "c1", "c0"}, presenceEntryIDs(results[2].Items))
 }
 
-func presenceEntryIDs(entries []PresenceEntry) []string {
+func presenceEntryIDs(entries []PresenceItem) []string {
 	ids := make([]string, len(entries))
 	for i, e := range entries {
 		ids[i] = e.Info.ClientID
@@ -3007,8 +3007,8 @@ func presenceAll(pm PresenceManager, ch string) (map[string]*ClientInfo, error) 
 
 // presenceByClient maps the entries of a presence result by client ID.
 func presenceByClient(res PresenceResult) map[string]*ClientInfo {
-	m := make(map[string]*ClientInfo, len(res.Entries))
-	for _, e := range res.Entries {
+	m := make(map[string]*ClientInfo, len(res.Items))
+	for _, e := range res.Items {
 		m[e.Info.ClientID] = e.Info
 	}
 	return m

@@ -996,19 +996,19 @@ func redisOrderedCases(ordered func(string) bool) []redisJoinLeaveCase {
 func allOrdered(string) bool { return true }
 
 // presenceOrderedPages reads all pages of an ordered read.
-func presenceOrderedPages(t *testing.T, pm PresenceManager, ch string, limit int, reverse bool) ([]PresenceEntry, []int) {
+func presenceOrderedPages(t *testing.T, pm PresenceManager, ch string, limit int, reverse bool) ([]PresenceItem, []int) {
 	t.Helper()
-	var all []PresenceEntry
+	var all []PresenceItem
 	var sizes []int
 	cursor := ""
 	for {
 		res, err := pm.Presence(ch, PresenceOptions{Ordered: true, Reverse: reverse, Limit: limit, Cursor: cursor})
 		require.NoError(t, err)
-		for _, e := range res.Entries {
+		for _, e := range res.Items {
 			require.Positive(t, e.JoinedAt, "an ordered read carries join times")
 		}
-		all = append(all, res.Entries...)
-		sizes = append(sizes, len(res.Entries))
+		all = append(all, res.Items...)
+		sizes = append(sizes, len(res.Items))
 		if res.Cursor == "" {
 			return all, sizes
 		}
@@ -1019,7 +1019,7 @@ func presenceOrderedPages(t *testing.T, pm PresenceManager, ch string, limit int
 
 // requireOrdered checks entries are in (join time, client ID) order, newest
 // first with reverse, without duplicates.
-func requireOrdered(t *testing.T, entries []PresenceEntry, reverse bool) {
+func requireOrdered(t *testing.T, entries []PresenceItem, reverse bool) {
 	t.Helper()
 	seen := map[string]struct{}{}
 	for i, e := range entries {
@@ -1088,20 +1088,20 @@ func TestRedisPresenceOrderedPages(t *testing.T) {
 			// Limit <= 0: all of it in one result.
 			res, err := pm.Presence(ch, PresenceOptions{Ordered: true})
 			require.NoError(t, err)
-			require.Equal(t, ascIDs, presenceEntryIDs(res.Entries))
+			require.Equal(t, ascIDs, presenceEntryIDs(res.Items))
 			require.Empty(t, res.Cursor)
 			res, err = pm.Presence(ch, PresenceOptions{Ordered: true, Reverse: true, Limit: -1})
 			require.NoError(t, err)
-			require.Equal(t, descIDs, presenceEntryIDs(res.Entries), "reverse")
+			require.Equal(t, descIDs, presenceEntryIDs(res.Items), "reverse")
 			// One page with everything: no cursor.
 			res, err = pm.Presence(ch, PresenceOptions{Ordered: true, Limit: num})
 			require.NoError(t, err)
-			require.Len(t, res.Entries, num)
+			require.Len(t, res.Items, num)
 			require.Empty(t, res.Cursor)
 
 			res, err = pm.Presence("empty", PresenceOptions{Ordered: true, Limit: 10})
 			require.NoError(t, err)
-			require.Empty(t, res.Entries)
+			require.Empty(t, res.Items)
 			require.Empty(t, res.Cursor)
 		})
 	}
@@ -1134,15 +1134,15 @@ func TestRedisPresenceOrderedPagesStable(t *testing.T) {
 				}
 				full, err := pm.Presence(ch, PresenceOptions{Ordered: true, Reverse: reverse})
 				require.NoError(t, err)
-				order := presenceEntryIDs(full.Entries)
+				order := presenceEntryIDs(full.Items)
 				removed := map[string]bool{}
-				var got []PresenceEntry
+				var got []PresenceItem
 				cursor := ""
 				for page := 0; ; page++ {
 					res, err := pm.Presence(ch, PresenceOptions{Ordered: true, Reverse: reverse, Limit: 10, Cursor: cursor})
 					require.NoError(t, err)
-					got = append(got, res.Entries...)
-					for _, e := range res.Entries {
+					got = append(got, res.Items...)
+					for _, e := range res.Items {
 						require.False(t, removed[e.Info.ClientID], "removed %s returned", e.Info.ClientID)
 					}
 					if res.Cursor == "" {
@@ -1153,9 +1153,9 @@ func TestRedisPresenceOrderedPagesStable(t *testing.T) {
 					// leaves, a new one joins; and the member at the position
 					// leaves (the cursor is a position, not a member).
 					if page < 5 {
-						last := res.Entries[len(res.Entries)-1].Info.ClientID
+						last := res.Items[len(res.Items)-1].Info.ClientID
 						remove(last)
-						remove(res.Entries[0].Info.ClientID)
+						remove(res.Items[0].Info.ClientID)
 						ahead := order[len(got)+len(removed)+3]
 						remove(ahead)
 						removed[ahead] = true
@@ -1309,7 +1309,7 @@ func TestRedisPresenceOrderedSkips(t *testing.T) {
 
 			res, err := pm.Presence(ch, PresenceOptions{Ordered: true})
 			require.NoError(t, err)
-			require.Len(t, res.Entries, 10)
+			require.Len(t, res.Items, 10)
 		})
 	}
 }
@@ -1340,15 +1340,15 @@ func TestRedisPresenceOrderedTurnedOn(t *testing.T) {
 		on.Store(true)
 		res, err := pm.Presence(ch, PresenceOptions{Ordered: true})
 		require.NoError(t, err)
-		require.Empty(t, res.Entries)
+		require.Empty(t, res.Items)
 		r, err := pm.AddPresence(ch, c2, AddPresenceOptions{EmitJoin: true})
 		require.NoError(t, err)
 		require.False(t, r.Joined)
 		require.Positive(t, r.JoinedAt, "backfilled")
 		res, err = pm.Presence(ch, PresenceOptions{Ordered: true, Limit: 10})
 		require.NoError(t, err)
-		require.Equal(t, []string{"c2"}, presenceEntryIDs(res.Entries))
-		require.Equal(t, r.JoinedAt, res.Entries[0].JoinedAt)
+		require.Equal(t, []string{"c2"}, presenceEntryIDs(res.Items))
+		require.Equal(t, r.JoinedAt, res.Items[0].JoinedAt)
 		r2, err := pm.AddPresence(ch, c2, AddPresenceOptions{EmitJoin: true})
 		require.NoError(t, err)
 		require.Equal(t, r.JoinedAt, r2.JoinedAt)
@@ -1408,7 +1408,7 @@ func TestRedisPresenceOrderedTurnedOff(t *testing.T) {
 			require.Equal(t, joined[2], r.JoinedAt, "kept while ordering was off")
 			res, err := pm.Presence(ch, PresenceOptions{Ordered: true})
 			require.NoError(t, err)
-			require.Equal(t, []string{"c3", "c1"}, presenceEntryIDs(res.Entries))
+			require.Equal(t, []string{"c3", "c1"}, presenceEntryIDs(res.Items))
 			s := pm.getShard(ch)
 			n, err := s.client.Do(context.Background(), s.client.B().Zcard().Key(string(pm.orderKey(s, ch))).Build()).AsInt64()
 			require.NoError(t, err)
@@ -1565,11 +1565,11 @@ func TestRedisPresenceOrderedTies(t *testing.T) {
 
 			for _, limit := range []int{0, 7, 1000} {
 				for _, reverse := range []bool{false, true} {
-					var got []PresenceEntry
+					var got []PresenceItem
 					if limit == 0 {
 						res, err := pm.Presence(ch, PresenceOptions{Ordered: true, Reverse: reverse})
 						require.NoError(t, err)
-						got = res.Entries
+						got = res.Items
 					} else {
 						got, _ = presenceOrderedPages(t, pm, ch, limit, reverse)
 					}
