@@ -72,8 +72,12 @@ aside { display: flex; flex-direction: column; gap: 16px; }
 .panel {
     background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
 }
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
-.controls { display: flex; align-items: center; gap: 8px; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 12px; margin-bottom: 10px; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* The side panel is narrow: its controls go on their own row, the button at
+   the end. */
+.scan .panel-head { flex-direction: column; align-items: stretch; }
+.scan .controls button { margin-left: auto; }
 .controls label { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 6px; }
 
 select, button {
