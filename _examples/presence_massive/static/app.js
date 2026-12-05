@@ -48,6 +48,26 @@
     return page;
   }
 
+  // ---- Controls: kept in localStorage across reloads ----
+
+  const storageKey = 'presence_massive.controls';
+  const controls = ['order', 'pageSize', 'scanOrder', 'scanLimit'];
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
+    for (const id of controls) {
+      const select = $(id);
+      // Only a value the select still offers.
+      if ([...select.options].some((o) => o.value === saved[id])) select.value = saved[id];
+    }
+  } catch (e) { /* storage unavailable or corrupt: defaults */ }
+  for (const id of controls) {
+    $(id).addEventListener('change', () => {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(controls.map((c) => [c, $(c).value]))));
+      } catch (e) { /* storage unavailable */ }
+    });
+  }
+
   // ---- Stats ----
 
   let lastStats = null;
