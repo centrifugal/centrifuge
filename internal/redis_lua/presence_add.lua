@@ -6,7 +6,7 @@
 -- KEYS[5] - join/leave mark key: a set of client IDs (zset mode), a zset of
 --           client ID -> expire at (hash field TTL mode). Used with the sweep.
 -- KEYS[6] - sweep index key (zset of channels). Used with the sweep.
--- KEYS[7] - order key: zset of client ID -> join time (Unix ms). Used in
+-- KEYS[7] - order key: zset of client ID -> join time (Unix ms). Written in
 --           channels with ordered presence (zset mode with the sweep only).
 -- ARGV[1] - key expire seconds
 -- ARGV[2] - expire at for set member

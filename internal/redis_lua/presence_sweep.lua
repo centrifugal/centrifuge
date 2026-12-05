@@ -9,7 +9,8 @@
 -- KEYS[4] - per-user hash key
 -- KEYS[5] - join/leave mark key (see presence_add.lua)
 -- KEYS[6] - sweep index key
--- KEYS[7] - order key (see presence_add.lua)
+-- KEYS[7] - order key (see presence_add.lua): swept members go also in
+--           channels without ordered presence (see presence_rem.lua)
 -- ARGV[1] - now (unix seconds)
 -- ARGV[2] - channel (sweep index member)
 -- ARGV[3] - enable user mapping "0" or "1"
@@ -42,9 +43,7 @@ for _, uid in ipairs(expired) do
     else
         marked = redis.call("zrem", KEYS[5], uid) == 1
     end
-    if ordered then
-        redis.call("zrem", KEYS[7], uid)
-    end
+    redis.call("zrem", KEYS[7], uid)
     if marked and info then
         redis.call(ARGV[7], ARGV[6], "l" .. info)
         leaves = leaves + 1
@@ -75,7 +74,7 @@ if userMode then
 end
 if #next == 0 then
     -- No entry left to sweep: the marks go too, and the order (with any
-    -- member left behind while ordering was off).
+    -- member left behind, as by keys which expired as a whole).
     redis.call("del", KEYS[5])
     if ordered then
         redis.call("del", KEYS[7])

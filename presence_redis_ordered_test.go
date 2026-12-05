@@ -287,8 +287,8 @@ func TestRedisPresenceOrderedJoinTime(t *testing.T) {
 			require.NoError(t, err)
 			require.Greater(t, r.JoinedAt, r2.JoinedAt)
 
-			// A score left behind (keys expired as a whole, or a removal while
-			// ordering was off): the add creating the entry overwrites it.
+			// A score left behind (keys expired as a whole): the add creating
+			// the entry overwrites it.
 			s := pm.getShard(ch)
 			require.NoError(t, s.client.Do(context.Background(), s.client.B().Zadd().Key(string(pm.orderKey(s, ch))).ScoreMember().ScoreMember(1, "c3").Build()).Error())
 			r, err = pm.AddPresence(ch, "c3", &ClientInfo{ClientID: "c3", UserID: "u3"}, AddPresenceOptions{})
@@ -384,6 +384,68 @@ func TestRedisPresenceOrderedTurnedOn(t *testing.T) {
 		r2, err := pm.AddPresence(ch, "c2", c2, AddPresenceOptions{EmitJoin: true})
 		require.NoError(t, err)
 		require.Equal(t, r.JoinedAt, r2.JoinedAt)
+	}
+}
+
+// Removals and the sweep take members out of the order also while ordering
+// is off: turned on again, a client which left and came back meanwhile gets
+// a new join time, and no member without an entry is left in the order.
+func TestRedisPresenceOrderedTurnedOff(t *testing.T) {
+	t.Parallel()
+	var on atomic.Bool
+	on.Store(true)
+	for _, c := range redisOrderedCases(func(string) bool { return on.Load() }) {
+		t.Run(c.name, func(t *testing.T) {
+			var clock atomic.Int64
+			start := time.Now().Unix()
+			clock.Store(start)
+			pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, &clock)
+			const ch = "room"
+			c1 := &ClientInfo{ClientID: "c1", UserID: "u1"}
+			c2 := &ClientInfo{ClientID: "c2", UserID: "u2"}
+			c3 := &ClientInfo{ClientID: "c3", UserID: "u3"}
+			var joined [3]int64
+			for i, info := range []*ClientInfo{c1, c2, c3} {
+				r, err := pm.AddPresence(ch, info.ClientID, info, AddPresenceOptions{})
+				require.NoError(t, err)
+				require.Positive(t, r.JoinedAt)
+				joined[i] = r.JoinedAt
+			}
+			time.Sleep(3 * time.Millisecond)
+
+			on.Store(false)
+			// c1 leaves and comes back, c2 expires and is swept, c3 stays.
+			_, err := pm.RemovePresence(ch, c1, RemovePresenceOptions{})
+			require.NoError(t, err)
+			_, ok := redisOrderScore(t, pm, ch, "c1")
+			require.False(t, ok, "remove takes the member out")
+			_, err = pm.AddPresence(ch, "c1", c1, AddPresenceOptions{})
+			require.NoError(t, err)
+			clock.Store(start + 5)
+			for _, info := range []*ClientInfo{c1, c3} {
+				_, err = pm.AddPresence(ch, info.ClientID, info, AddPresenceOptions{})
+				require.NoError(t, err)
+			}
+			_, err = pm.sweepChannel(context.Background(), pm.getShard(ch), ch, start+11)
+			require.NoError(t, err)
+			_, ok = redisOrderScore(t, pm, ch, "c2")
+			require.False(t, ok, "the sweep takes swept members out")
+
+			on.Store(true)
+			r, err := pm.AddPresence(ch, "c1", c1, AddPresenceOptions{})
+			require.NoError(t, err)
+			require.Greater(t, r.JoinedAt, joined[2], "a new join time")
+			r, err = pm.AddPresence(ch, "c3", c3, AddPresenceOptions{})
+			require.NoError(t, err)
+			require.Equal(t, joined[2], r.JoinedAt, "kept while ordering was off")
+			res, err := pm.Presence(ch, PresenceOptions{Ordered: true})
+			require.NoError(t, err)
+			require.Equal(t, []string{"c3", "c1"}, presenceEntryIDs(res.Entries))
+			s := pm.getShard(ch)
+			n, err := s.client.Do(context.Background(), s.client.B().Zcard().Key(string(pm.orderKey(s, ch))).Build()).AsInt64()
+			require.NoError(t, err)
+			require.EqualValues(t, 2, n, "no member left without an entry")
+		})
 	}
 }
 
@@ -484,7 +546,8 @@ func TestRedisPresenceOrderKeyExpire(t *testing.T) {
 			require.NoError(t, err)
 			requireLong()
 
-			// A stray (left while ordering was off) goes with the last entry.
+			// A stray (left by keys which expired as a whole) goes with the
+			// last entry.
 			require.NoError(t, s.client.Do(ctx, s.client.B().Zadd().Key(orderKey).ScoreMember().ScoreMember(1, "stray").Build()).Error())
 			_, err = pm.sweepChannel(ctx, s, ch, start+100) // the last entry swept
 			require.NoError(t, err)
