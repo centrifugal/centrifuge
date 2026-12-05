@@ -138,6 +138,10 @@ type RedisPresenceManagerConfig struct {
 	numResubscribeShards int
 	numPubSubProcessors  int
 	pubSubProbeInterval  time.Duration
+
+	// sweepEntryBatch is the most entries (and, separately, users) one sweep
+	// call removes. Zero means presenceSweepEntryBatch. For tests.
+	sweepEntryBatch int
 }
 
 var (

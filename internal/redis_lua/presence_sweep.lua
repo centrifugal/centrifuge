@@ -46,24 +46,35 @@ for _, uid in ipairs(expired) do
 end
 
 -- Users whose entries all expired (zset mode; in hash field TTL mode Redis
--- expires the user fields).
-if ARGV[3] ~= '0' and zsetMode then
-    local users = redis.call("zrangebyscore", KEYS[3], "-inf", ARGV[1])
-    if #users > 0 then
-        for _, user in ipairs(users) do
-            redis.call("hdel", KEYS[4], user)
-        end
-        redis.call("zremrangebyscore", KEYS[3], "-inf", ARGV[1])
+-- expires the user fields). At most ARGV[5] per call too: when a big room
+-- expires at once (its node crashed), all its users do.
+local userMode = ARGV[3] ~= '0' and zsetMode
+if userMode then
+    local users = redis.call("zrangebyscore", KEYS[3], "-inf", ARGV[1], "LIMIT", 0, tonumber(ARGV[5]))
+    for _, user in ipairs(users) do
+        redis.call("hdel", KEYS[4], user)
+        redis.call("zrem", KEYS[3], user)
     end
 end
 
+-- Due again at the next entry expiry, or the next user expiry if earlier:
+-- users left over by the limit keep the channel due.
 local next = redis.call("zrange", expiryKey, 0, 0, "WITHSCORES")
+local due = next[2]
+if userMode then
+    local nextUser = redis.call("zrange", KEYS[3], 0, 0, "WITHSCORES")
+    if nextUser[2] and (not due or tonumber(nextUser[2]) < tonumber(due)) then
+        due = nextUser[2]
+    end
+end
 if #next == 0 then
-    redis.call("zrem", KEYS[6], ARGV[2])
-    -- Nothing left to sweep: the marks go too.
+    -- No entry left to sweep: the marks go too.
     redis.call("del", KEYS[5])
+end
+if not due then
+    redis.call("zrem", KEYS[6], ARGV[2])
 else
-    redis.call("zadd", KEYS[6], next[2], ARGV[2])
+    redis.call("zadd", KEYS[6], due, ARGV[2])
     -- Renew the long expiry of what only the sweep removes: it runs out
     -- only when no node sweeps any more.
     redis.call("expire", KEYS[6], ARGV[8])

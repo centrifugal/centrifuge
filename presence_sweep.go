@@ -35,8 +35,9 @@ const (
 	// presenceSweepChannelBatch is the most due channels taken from an index
 	// per round; the round repeats while it gets that many.
 	presenceSweepChannelBatch = 1000
-	// presenceSweepEntryBatch is the most entries one sweep call removes; a
-	// channel with more stays due and is taken again.
+	// presenceSweepEntryBatch is the most entries one sweep call removes, and
+	// separately the most expired users (user mapping); a channel with more
+	// stays due and is taken again.
 	presenceSweepEntryBatch = 1000
 	// presenceSweepConcurrency is the number of sweep calls in flight per
 	// index key.
@@ -253,9 +254,13 @@ func (m *RedisPresenceManager) sweepChannel(ctx context.Context, s *RedisShard, 
 		string(m.markKey(s, ch)),
 		m.sweepIndexKey(s, ch),
 	}
+	entryBatch := presenceSweepEntryBatch
+	if m.config.sweepEntryBatch > 0 {
+		entryBatch = m.config.sweepEntryBatch
+	}
 	args := []string{
 		strconv.FormatInt(now, 10), ch, m.useUserMappingArg(ch), m.useHashFieldTTLArg(),
-		strconv.Itoa(presenceSweepEntryBatch), m.eventChannelID(s, ch), m.publishCommandArg(s),
+		strconv.Itoa(entryBatch), m.eventChannelID(s, ch), m.publishCommandArg(s),
 		strconv.Itoa(sweepOnlyExpireSeconds(m.sweepKeyExpireSeconds())),
 	}
 	resp := m.sweepScript.Exec(ctx, s.client, keys, args)

@@ -337,3 +337,61 @@ func TestRedisPresenceSweepOnlyKeysExpire(t *testing.T) {
 		})
 	}
 }
+
+// A sweep call removes at most the entry batch of expired users too (a big
+// room whose node crashed expires all its users at once), and users left
+// over keep the channel due until they are gone.
+func TestRedisPresenceSweepUsersBatched(t *testing.T) {
+	t.Parallel()
+	for _, c := range redisSweepCases {
+		if !c.mapping || c.fieldTTL {
+			continue // users are swept in zset mode with user mapping only
+		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var clock atomic.Int64
+			start := time.Now().Unix()
+			clock.Store(start)
+			pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, &clock)
+			pm.config.sweepEntryBatch = 2
+			const ch = "room"
+			s := pm.getShard(ch)
+			ctx := context.Background()
+			userSetKey, userHashKey := string(pm.userSetKey(s, ch)), string(pm.userHashKey(s, ch))
+
+			_, err := pm.AddPresence(ch, "c1", &ClientInfo{ClientID: "c1", UserID: "u1"}, AddPresenceOptions{EmitJoin: true})
+			require.NoError(t, err)
+			// Expired users without entries left (more users than entries
+			// expire in one round).
+			for _, u := range []string{"x1", "x2", "x3"} {
+				require.NoError(t, s.client.Do(ctx, s.client.B().Zadd().Key(userSetKey).ScoreMember().ScoreMember(float64(start), u).Build()).Error())
+				require.NoError(t, s.client.Do(ctx, s.client.B().Hset().Key(userHashKey).FieldValue().FieldValue(u, "1").Build()).Error())
+			}
+			users := func() int64 {
+				n, err := s.client.Do(ctx, s.client.B().Zcard().Key(userSetKey).Build()).AsInt64()
+				require.NoError(t, err)
+				hn, err := s.client.Do(ctx, s.client.B().Hlen().Key(userHashKey).Build()).AsInt64()
+				require.NoError(t, err)
+				require.Equal(t, n, hn)
+				return n
+			}
+			require.EqualValues(t, 4, users())
+
+			now := start + 11
+			n, err := pm.sweepChannel(ctx, s, ch, now)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, n) // c1's leave
+			require.EqualValues(t, 2, users())
+			// No entries left, users are: still due.
+			score, ok := sweepIndexScore(t, pm, ch)
+			require.True(t, ok)
+			require.LessOrEqual(t, score, float64(now))
+
+			_, err = pm.sweepChannel(ctx, s, ch, now)
+			require.NoError(t, err)
+			require.EqualValues(t, 0, users())
+			_, ok = sweepIndexScore(t, pm, ch)
+			require.False(t, ok)
+		})
+	}
+}
