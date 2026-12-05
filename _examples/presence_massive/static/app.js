@@ -126,7 +126,16 @@
     try {
       const limit = +$('pageSize').value;
       const order = $('order').value;
-      const page = await fetchPage(cursor, limit, order);
+      // A page may be empty and still have a cursor: an ordered read
+      // examines a bounded number of members per call, and members without a
+      // presence entry are skipped. Keep reading until entries come or the
+      // cursor ends.
+      let page = await fetchPage(cursor, limit, order);
+      for (let i = 0; i < 100 && !page.entries.length && page.next_cursor; i++) {
+        const next = await fetchPage(page.next_cursor, limit, order);
+        next.read_ms += page.read_ms;
+        page = next;
+      }
       pageNo++;
       seenTotal += page.entries.length;
       cursor = page.next_cursor;
