@@ -301,9 +301,9 @@ func newOrderedMemoryPresenceManager(t *testing.T, ordered func(string) bool) (*
 	return m, &clock
 }
 
-func memoryOrderedPages(t *testing.T, m *MemoryPresenceManager, ch string, limit int, reverse bool) ([]PresenceEntry, []int) {
+func memoryOrderedPages(t *testing.T, m *MemoryPresenceManager, ch string, limit int, reverse bool) ([]OrderedPresenceEntry, []int) {
 	t.Helper()
-	var all []PresenceEntry
+	var all []OrderedPresenceEntry
 	var sizes []int
 	cursor := ""
 	for {

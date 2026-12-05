@@ -30,9 +30,9 @@ func redisOrderedCases(ordered func(string) bool) []redisJoinLeaveCase {
 func allOrdered(string) bool { return true }
 
 // presenceOrderedPages reads all pages of an ordered read.
-func presenceOrderedPages(t *testing.T, pm PresenceManager, ch string, limit int, reverse bool) ([]PresenceEntry, []int) {
+func presenceOrderedPages(t *testing.T, pm PresenceManager, ch string, limit int, reverse bool) ([]OrderedPresenceEntry, []int) {
 	t.Helper()
-	var all []PresenceEntry
+	var all []OrderedPresenceEntry
 	var sizes []int
 	cursor := ""
 	for {
@@ -51,7 +51,7 @@ func presenceOrderedPages(t *testing.T, pm PresenceManager, ch string, limit int
 
 // requireOrdered checks entries are in (join time, client ID) order, newest
 // first with reverse, without duplicates.
-func requireOrdered(t *testing.T, entries []PresenceEntry, reverse bool) {
+func requireOrdered(t *testing.T, entries []OrderedPresenceEntry, reverse bool) {
 	t.Helper()
 	seen := map[string]struct{}{}
 	for i, e := range entries {
@@ -168,7 +168,7 @@ func TestRedisPresenceOrderedPagesStable(t *testing.T) {
 				require.NoError(t, err)
 				order := presenceEntryIDs(full.Entries)
 				removed := map[string]bool{}
-				var got []PresenceEntry
+				var got []OrderedPresenceEntry
 				cursor := ""
 				for page := 0; ; page++ {
 					res, err := pm.Presence(ch, PresenceOptions{Ordered: true, Reverse: reverse, Limit: 10, Cursor: cursor})
@@ -489,6 +489,66 @@ func TestRedisPresenceOrderKeyExpire(t *testing.T) {
 			_, err = pm.sweepChannel(ctx, s, ch, start+100) // the last entry swept
 			require.NoError(t, err)
 			require.EqualValues(t, -2, ttl())
+		})
+	}
+}
+
+// Many members with the same join time (one millisecond, or one batched call
+// in PRO) across chunk boundaries: pages and full reads stay exact in both
+// directions, full reads past the script's chunk of 1000.
+func TestRedisPresenceOrderedTies(t *testing.T) {
+	t.Parallel()
+	for _, c := range redisOrderedCases(allOrdered)[:3:3] {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var clock atomic.Int64
+			clock.Store(time.Now().Unix())
+			pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, &clock)
+			const ch = "room"
+			const num = 2500
+			s := pm.getShard(ch)
+			for i := 0; i < num; i++ {
+				id := "c" + strconv.Itoa(i)
+				_, err := pm.AddPresence(ch, id, &ClientInfo{ClientID: id, UserID: "u"}, AddPresenceOptions{})
+				require.NoError(t, err)
+			}
+			// Join times: 3 values, ~830 members each, so ties span chunks
+			// (1000 for full reads) and pages.
+			cmd := s.client.B().Zadd().Key(string(pm.orderKey(s, ch))).Xx().ScoreMember()
+			for i := 0; i < num; i++ {
+				cmd = cmd.ScoreMember(float64(1000+i%3), "c"+strconv.Itoa(i))
+			}
+			require.NoError(t, s.client.Do(context.Background(), cmd.Build()).Error())
+
+			var want []string
+			for _, score := range []int{1000, 1001, 1002} {
+				var ids []string
+				for i := score - 1000; i < num; i += 3 {
+					ids = append(ids, "c"+strconv.Itoa(i))
+				}
+				slices.Sort(ids)
+				want = append(want, ids...)
+			}
+			wantDesc := slices.Clone(want)
+			slices.Reverse(wantDesc)
+
+			for _, limit := range []int{0, 7, 1000} {
+				for _, reverse := range []bool{false, true} {
+					var got []OrderedPresenceEntry
+					if limit == 0 {
+						res, err := pm.Presence(ch, PresenceOptions{Ordered: true, Reverse: reverse})
+						require.NoError(t, err)
+						got = res.Entries
+					} else {
+						got, _ = presenceOrderedPages(t, pm, ch, limit, reverse)
+					}
+					expected := want
+					if reverse {
+						expected = wantDesc
+					}
+					require.Equal(t, expected, presenceEntryIDs(got), "limit %d reverse %v", limit, reverse)
+				}
+			}
 		})
 	}
 }

@@ -2968,7 +2968,7 @@ func TestNodePresenceOrderedSingleFlight(t *testing.T) {
 	require.Equal(t, []string{"c2", "c1", "c0"}, presenceEntryIDs(results[2].Entries))
 }
 
-func presenceEntryIDs(entries []PresenceEntry) []string {
+func presenceEntryIDs(entries []OrderedPresenceEntry) []string {
 	ids := make([]string, len(entries))
 	for i, e := range entries {
 		ids[i] = e.Info.ClientID

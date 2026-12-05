@@ -322,7 +322,7 @@ func presencePage(presence map[string]*ClientInfo, cursor string, limit int) (ma
 // join time order (newest first with reverse), and the position to continue
 // from (empty if nothing is left). Entries without a join time (created
 // before ordering was turned on, not refreshed since) are left out.
-func (h *presenceHub) getOrdered(ch string, pos presencePosition, limit int, reverse bool) ([]PresenceEntry, presencePosition) {
+func (h *presenceHub) getOrdered(ch string, pos presencePosition, limit int, reverse bool) ([]OrderedPresenceEntry, presencePosition) {
 	h.RLock()
 	defer h.RUnlock()
 	presence := h.presence[ch]
@@ -365,9 +365,9 @@ func (h *presenceHub) getOrdered(ch string, pos presencePosition, limit int, rev
 	for i := len(page) - 1; i >= 0; i-- {
 		page[i] = heap.Pop(sel).(presencePosition)
 	}
-	entries := make([]PresenceEntry, len(page))
+	entries := make([]OrderedPresenceEntry, len(page))
 	for i, p := range page {
-		entries[i] = PresenceEntry{Info: presence[p.clientID], JoinedAt: p.joinedAt}
+		entries[i] = OrderedPresenceEntry{Info: presence[p.clientID], JoinedAt: p.joinedAt}
 	}
 	if !more {
 		return entries, presencePosition{}

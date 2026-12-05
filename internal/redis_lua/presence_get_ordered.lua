@@ -35,17 +35,40 @@ local function less(a, b)
     return #a < #b
 end
 
-local start = posScore
-if posScore == "" then
-    start = reverse and "+inf" or "-inf"
-end
 local pos = tonumber(posScore)
 
-local function fetch(offset, count)
+-- Chunks are fetched from the score of the last member seen, skipping the
+-- members of that score seen already (offset): LIMIT offset walks offset
+-- members, so it only ever counts members of one join time.
+local fromScore = posScore
+if posScore == "" then
+    fromScore = reverse and "+inf" or "-inf"
+end
+local offset = 0
+
+local function fetch(count)
     if reverse then
-        return redis.call("zrevrangebyscore", KEYS[3], start, "-inf", "WITHSCORES", "LIMIT", offset, count)
+        return redis.call("zrevrangebyscore", KEYS[3], fromScore, "-inf", "WITHSCORES", "LIMIT", offset, count)
     end
-    return redis.call("zrangebyscore", KEYS[3], start, "+inf", "WITHSCORES", "LIMIT", offset, count)
+    return redis.call("zrangebyscore", KEYS[3], fromScore, "+inf", "WITHSCORES", "LIMIT", offset, count)
+end
+
+-- advance moves the next fetch past the members batch[1..last] (pairs).
+local function advance(batch, last)
+    local score = batch[last + 1]
+    local same = 0
+    for i = last, 1, -2 do
+        if batch[i + 1] ~= score then
+            break
+        end
+        same = same + 1
+    end
+    if tonumber(score) == tonumber(fromScore) then
+        offset = offset + same
+    else
+        fromScore = score
+        offset = same
+    end
 end
 
 -- Members examined per call are bounded (expired or stray ones are skipped):
@@ -60,11 +83,9 @@ end
 local entries = {}
 local found = 0
 local examined = 0
-local offset = 0
 local lastScore, lastID = "", ""
 while true do
-    local batch = fetch(offset, chunk)
-    offset = offset + #batch / 2
+    local batch = fetch(chunk)
     for i = 1, #batch, 2 do
         local id, score = batch[i], batch[i + 1]
         local skip = false
@@ -93,7 +114,11 @@ while true do
             end
             if limit > 0 and (found >= limit or examined >= budget) then
                 -- Stopped: is anything left after this member?
-                local more = i + 1 < #batch or #fetch(offset, 1) > 0
+                local more = i + 1 < #batch
+                if not more then
+                    advance(batch, i)
+                    more = #fetch(1) > 0
+                end
                 if not more then
                     lastScore, lastID = "", ""
                 end
@@ -104,4 +129,5 @@ while true do
     if #batch / 2 < chunk then
         return {"", "", entries}
     end
+    advance(batch, #batch - 1)
 end

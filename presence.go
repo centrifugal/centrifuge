@@ -44,8 +44,8 @@ type PresenceOptions struct {
 	Reverse bool
 }
 
-// PresenceEntry is a presence entry of an ordered read.
-type PresenceEntry struct {
+// OrderedPresenceEntry is a presence entry of an ordered read.
+type OrderedPresenceEntry struct {
 	// Info is the client information.
 	Info *ClientInfo
 	// JoinedAt is the join time, Unix milliseconds: when the entry was
@@ -64,7 +64,7 @@ type PresenceResult struct {
 	Cursor string
 	// Entries of an ordered read (PresenceOptions.Ordered), in order.
 	// Presence is empty then.
-	Entries []PresenceEntry
+	Entries []OrderedPresenceEntry
 }
 
 // PresenceEventHandler handles join and leave messages a PresenceManager

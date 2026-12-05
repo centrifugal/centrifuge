@@ -567,7 +567,7 @@ func (m *RedisPresenceManager) presenceOrdered(s *RedisShard, ch string, opts Pr
 	if err != nil || len(values)%3 != 0 {
 		return PresenceResult{}, errors.New("wrong Redis reply entries")
 	}
-	entries := make([]PresenceEntry, 0, len(values)/3)
+	entries := make([]OrderedPresenceEntry, 0, len(values)/3)
 	for i := 0; i < len(values); i += 3 {
 		payload, err := values[i+1].ToString()
 		if err != nil {
@@ -585,7 +585,7 @@ func (m *RedisPresenceManager) presenceOrdered(s *RedisShard, ch string, opts Pr
 		if err != nil {
 			return PresenceResult{}, errors.New("wrong Redis reply join time")
 		}
-		entries = append(entries, PresenceEntry{Info: infoFromProto(&f), JoinedAt: joinedAt})
+		entries = append(entries, OrderedPresenceEntry{Info: infoFromProto(&f), JoinedAt: joinedAt})
 	}
 	result := PresenceResult{Entries: entries}
 	if opts.Limit > 0 && nextID != "" {
