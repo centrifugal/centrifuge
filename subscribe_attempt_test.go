@@ -1786,9 +1786,9 @@ type jitterHistoryBroker struct {
 	*MemoryBroker
 }
 
-func (b *jitterHistoryBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *jitterHistoryBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	time.Sleep(time.Duration(rand.IntN(1000)) * time.Microsecond)
-	return b.MemoryBroker.History(ch, opts)
+	return b.MemoryBroker.History(ctx, ch, opts)
 }
 
 func newStressNode(t *testing.T) (*Node, *MemoryMapBroker) {

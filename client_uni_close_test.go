@@ -81,14 +81,14 @@ type heldJoinBroker struct {
 	released chan struct{}
 }
 
-func (b *heldJoinBroker) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (b *heldJoinBroker) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if opts.EmitJoin {
 		b.once.Do(func() {
 			close(b.entered)
 			<-b.released
 		})
 	}
-	return b.MemoryPresenceManager.AddPresence(ch, info, opts)
+	return b.MemoryPresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
 // A unidirectional client closed while its connect applies the connect-time
@@ -167,14 +167,14 @@ type heldLeaveBroker struct {
 	released chan struct{}
 }
 
-func (b *heldLeaveBroker) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+func (b *heldLeaveBroker) RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if opts.EmitLeave {
 		b.once.Do(func() {
 			close(b.entered)
 			<-b.released
 		})
 	}
-	return b.MemoryPresenceManager.RemovePresence(ch, info, opts)
+	return b.MemoryPresenceManager.RemovePresence(ctx, ch, info, opts)
 }
 
 // A close that finds the client already closing returns only once that close

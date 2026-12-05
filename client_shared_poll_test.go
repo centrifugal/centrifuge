@@ -5441,9 +5441,9 @@ func (b *controllableSubscribeBroker) Subscribe(channels ...string) error {
 	return b.MemoryBroker.Subscribe(channels...)
 }
 
-func (b *controllableSubscribeBroker) Publish(ch string, data []byte, opts PublishOptions) (PublishResult, error) {
+func (b *controllableSubscribeBroker) Publish(ctx context.Context, ch string, data []byte, opts PublishOptions) (PublishResult, error) {
 	b.publishCount.Add(1)
-	return b.MemoryBroker.Publish(ch, data, opts)
+	return b.MemoryBroker.Publish(ctx, ch, data, opts)
 }
 
 // TestSharedPollTrackKeys_RollbackDoesNotOrphanConcurrentTrack exercises the

@@ -71,7 +71,7 @@ func (e *TestBroker) RegisterEventHandler(_ BrokerEventHandler) error {
 	return nil
 }
 
-func (e *TestBroker) Publish(_ string, _ []byte, _ PublishOptions) (PublishResult, error) {
+func (e *TestBroker) Publish(ctx context.Context, _ string, _ []byte, _ PublishOptions) (PublishResult, error) {
 	atomic.AddInt32(&e.publishCount, 1)
 	if e.errorOnPublish {
 		return PublishResult{}, errors.New("boom")
@@ -101,7 +101,7 @@ func (e *TestBroker) Unsubscribe(_ ...string) error {
 	return nil
 }
 
-func (e *TestBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (e *TestBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	if e.historyFunc != nil {
 		return e.historyFunc(ch, opts)
 	}
@@ -111,7 +111,7 @@ func (e *TestBroker) History(ch string, opts HistoryOptions) ([]*Publication, St
 	return nil, StreamPosition{}, nil
 }
 
-func (e *TestBroker) RemoveHistory(_ string) error {
+func (e *TestBroker) RemoveHistory(ctx context.Context, _ string) error {
 	if e.errorOnRemoveHistory {
 		return errors.New("boom")
 	}
@@ -137,7 +137,7 @@ func (e *TestPresenceManager) Subscribe(_ ...string) error                      
 func (e *TestPresenceManager) Unsubscribe(_ ...string) error                     { return nil }
 
 // AddPresence counts every EmitJoin as a published join.
-func (e *TestPresenceManager) AddPresence(_ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (e *TestPresenceManager) AddPresence(ctx context.Context, _ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if e.errorOnAddPresence {
 		return AddPresenceResult{}, errors.New("boom")
 	}
@@ -148,7 +148,7 @@ func (e *TestPresenceManager) AddPresence(_ string, _ *ClientInfo, opts AddPrese
 }
 
 // RemovePresence counts every EmitLeave as a published leave.
-func (e *TestPresenceManager) RemovePresence(_ string, _ *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+func (e *TestPresenceManager) RemovePresence(ctx context.Context, _ string, _ *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if e.errorOnRemovePresence {
 		return RemovePresenceResult{}, errors.New("boom")
 	}
@@ -158,14 +158,14 @@ func (e *TestPresenceManager) RemovePresence(_ string, _ *ClientInfo, opts Remov
 	return RemovePresenceResult{Left: opts.EmitLeave}, nil
 }
 
-func (e *TestPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceResult, error) {
+func (e *TestPresenceManager) Presence(ctx context.Context, _ string, _ PresenceOptions) (PresenceResult, error) {
 	if e.errorOnPresence {
 		return PresenceResult{}, errors.New("boom")
 	}
 	return PresenceResult{}, nil
 }
 
-func (e *TestPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
+func (e *TestPresenceManager) PresenceStats(ctx context.Context, _ string) (PresenceStats, error) {
 	if e.errorOnPresenceStats {
 		return PresenceStats{}, errors.New("boom")
 	}
@@ -2881,7 +2881,7 @@ func TestNodePresenceOptions(t *testing.T) {
 		node.config.UseSingleFlight = singleFlight
 		for i := 0; i < 5; i++ {
 			id := "c" + strconv.Itoa(i)
-			_, err := node.presenceManager.AddPresence("ch", &ClientInfo{ClientID: id}, AddPresenceOptions{})
+			_, err := node.presenceManager.AddPresence(context.Background(), "ch", &ClientInfo{ClientID: id}, AddPresenceOptions{})
 			require.NoError(t, err)
 		}
 		res, err := node.Presence("ch", PresenceOptions{})
@@ -2927,10 +2927,10 @@ type heldPresenceManager struct {
 	release chan struct{}
 }
 
-func (m *heldPresenceManager) Presence(ch string, opts PresenceOptions) (PresenceResult, error) {
+func (m *heldPresenceManager) Presence(ctx context.Context, ch string, opts PresenceOptions) (PresenceResult, error) {
 	m.started <- struct{}{}
 	<-m.release
-	return m.MemoryPresenceManager.Presence(ch, opts)
+	return m.MemoryPresenceManager.Presence(ctx, ch, opts)
 }
 
 // Ordered and unordered reads, and both directions, never share a
@@ -2944,7 +2944,7 @@ func TestNodePresenceOrderedSingleFlight(t *testing.T) {
 	node.SetPresenceManager(pm)
 	for i := 0; i < 3; i++ {
 		id := "c" + strconv.Itoa(i)
-		_, err := pm.AddPresence("ch", &ClientInfo{ClientID: id}, AddPresenceOptions{})
+		_, err := pm.AddPresence(context.Background(), "ch", &ClientInfo{ClientID: id}, AddPresenceOptions{})
 		require.NoError(t, err)
 	}
 	results := make([]PresenceResult, 3)
@@ -2981,13 +2981,13 @@ func presenceEntryIDs(entries []PresenceItem) []string {
 // testAddPresence adds presence without join, as AddPresence did before it
 // took options.
 func testAddPresence(pm PresenceManager, ch string, info *ClientInfo) error {
-	_, err := pm.AddPresence(ch, info, AddPresenceOptions{})
+	_, err := pm.AddPresence(context.Background(), ch, info, AddPresenceOptions{})
 	return err
 }
 
 // testRemovePresence removes presence without leave.
 func testRemovePresence(pm PresenceManager, ch string, clientID string, userID string) error {
-	_, err := pm.RemovePresence(ch, &ClientInfo{ClientID: clientID, UserID: userID}, RemovePresenceOptions{})
+	_, err := pm.RemovePresence(context.Background(), ch, &ClientInfo{ClientID: clientID, UserID: userID}, RemovePresenceOptions{})
 	return err
 }
 
@@ -3001,7 +3001,7 @@ func (noPresenceEvents) Unsubscribe(...string) error                     { retur
 
 // presenceAll reads all presence of ch in one call.
 func presenceAll(pm PresenceManager, ch string) (map[string]*ClientInfo, error) {
-	res, err := pm.Presence(ch, PresenceOptions{})
+	res, err := pm.Presence(context.Background(), ch, PresenceOptions{})
 	return presenceByClient(res), err
 }
 

@@ -515,7 +515,7 @@ func (m *RedisPresenceManager) publishCommandArg(s *RedisShard) string {
 // order with the messages the presence scripts publish there: SPUBLISH is
 // routed by its channel's slot, which is the keys' slot; in a cluster without
 // sharded PUB/SUB a keyed script routes it.
-func (m *RedisPresenceManager) publishEvent(s *RedisShard, ch string, messageType byte, info *ClientInfo) error {
+func (m *RedisPresenceManager) publishEvent(ctx context.Context, s *RedisShard, ch string, messageType byte, info *ClientInfo) error {
 	data, err := infoToProto(info).MarshalCF()
 	if err != nil {
 		return err
@@ -526,12 +526,12 @@ func (m *RedisPresenceManager) publishEvent(s *RedisShard, ch string, messageTyp
 	chID := m.eventChannelID(s, ch)
 	switch {
 	case m.useShardedPubSub(s):
-		err = s.client.Do(context.Background(), s.client.B().Spublish().Channel(chID).Message(string(msg)).Build()).Error()
+		err = s.client.Do(ctx, s.client.B().Spublish().Channel(chID).Message(string(msg)).Build()).Error()
 	case s.isCluster:
 		keys := []string{string(m.presenceHashKey(s, ch))}
-		err = m.publishScript.Exec(context.Background(), s.client, keys, []string{chID, string(msg)}).Error()
+		err = m.publishScript.Exec(ctx, s.client, keys, []string{chID, string(msg)}).Error()
 	default:
-		err = s.client.Do(context.Background(), s.client.B().Publish().Channel(chID).Message(string(msg)).Build()).Error()
+		err = s.client.Do(ctx, s.client.B().Publish().Channel(chID).Message(string(msg)).Build()).Error()
 	}
 	s.noteError(err)
 	return err

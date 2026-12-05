@@ -90,7 +90,7 @@ func (b *MemoryBroker) pubLock(ch string) *sync.Mutex {
 
 // Publish adds message into history hub and calls node method to handle message.
 // We don't have any PUB/SUB here as MemoryBroker is single node only.
-func (b *MemoryBroker) Publish(ch string, data []byte, opts PublishOptions) (PublishResult, error) {
+func (b *MemoryBroker) Publish(ctx context.Context, ch string, data []byte, opts PublishOptions) (PublishResult, error) {
 	mu := b.pubLock(ch)
 	mu.Lock()
 	defer mu.Unlock()
@@ -230,12 +230,12 @@ func (b *MemoryBroker) Unsubscribe(_ ...string) error {
 }
 
 // History - see Broker interface description.
-func (b *MemoryBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *MemoryBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	return b.historyHub.get(ch, opts)
 }
 
 // RemoveHistory - see Broker interface description.
-func (b *MemoryBroker) RemoveHistory(ch string) error {
+func (b *MemoryBroker) RemoveHistory(ctx context.Context, ch string) error {
 	return b.historyHub.remove(ch)
 }
 

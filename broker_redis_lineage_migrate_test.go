@@ -87,7 +87,7 @@ func TestRedisLineage_SlotMigrationModes(t *testing.T) {
 
 			var after StreamPosition
 			require.Eventually(t, func() bool {
-				res, err := b.Publish(ch, []byte(`{}`), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
+				res, err := b.Publish(context.Background(), ch, []byte(`{}`), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
 				if err != nil {
 					return false
 				}

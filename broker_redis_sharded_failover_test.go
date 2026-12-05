@@ -98,7 +98,7 @@ func TestRedisBroker_ShardedPubSubResubscribesOnPrimaryAfterFailover(t *testing.
 	require.NoError(t, b.Subscribe(ch))
 	delivered := func() bool {
 		before := received.Load()
-		_, err := b.Publish(ch, []byte(`{}`), PublishOptions{})
+		_, err := b.Publish(context.Background(), ch, []byte(`{}`), PublishOptions{})
 		return err == nil && received.Load() > before
 	}
 	require.Eventually(t, delivered, 10*time.Second, 50*time.Millisecond, "no delivery before the failover")

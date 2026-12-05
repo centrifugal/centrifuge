@@ -1,5 +1,7 @@
 package centrifuge
 
+import "context"
+
 // PresenceStats represents a short presence information for channel.
 type PresenceStats struct {
 	// NumClients is a number of client connections in channel.
@@ -119,6 +121,14 @@ type RemovePresenceResult struct {
 // delivers those of channels the node subscribed to to the registered
 // PresenceEventHandler. Join/leave are delivered at most once, and in no
 // order relative to channel publications.
+//
+// Presence, PresenceStats, AddPresence and RemovePresence take a context: a
+// PresenceManager passes it to the calls it makes, so a caller can bound or
+// cancel them. A call ended by its context has an unknown outcome, as any
+// failed call: the presence and its join or leave may still have been
+// changed and published. The node never passes a context which ends with a
+// client's request or connection to RemovePresence: a removal cut short
+// would keep the entry until it expires and lose the leave.
 type PresenceManager interface {
 	// RegisterEventHandler is called once on node start, before any Subscribe.
 	// The manager delivers join/leave messages it receives to the handler.
@@ -133,19 +143,19 @@ type PresenceManager interface {
 
 	// Presence returns actual presence information for channel: all of it, or
 	// a page of it - see PresenceOptions.
-	Presence(ch string, opts PresenceOptions) (PresenceResult, error)
+	Presence(ctx context.Context, ch string, opts PresenceOptions) (PresenceResult, error)
 	// PresenceStats returns short stats of current presence data
 	// suitable for scenarios when caller does not need full client
 	// info returned by presence method.
-	PresenceStats(ch string) (PresenceStats, error)
+	PresenceStats(ctx context.Context, ch string) (PresenceStats, error)
 	// AddPresence sets or updates presence information in channel for the
 	// connection info.ClientID (of user info.UserID). PresenceManager should
 	// have a property to expire client information that was not updated
 	// (touched) after some configured time interval. See AddPresenceOptions
 	// for publishing a join.
-	AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error)
+	AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error)
 	// RemovePresence removes presence information of the connection
 	// info.ClientID (of user info.UserID). See RemovePresenceOptions for
 	// publishing a leave, which carries info.
-	RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error)
+	RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error)
 }

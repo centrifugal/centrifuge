@@ -956,7 +956,7 @@ func (n *Node) publish(ch string, data []byte, opts ...PublishOption) (PublishRe
 		opt(pubOpts)
 	}
 	n.metrics.incMessagesSent("publication", ch)
-	result, err := n.getBroker(ch).Publish(ch, data, *pubOpts)
+	result, err := n.getBroker(ch).Publish(context.Background(), ch, data, *pubOpts)
 	if err != nil {
 		return PublishResult{}, err
 	}
@@ -1629,7 +1629,7 @@ func (n *Node) addPresence(ch string, info *ClientInfo, opts AddPresenceOptions)
 	if presenceManager == nil {
 		return nil
 	}
-	res, err := presenceManager.AddPresence(ch, info, opts)
+	res, err := presenceManager.AddPresence(context.Background(), ch, info, opts)
 	n.countPresenceAdd(ch, opts, res)
 	return err
 }
@@ -1651,7 +1651,7 @@ func (n *Node) removePresence(ch string, info *ClientInfo, opts RemovePresenceOp
 	if presenceManager == nil {
 		return nil
 	}
-	res, err := presenceManager.RemovePresence(ch, info, opts)
+	res, err := presenceManager.RemovePresence(context.Background(), ch, info, opts)
 	n.countPresenceRemove(ch, opts, res)
 	return err
 }
@@ -1700,11 +1700,11 @@ func (n *Node) Presence(ch string, opts PresenceOptions) (PresenceResult, error)
 			group, key = &presencePageGroup, presencePageKey(ch, opts)
 		}
 		result, err, _ := group.Do(key, func() (any, error) {
-			return presenceManager.Presence(ch, opts)
+			return presenceManager.Presence(context.Background(), ch, opts)
 		})
 		return result.(PresenceResult), err
 	}
-	return presenceManager.Presence(ch, opts)
+	return presenceManager.Presence(context.Background(), ch, opts)
 }
 
 // presencePageKey is unambiguous: the channel is length-prefixed, the read
@@ -1798,7 +1798,7 @@ type PresenceStatsResult struct {
 }
 
 func (n *Node) presenceStats(ch string, presenceManager PresenceManager) (PresenceStatsResult, error) {
-	presenceStats, err := presenceManager.PresenceStats(ch)
+	presenceStats, err := presenceManager.PresenceStats(context.Background(), ch)
 	if err != nil {
 		return PresenceStatsResult{}, err
 	}
@@ -1855,7 +1855,7 @@ func (n *Node) history(ch string, opts HistoryOptions) (HistoryResult, error) {
 		return HistoryResult{}, ErrorBadRequest
 	}
 
-	pubs, streamTop, err := n.getBroker(ch).History(ch, opts)
+	pubs, streamTop, err := n.getBroker(ch).History(context.Background(), ch, opts)
 	if err != nil {
 		return HistoryResult{}, err
 	}
@@ -2158,7 +2158,7 @@ func (n *Node) checkPosition(ch string, clientPosition StreamPosition, historyMe
 // RemoveHistory removes channel history.
 func (n *Node) RemoveHistory(ch string) error {
 	n.metrics.incActionCount("history_remove", ch)
-	return n.getBroker(ch).RemoveHistory(ch)
+	return n.getBroker(ch).RemoveHistory(context.Background(), ch)
 }
 
 type nodeRegistry struct {

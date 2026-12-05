@@ -112,7 +112,7 @@ func lineagePublish(t *testing.T, b *RedisBroker, ch string, n int) StreamPositi
 	t.Helper()
 	var sp StreamPosition
 	for i := 0; i < n; i++ {
-		res, err := b.Publish(ch, []byte(`{"n":`+strconv.Itoa(i)+`}`), PublishOptions{
+		res, err := b.Publish(context.Background(), ch, []byte(`{"n":`+strconv.Itoa(i)+`}`), PublishOptions{
 			HistorySize: 10, HistoryTTL: time.Minute,
 		})
 		require.NoError(t, err)
@@ -180,7 +180,7 @@ func TestRedisLineage_NewLineageStartsNewEpoch(t *testing.T) {
 			flushScripts(t, s)
 
 			// A read after the new lineage gives a new epoch and drops the old history.
-			pubs, sp, err := b.History(ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
+			pubs, sp, err := b.History(context.Background(), ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
 			require.NoError(t, err)
 			require.NotEqual(t, before.Epoch, sp.Epoch)
 			require.GreaterOrEqual(t, counterValue(t, m.redisPotentialLostWritesEpochResets.WithLabelValues(b.config.Name, "stream", "script_cache")), resets+1, "the reset stream is counted")
@@ -218,7 +218,7 @@ func TestRedisLineage_LossyFailoverEmulated(t *testing.T) {
 			require.Equal(t, uint64(1), after.Offset)
 
 			// A client holding the old position doesn't recover across the new epoch.
-			_, sp, err := b.History(ch, HistoryOptions{Filter: HistoryFilter{Since: &before, Limit: -1}})
+			_, sp, err := b.History(context.Background(), ch, HistoryOptions{Filter: HistoryFilter{Since: &before, Limit: -1}})
 			require.NoError(t, err)
 			require.NotEqual(t, before.Epoch, sp.Epoch)
 		})
@@ -737,7 +737,7 @@ func testLineageACLUserLimitedToPrefix(t *testing.T, tt lineageRedisTest, detect
 	ch := "acl_" + randString(6)
 	sp := lineagePublish(t, b, ch, 2)
 	require.Equal(t, uint64(2), sp.Offset)
-	pubs, hsp, err := b.History(ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
+	pubs, hsp, err := b.History(context.Background(), ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
 	require.NoError(t, err)
 	require.Len(t, pubs, 2)
 	require.Equal(t, sp, hsp)
@@ -866,7 +866,7 @@ func TestRedisLineage_ConcurrentOpenRotatesOnce(t *testing.T) {
 					for _, b := range brokers {
 						go func(b *RedisBroker) {
 							<-start
-							_, err := b.Publish(ch, []byte(`{}`), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
+							_, err := b.Publish(context.Background(), ch, []byte(`{}`), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
 							errCh <- err
 						}(b)
 					}

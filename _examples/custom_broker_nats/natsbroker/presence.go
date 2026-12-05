@@ -121,13 +121,13 @@ func (m *NatsPresenceManager) publish(ch string, t pushType, info *centrifuge.Cl
 
 // AddPresence stores presence in memory. The memory manager decides the join,
 // natsPublisher publishes it over Nats.
-func (m *NatsPresenceManager) AddPresence(ch string, info *centrifuge.ClientInfo, opts centrifuge.AddPresenceOptions) (centrifuge.AddPresenceResult, error) {
-	return m.memory.AddPresence(ch, info, opts)
+func (m *NatsPresenceManager) AddPresence(ctx context.Context, ch string, info *centrifuge.ClientInfo, opts centrifuge.AddPresenceOptions) (centrifuge.AddPresenceResult, error) {
+	return m.memory.AddPresence(ctx, ch, info, opts)
 }
 
 // RemovePresence removes presence from memory, the leave goes over Nats.
-func (m *NatsPresenceManager) RemovePresence(ch string, info *centrifuge.ClientInfo, opts centrifuge.RemovePresenceOptions) (centrifuge.RemovePresenceResult, error) {
-	return m.memory.RemovePresence(ch, info, opts)
+func (m *NatsPresenceManager) RemovePresence(ctx context.Context, ch string, info *centrifuge.ClientInfo, opts centrifuge.RemovePresenceOptions) (centrifuge.RemovePresenceResult, error) {
+	return m.memory.RemovePresence(ctx, ch, info, opts)
 }
 
 // natsPublisher receives the join/leave the memory manager decides and
@@ -143,13 +143,13 @@ func (p natsPublisher) HandleLeave(ch string, info *centrifuge.ClientInfo) error
 }
 
 // Presence - see centrifuge.PresenceManager interface description.
-func (m *NatsPresenceManager) Presence(ch string, opts centrifuge.PresenceOptions) (centrifuge.PresenceResult, error) {
-	return m.memory.Presence(ch, opts)
+func (m *NatsPresenceManager) Presence(ctx context.Context, ch string, opts centrifuge.PresenceOptions) (centrifuge.PresenceResult, error) {
+	return m.memory.Presence(ctx, ch, opts)
 }
 
 // PresenceStats - see centrifuge.PresenceManager interface description.
-func (m *NatsPresenceManager) PresenceStats(ch string) (centrifuge.PresenceStats, error) {
-	return m.memory.PresenceStats(ch)
+func (m *NatsPresenceManager) PresenceStats(ctx context.Context, ch string) (centrifuge.PresenceStats, error) {
+	return m.memory.PresenceStats(ctx, ch)
 }
 
 // Close closes the Nats connection.

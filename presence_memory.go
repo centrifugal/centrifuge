@@ -75,7 +75,7 @@ func (m *MemoryPresenceManager) ordered(ch string) bool {
 }
 
 // AddPresence - see PresenceManager interface description.
-func (m *MemoryPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *MemoryPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	uid := info.ClientID
 	ordered := m.ordered(ch)
 	if opts.EmitJoin && !opts.SkipStore {
@@ -104,7 +104,7 @@ func (m *MemoryPresenceManager) AddPresence(ch string, info *ClientInfo, opts Ad
 }
 
 // RemovePresence - see PresenceManager interface description.
-func (m *MemoryPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+func (m *MemoryPresenceManager) RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if opts.EmitLeave && !opts.SkipStore {
 		mu := &m.emitLocks[index(ch, numMemoryPresenceEmitLocks)]
 		mu.Lock()
@@ -122,7 +122,7 @@ func (m *MemoryPresenceManager) RemovePresence(ch string, info *ClientInfo, opts
 
 // Presence - see PresenceManager interface description. Pages are in client
 // ID order, the cursor is the last client ID of the page.
-func (m *MemoryPresenceManager) Presence(ch string, opts PresenceOptions) (PresenceResult, error) {
+func (m *MemoryPresenceManager) Presence(ctx context.Context, ch string, opts PresenceOptions) (PresenceResult, error) {
 	if opts.Ordered {
 		if !m.ordered(ch) {
 			return PresenceResult{}, ErrorBadRequest
@@ -153,7 +153,7 @@ func (m *MemoryPresenceManager) Presence(ch string, opts PresenceOptions) (Prese
 }
 
 // PresenceStats - see PresenceManager interface description.
-func (m *MemoryPresenceManager) PresenceStats(ch string) (PresenceStats, error) {
+func (m *MemoryPresenceManager) PresenceStats(ctx context.Context, ch string) (PresenceStats, error) {
 	return m.presenceHub.getStats(ch)
 }
 

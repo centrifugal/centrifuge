@@ -4697,9 +4697,9 @@ func (b *slowHistoryBroker) setError(err error) {
 	b.err = err
 }
 
-func (b *slowHistoryBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *slowHistoryBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	close(b.startPublishingCh)
-	res, sp, err := b.MemoryBroker.History(ch, opts)
+	res, sp, err := b.MemoryBroker.History(ctx, ch, opts)
 	<-b.stopPublishingCh
 	if b.err != nil {
 		return nil, StreamPosition{}, b.err
@@ -6277,11 +6277,11 @@ type slowJoinPresence struct {
 	joinDelay time.Duration
 }
 
-func (p *slowJoinPresence) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (p *slowJoinPresence) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if opts.EmitJoin {
 		time.Sleep(p.joinDelay)
 	}
-	return p.MemoryPresenceManager.AddPresence(ch, info, opts)
+	return p.MemoryPresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
 // TestSubscribe_JoinLeaveWireOrderOnQuickDisconnect asserts that an observer
@@ -6855,7 +6855,7 @@ func testRecoveryOrdering(t *testing.T, tc recoveryOrderingCase) {
 	require.NoError(t, err)
 	historyBroker := &faultyHistoryBroker{MemoryBroker: memBroker}
 	historyBroker.history = func(channel string, opts HistoryOptions) (pubs []*Publication, sp StreamPosition, err error) {
-		aroundRead(channel, func() { pubs, sp, err = memBroker.History(channel, opts) })
+		aroundRead(channel, func() { pubs, sp, err = memBroker.History(context.Background(), channel, opts) })
 		return pubs, sp, err
 	}
 	node.SetBroker(historyBroker)
@@ -7152,7 +7152,7 @@ func testRecoveryOverflow(t *testing.T, mode string, when string) {
 	require.NoError(t, err)
 	broker := &faultyHistoryBroker{MemoryBroker: memBroker}
 	broker.history = func(channel string, opts HistoryOptions) (pubs []*Publication, sp StreamPosition, err error) {
-		aroundRead(channel, func() { pubs, sp, err = memBroker.History(channel, opts) })
+		aroundRead(channel, func() { pubs, sp, err = memBroker.History(context.Background(), channel, opts) })
 		return pubs, sp, err
 	}
 	node.SetBroker(broker)
@@ -7357,11 +7357,11 @@ func (b *faultyHistoryBroker) Subscribe(channels ...string) error {
 	return b.MemoryBroker.Subscribe(channels...)
 }
 
-func (b *faultyHistoryBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *faultyHistoryBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	if b.history != nil {
 		return b.history(ch, opts)
 	}
-	return b.MemoryBroker.History(ch, opts)
+	return b.MemoryBroker.History(ctx, ch, opts)
 }
 
 type failingPresenceManager struct {
@@ -7369,11 +7369,11 @@ type failingPresenceManager struct {
 	fail atomic.Bool
 }
 
-func (m *failingPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *failingPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if m.fail.Load() {
 		return AddPresenceResult{}, errors.New("presence failure")
 	}
-	return m.MemoryPresenceManager.AddPresence(ch, info, opts)
+	return m.MemoryPresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
 type failingSubscribeMapBroker struct {
@@ -7465,7 +7465,7 @@ func TestClientRecoveringSubscribeFailureCancelsBuffering(t *testing.T) {
 				}
 				e.request.Flag = subscriptionFlagRejectUnrecovered
 				e.broker.history = func(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
-					pubs, sp, err := e.broker.MemoryBroker.History(ch, opts)
+					pubs, sp, err := e.broker.MemoryBroker.History(context.Background(), ch, opts)
 					if len(pubs) > 0 {
 						pubs = pubs[1:]
 					}
@@ -7504,7 +7504,7 @@ func TestClientRecoveringSubscribeFailureCancelsBuffering(t *testing.T) {
 					require.NoError(t, err)
 				}
 				e.broker.history = func(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
-					pubs, sp, err := e.broker.MemoryBroker.History(ch, opts)
+					pubs, sp, err := e.broker.MemoryBroker.History(context.Background(), ch, opts)
 					if err != nil {
 						return pubs, sp, err
 					}
@@ -7748,7 +7748,7 @@ func TestClientConnectSubscriptionFailureCancelsBuffering(t *testing.T) {
 		if ch == "bad" {
 			return nil, StreamPosition{}, errors.New("history failure")
 		}
-		return memBroker.History(ch, opts)
+		return memBroker.History(context.Background(), ch, opts)
 	}
 	node.SetBroker(broker)
 	node.OnConnecting(func(ctx context.Context, e ConnectEvent) (ConnectReply, error) {
@@ -8855,7 +8855,7 @@ func TestClientRecoveryStreamChangesDuringSubscribe(t *testing.T) {
 			require.NoError(t, err)
 			broker := &faultyHistoryBroker{MemoryBroker: memBroker}
 			broker.history = func(channel string, opts HistoryOptions) (pubs []*Publication, sp StreamPosition, err error) {
-				aroundRead(channel, func() { pubs, sp, err = memBroker.History(channel, opts) })
+				aroundRead(channel, func() { pubs, sp, err = memBroker.History(context.Background(), channel, opts) })
 				return pubs, sp, err
 			}
 			node.SetBroker(broker)
@@ -8980,7 +8980,7 @@ func TestClientRecoveryEmptyEpochRead(t *testing.T) {
 				var readDone atomic.Bool
 				broker.history = func(channel string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 					if channel != ch || !readDone.CompareAndSwap(false, true) {
-						return memBroker.History(channel, opts)
+						return memBroker.History(context.Background(), channel, opts)
 					}
 					res, err := node.Publish(ch, []byte(`{"n":"buffered"}`), WithHistory(100, time.Minute))
 					if err != nil {
@@ -9129,7 +9129,7 @@ func TestClientRecoveryPublicationsWithoutOffsetDuringSubscribe(t *testing.T) {
 			broker := &faultyHistoryBroker{MemoryBroker: memBroker}
 			var armed atomic.Bool
 			broker.history = func(channel string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
-				pubs, sp, err := memBroker.History(channel, opts)
+				pubs, sp, err := memBroker.History(context.Background(), channel, opts)
 				if channel == ch && armed.CompareAndSwap(true, false) {
 					publishWithoutOffset("before_sync_point")
 				}
@@ -9331,12 +9331,12 @@ type holdJoinBroker struct {
 	events []string
 }
 
-func (b *holdJoinBroker) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (b *holdJoinBroker) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if opts.EmitJoin {
 		b.joinEntered <- struct{}{}
 		<-b.releaseJoin
 	}
-	return b.MemoryPresenceManager.AddPresence(ch, info, opts)
+	return b.MemoryPresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
 func (b *holdJoinBroker) RegisterEventHandler(h PresenceEventHandler) error {
@@ -9795,7 +9795,7 @@ func (b *holdLeaveBroker) RegisterEventHandler(h PresenceEventHandler) error {
 	return b.MemoryPresenceManager.RegisterEventHandler(&eventRecorder{h: h, mu: &b.mu, events: &b.events})
 }
 
-func (b *holdLeaveBroker) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+func (b *holdLeaveBroker) RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if opts.EmitLeave {
 		first := false
 		b.once.Do(func() { first = true })
@@ -9804,7 +9804,7 @@ func (b *holdLeaveBroker) RemovePresence(ch string, info *ClientInfo, opts Remov
 			<-b.releaseLeave
 		}
 	}
-	return b.MemoryPresenceManager.RemovePresence(ch, info, opts)
+	return b.MemoryPresenceManager.RemovePresence(ctx, ch, info, opts)
 }
 
 // A subscribe to the channel which comes while the unsubscribe still removes
@@ -9861,12 +9861,12 @@ type holdAddPresenceManager struct {
 	release chan struct{}
 }
 
-func (p *holdAddPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (p *holdAddPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if p.armed.CompareAndSwap(true, false) {
 		close(p.entered)
 		<-p.release
 	}
-	return p.PresenceManager.AddPresence(ch, info, opts)
+	return p.PresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
 // A presence tick add which lands after the subscription it was for was
@@ -10083,12 +10083,12 @@ type holdHistoryBroker struct {
 	release chan struct{}
 }
 
-func (b *holdHistoryBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *holdHistoryBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	if b.armed.CompareAndSwap(true, false) {
 		close(b.entered)
 		<-b.release
 	}
-	return b.MemoryBroker.History(ch, opts)
+	return b.MemoryBroker.History(ctx, ch, opts)
 }
 
 // A presence tick add which lands while a resubscribe holds its reservation
@@ -10174,20 +10174,20 @@ type holdPresenceManager struct {
 	release             chan struct{}
 }
 
-func (p *holdPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (p *holdPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if p.holdAdd.CompareAndSwap(true, false) {
 		p.entered <- "add"
 		<-p.release
 	}
-	return p.PresenceManager.AddPresence(ch, info, opts)
+	return p.PresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
-func (p *holdPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+func (p *holdPresenceManager) RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if p.holdRemove.CompareAndSwap(true, false) {
 		p.entered <- "remove"
 		<-p.release
 	}
-	return p.PresenceManager.RemovePresence(ch, info, opts)
+	return p.PresenceManager.RemovePresence(ctx, ch, info, opts)
 }
 
 // A presence tick add which raced an unsubscribe is undone by the tick. A
@@ -10478,10 +10478,10 @@ type blockingAddPresenceManager struct {
 	entered, release chan struct{}
 }
 
-func (p *blockingAddPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (p *blockingAddPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	close(p.entered)
 	<-p.release
-	return p.PresenceManager.AddPresence(ch, info, opts)
+	return p.PresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
 // A publication without offset, broadcast while a subscription without
@@ -10673,11 +10673,11 @@ type historyHookBroker struct {
 	onHistory func()
 }
 
-func (b *historyHookBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *historyHookBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	if b.onHistory != nil {
 		b.onHistory()
 	}
-	return b.Broker.History(ch, opts)
+	return b.Broker.History(ctx, ch, opts)
 }
 
 // A position check during which publications reach the client compares a
@@ -10746,7 +10746,7 @@ type hookPresenceManager struct {
 	joins    int
 }
 
-func (m *hookPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *hookPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	clientID := info.ClientID
 	if m.onAdd != nil {
 		m.onAdd(ch, clientID, opts)
@@ -10754,7 +10754,7 @@ func (m *hookPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddP
 	if m.addErr.Load() {
 		return AddPresenceResult{}, errors.New("add failed")
 	}
-	res, err := m.MemoryPresenceManager.AddPresence(ch, info, opts)
+	res, err := m.MemoryPresenceManager.AddPresence(ctx, ch, info, opts)
 	if res.Joined {
 		m.mu.Lock()
 		m.joins++
@@ -10776,8 +10776,8 @@ func (m *hookPresenceManager) joinsLeaves() (int, int) {
 	return m.joins, leaves
 }
 
-func (m *hookPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
-	res, err := m.MemoryPresenceManager.RemovePresence(ch, info, opts)
+func (m *hookPresenceManager) RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+	res, err := m.MemoryPresenceManager.RemovePresence(ctx, ch, info, opts)
 	m.mu.Lock()
 	m.removals = append(m.removals, res)
 	m.mu.Unlock()

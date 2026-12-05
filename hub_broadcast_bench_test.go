@@ -168,11 +168,11 @@ type delayedHistoryBroker struct {
 	delays map[string]time.Duration
 }
 
-func (b *delayedHistoryBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *delayedHistoryBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	if d := b.delays[ch]; d > 0 {
 		time.Sleep(d)
 	}
-	return b.MemoryBroker.History(ch, opts)
+	return b.MemoryBroker.History(ctx, ch, opts)
 }
 
 // BenchmarkPublishDuringRecoveringConnects publishes into a channel with 100

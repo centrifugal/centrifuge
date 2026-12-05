@@ -73,11 +73,11 @@ func runPresenceFarm(ctx context.Context, pm centrifuge.PresenceManager, cfg pre
 			for op := range q {
 				var err error
 				if op.remove {
-					_, err = pm.RemovePresence(cfg.Channel, op.info, centrifuge.RemovePresenceOptions{EmitLeave: true})
+					_, err = pm.RemovePresence(context.Background(), cfg.Channel, op.info, centrifuge.RemovePresenceOptions{EmitLeave: true})
 				} else {
 					// A join is published only when the member is new: a
 					// refresh of a present member publishes nothing.
-					_, err = pm.AddPresence(cfg.Channel, op.info, centrifuge.AddPresenceOptions{EmitJoin: true})
+					_, err = pm.AddPresence(context.Background(), cfg.Channel, op.info, centrifuge.AddPresenceOptions{EmitJoin: true})
 				}
 				if err != nil && ctx.Err() == nil {
 					log.Printf("presence farm: %v", err)

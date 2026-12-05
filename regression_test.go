@@ -751,9 +751,9 @@ type countingBroker struct {
 	historyCalls atomic.Int64
 }
 
-func (b *countingBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *countingBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	b.historyCalls.Add(1)
-	return b.Broker.History(ch, opts)
+	return b.Broker.History(ctx, ch, opts)
 }
 
 func newPositionTestNode(t *testing.T) (*Node, *countingBroker) {
@@ -897,20 +897,20 @@ func (m *slowPresenceManager) setRTT(rtt time.Duration) {
 	m.rttNanos.Store(int64(rtt))
 }
 
-func (m *slowPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceResult, error) {
+func (m *slowPresenceManager) Presence(ctx context.Context, _ string, _ PresenceOptions) (PresenceResult, error) {
 	return PresenceResult{}, nil
 }
-func (m *slowPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
+func (m *slowPresenceManager) PresenceStats(ctx context.Context, _ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
-func (m *slowPresenceManager) AddPresence(_ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *slowPresenceManager) AddPresence(ctx context.Context, _ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	m.calls.Add(1)
 	if rtt := m.rttNanos.Load(); rtt > 0 {
 		time.Sleep(time.Duration(rtt))
 	}
 	return AddPresenceResult{}, nil
 }
-func (m *slowPresenceManager) RemovePresence(_ string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+func (m *slowPresenceManager) RemovePresence(ctx context.Context, _ string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	return RemovePresenceResult{}, nil
 }
 
@@ -1058,13 +1058,13 @@ func newTrackingPresenceManager(rtt time.Duration) *trackingPresenceManager {
 	}
 }
 
-func (m *trackingPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceResult, error) {
+func (m *trackingPresenceManager) Presence(ctx context.Context, _ string, _ PresenceOptions) (PresenceResult, error) {
 	return PresenceResult{}, nil
 }
-func (m *trackingPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
+func (m *trackingPresenceManager) PresenceStats(ctx context.Context, _ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
-func (m *trackingPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *trackingPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	clientID := info.ClientID
 	if opts.SkipStore {
 		return AddPresenceResult{}, nil
@@ -1081,7 +1081,7 @@ func (m *trackingPresenceManager) AddPresence(ch string, info *ClientInfo, opts 
 	m.entries[ch][clientID] = struct{}{}
 	return AddPresenceResult{}, nil
 }
-func (m *trackingPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+func (m *trackingPresenceManager) RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if opts.SkipStore {
 		return RemovePresenceResult{}, nil
 	}
@@ -3626,16 +3626,16 @@ func (t *countingTransport) Close(_ Disconnect) error { return nil }
 // presence-tick benchmarks that measure tick overhead independent of a backend.
 type noopPresenceManager struct{ noPresenceEvents }
 
-func (m *noopPresenceManager) Presence(_ string, _ PresenceOptions) (PresenceResult, error) {
+func (m *noopPresenceManager) Presence(ctx context.Context, _ string, _ PresenceOptions) (PresenceResult, error) {
 	return PresenceResult{}, nil
 }
-func (m *noopPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
+func (m *noopPresenceManager) PresenceStats(ctx context.Context, _ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
-func (m *noopPresenceManager) AddPresence(_ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *noopPresenceManager) AddPresence(ctx context.Context, _ string, _ *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	return AddPresenceResult{}, nil
 }
-func (m *noopPresenceManager) RemovePresence(_ string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+func (m *noopPresenceManager) RemovePresence(ctx context.Context, _ string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	return RemovePresenceResult{}, nil
 }
 
@@ -3975,12 +3975,12 @@ type blockingPresenceManager struct {
 	once    sync.Once
 }
 
-func (m *blockingPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *blockingPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	m.once.Do(func() {
 		close(m.entered)
 		<-m.release
 	})
-	return m.trackingPresenceManager.AddPresence(ch, info, opts)
+	return m.trackingPresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
 // TestSubscribeRollback_RemovesPresenceOnCloseDuringSubscribe guards the
@@ -4256,14 +4256,14 @@ type partialFailPresenceManager struct {
 	once    sync.Once
 }
 
-func (m *partialFailPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *partialFailPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	if m.failing.Load() {
 		m.once.Do(func() {
 			close(m.entered)
 			<-m.release
 		})
 	}
-	_, _ = m.trackingPresenceManager.AddPresence(ch, info, opts)
+	_, _ = m.trackingPresenceManager.AddPresence(ctx, ch, info, opts)
 	if m.failing.Load() {
 		return AddPresenceResult{}, fmt.Errorf("partial presence failure")
 	}
@@ -4390,11 +4390,11 @@ type historyErrorBroker struct {
 	fail atomic.Bool
 }
 
-func (b *historyErrorBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *historyErrorBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	if b.fail.Load() {
 		return nil, StreamPosition{}, fmt.Errorf("history unavailable")
 	}
-	return b.MemoryBroker.History(ch, opts)
+	return b.MemoryBroker.History(ctx, ch, opts)
 }
 
 // TestSubscribeCmd_RemovesPresenceWhenSubscribeFailsAfterAdd covers the presence
@@ -4571,7 +4571,7 @@ func newGatedPresenceManager() *gatedPresenceManager {
 	}
 }
 
-func (m *gatedPresenceManager) Presence(ch string, _ PresenceOptions) (PresenceResult, error) {
+func (m *gatedPresenceManager) Presence(ctx context.Context, ch string, _ PresenceOptions) (PresenceResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var entries []PresenceItem
@@ -4581,11 +4581,11 @@ func (m *gatedPresenceManager) Presence(ch string, _ PresenceOptions) (PresenceR
 	return PresenceResult{Items: entries}, nil
 }
 
-func (m *gatedPresenceManager) PresenceStats(_ string) (PresenceStats, error) {
+func (m *gatedPresenceManager) PresenceStats(ctx context.Context, _ string) (PresenceStats, error) {
 	return PresenceStats{}, nil
 }
 
-func (m *gatedPresenceManager) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (m *gatedPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	clientID := info.ClientID
 	if opts.SkipStore {
 		return AddPresenceResult{}, nil
@@ -4603,7 +4603,7 @@ func (m *gatedPresenceManager) AddPresence(ch string, info *ClientInfo, opts Add
 	return AddPresenceResult{}, nil
 }
 
-func (m *gatedPresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+func (m *gatedPresenceManager) RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if opts.SkipStore {
 		return RemovePresenceResult{}, nil
 	}

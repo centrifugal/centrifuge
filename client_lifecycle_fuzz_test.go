@@ -245,7 +245,7 @@ type fzBroker struct {
 	w *fzWorld
 }
 
-func (b *fzBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *fzBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	b.w.mu.Lock()
 	d, ok := b.w.deferred[ch]
 	delete(b.w.deferred, ch)
@@ -253,7 +253,7 @@ func (b *fzBroker) History(ch string, opts HistoryOptions) ([]*Publication, Stre
 	if ok && d.before {
 		d.run()
 	}
-	pubs, sp, err := b.MemoryBroker.History(ch, opts)
+	pubs, sp, err := b.MemoryBroker.History(ctx, ch, opts)
 	if ok && !d.before {
 		d.run()
 	}
@@ -267,7 +267,7 @@ type fzPresence struct {
 
 // AddPresence holds before the call: at the join/leave hold point if it
 // may publish a join, at the presence one if it stores.
-func (p *fzPresence) AddPresence(ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+func (p *fzPresence) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
 	uid := info.ClientID
 	if opts.EmitJoin {
 		p.w.hold(fzHoldJoinLeave, "join "+ch+" "+fzShortID(uid))
@@ -275,17 +275,17 @@ func (p *fzPresence) AddPresence(ch string, info *ClientInfo, opts AddPresenceOp
 	if !opts.SkipStore {
 		p.w.hold(fzHoldPresence, "addPresence "+ch+" "+fzShortID(uid))
 	}
-	return p.MemoryPresenceManager.AddPresence(ch, info, opts)
+	return p.MemoryPresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
-func (p *fzPresence) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+func (p *fzPresence) RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if opts.EmitLeave {
 		p.w.hold(fzHoldJoinLeave, "leave "+ch+" "+fzShortID(info.ClientID))
 	}
 	if !opts.SkipStore {
 		p.w.hold(fzHoldPresence, "removePresence "+ch+" "+fzShortID(info.ClientID))
 	}
-	return p.MemoryPresenceManager.RemovePresence(ch, info, opts)
+	return p.MemoryPresenceManager.RemovePresence(ctx, ch, info, opts)
 }
 
 // RegisterEventHandler records join/leave as they are delivered: in the order
@@ -1371,7 +1371,7 @@ func (w *fzWorld) checkConsistent() {
 		stream := slices.Contains(fzStreams, ch)
 		var top StreamPosition
 		if stream {
-			_, top, _ = w.broker.History(ch, HistoryOptions{})
+			_, top, _ = w.broker.History(context.Background(), ch, HistoryOptions{})
 		}
 		for _, fc := range conns {
 			c := fc.c
