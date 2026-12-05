@@ -901,6 +901,7 @@ func TestRedisBrokerHandlePubSubMessage(t *testing.T) {
 			require.NoError(t, err)
 			// Join/leave of the old format (before the presence manager published
 			// them) are recognized and ignored.
+			joinTypePrefix, leaveTypePrefix := []byte("__j__"), []byte("__l__")
 			var calls int
 			h := &testBrokerEventHandler{HandlePublicationFunc: func(string, *Publication, StreamPosition, bool, *Publication) error {
 				calls++

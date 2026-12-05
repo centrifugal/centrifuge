@@ -1671,13 +1671,6 @@ func (b *RedisBroker) extractChannel(isCluster bool, chID channelID) string {
 	return ch
 }
 
-// Prefixes of Join and Leave messages which came over the broker's PUB/SUB
-// before the PresenceManager published them: only recognized and ignored now.
-var (
-	joinTypePrefix  = []byte("__j__")
-	leaveTypePrefix = []byte("__l__")
-)
-
 func (b *RedisBroker) handleRedisClientMessage(isCluster bool, eventHandler BrokerEventHandler, chID channelID, data []byte) error {
 	pushData, typeOfPush, sp, delta, prevPayload, ok := extractPushData(data)
 	if !ok {
