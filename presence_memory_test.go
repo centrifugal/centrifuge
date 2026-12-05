@@ -430,3 +430,37 @@ func TestMemoryPresenceOrderedTurnedOn(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, m.presenceHub.joined)
 }
+
+// Removals take the join time also while ordering is off: turned on again, a
+// client which left and came back meanwhile gets a new one (as in Redis, see
+// TestRedisPresenceOrderedTurnedOff).
+func TestMemoryPresenceOrderedTurnedOff(t *testing.T) {
+	var on atomic.Bool
+	on.Store(true)
+	m, clock := newOrderedMemoryPresenceManager(t, func(string) bool { return on.Load() })
+	const ch = "room"
+	c1, c2 := &ClientInfo{ClientID: "c1"}, &ClientInfo{ClientID: "c2"}
+	for _, info := range []*ClientInfo{c1, c2} {
+		_, err := m.AddPresence(ch, info.ClientID, info, AddPresenceOptions{})
+		require.NoError(t, err)
+	}
+	joined := clock.Load()
+
+	on.Store(false)
+	_, err := m.RemovePresence(ch, c1, RemovePresenceOptions{})
+	require.NoError(t, err)
+	_, err = m.AddPresence(ch, "c1", c1, AddPresenceOptions{})
+	require.NoError(t, err)
+
+	on.Store(true)
+	clock.Add(5)
+	add, err := m.AddPresence(ch, "c1", c1, AddPresenceOptions{})
+	require.NoError(t, err)
+	require.Equal(t, clock.Load(), add.JoinedAt, "a new join time")
+	add, err = m.AddPresence(ch, "c2", c2, AddPresenceOptions{})
+	require.NoError(t, err)
+	require.Equal(t, joined, add.JoinedAt, "kept while ordering was off")
+	res, err := m.Presence(ch, PresenceOptions{Ordered: true})
+	require.NoError(t, err)
+	require.Equal(t, []string{"c2", "c1"}, presenceEntryIDs(res.Entries))
+}
