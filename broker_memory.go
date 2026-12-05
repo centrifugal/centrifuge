@@ -219,16 +219,6 @@ func (b *MemoryBroker) expireResultCache() {
 	}
 }
 
-// PublishJoin - see Broker interface description.
-func (b *MemoryBroker) PublishJoin(ch string, info *ClientInfo) error {
-	return b.eventHandler.HandleJoin(ch, info)
-}
-
-// PublishLeave - see Broker interface description.
-func (b *MemoryBroker) PublishLeave(ch string, info *ClientInfo) error {
-	return b.eventHandler.HandleLeave(ch, info)
-}
-
 // Subscribe is noop here.
 func (b *MemoryBroker) Subscribe(_ ...string) error {
 	return nil

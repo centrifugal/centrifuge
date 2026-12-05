@@ -365,12 +365,12 @@ func redisPresenceCrossNode(ctx context.Context, e *env) (string, error) {
 	want := members + 1
 	// Presence must agree from either node.
 	if !waitFor(20*time.Second, func() bool {
-		pa, errA := e.redisA.Presence(ch)
-		pb, errB := e.redisB.Presence(ch)
+		pa, errA := e.redisA.Presence(ch, centrifuge.PresenceOptions{})
+		pb, errB := e.redisB.Presence(ch, centrifuge.PresenceOptions{})
 		return errA == nil && errB == nil && len(pa.Presence) == want && len(pb.Presence) == want
 	}) {
-		pa, _ := e.redisA.Presence(ch)
-		pb, _ := e.redisB.Presence(ch)
+		pa, _ := e.redisA.Presence(ch, centrifuge.PresenceOptions{})
+		pb, _ := e.redisB.Presence(ch, centrifuge.PresenceOptions{})
 		return fail("presence is %d on node A and %d on node B, want %d on both", len(pa.Presence), len(pb.Presence), want)
 	}
 	statsA, err := e.redisA.PresenceStats(ch)
@@ -392,10 +392,10 @@ func redisPresenceCrossNode(ctx context.Context, e *env) (string, error) {
 	closeAll(clients)
 	clients = nil
 	if !waitFor(25*time.Second, func() bool {
-		pa, errA := e.redisA.Presence(ch)
+		pa, errA := e.redisA.Presence(ch, centrifuge.PresenceOptions{})
 		return errA == nil && len(pa.Presence) == 1
 	}) {
-		pa, _ := e.redisA.Presence(ch)
+		pa, _ := e.redisA.Presence(ch, centrifuge.PresenceOptions{})
 		return fail("presence after leave has %d clients, want 1", len(pa.Presence))
 	}
 	if got, ok := waitCount(20*time.Second, members, joins.Load); !ok {

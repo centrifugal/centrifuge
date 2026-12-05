@@ -558,3 +558,33 @@ func benchmarkPubSubSyncSubscribeCycle(b *testing.B, name string, pub *protocol.
 		}
 	})
 }
+
+// An item (a join) is queued in both phases, written after the result in order
+// with the queued publications, and passes through once stopped.
+func TestPubSubSyncItem(t *testing.T) {
+	var s PubSubSync[string]
+	require.False(t, s.SyncItem("ch", 1, "no buffer", 0))
+	b := s.StartBuffering("ch")
+	require.True(t, s.SyncItem("ch", 1, "join1", 0))
+	_, ok := s.ReadBuffered(b, "", 0)
+	require.True(t, ok)
+	require.True(t, s.SyncPublication("ch", &protocol.Publication{Offset: 1}, "", 1, "pub1", 0))
+	require.True(t, s.SyncItem("ch", 1, "join2", 0))
+	var written []string
+	require.False(t, s.StopBuffering(b, func(item string) { written = append(written, item) }))
+	require.Equal(t, []string{"join1", "pub1", "join2"}, written)
+	require.False(t, s.SyncItem("ch", 1, "after stop", 0))
+}
+
+// An item over the limit is dropped without overflowing the buffer: the
+// subscription does not resync for it.
+func TestPubSubSyncItemOverLimit(t *testing.T) {
+	var s PubSubSync[string]
+	b := s.StartQueueing("ch")
+	require.True(t, s.SyncItem("ch", 10, "big", 5))
+	require.True(t, s.SyncItem("ch", 5, "fits", 5))
+	var written []string
+	require.False(t, s.StopBuffering(b, func(item string) { written = append(written, item) }))
+	require.Equal(t, []string{"fits"}, written)
+	require.Equal(t, 0, s.Held())
+}

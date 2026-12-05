@@ -2891,9 +2891,9 @@ func (e *RedisMapBroker) batchRemoveExpired(ctx context.Context, shard *RedisSha
 }
 
 // makePubSubCallbacks builds the pubSubCallbacks used by the pub/sub runner.
-func (e *RedisMapBroker) makePubSubCallbacks(s *brokerShardWrapper) pubSubCallbacks {
+func (e *RedisMapBroker) makePubSubCallbacks(s *brokerShardWrapper, handler BrokerEventHandler) pubSubCallbacks {
 	return pubSubCallbacks{
-		handleMessage: func(isCluster bool, handler BrokerEventHandler, ch string, data []byte) error {
+		handleMessage: func(isCluster bool, ch string, data []byte) error {
 			return e.handleRedisClientMessage(isCluster, handler, ch, data)
 		},
 		shardChannelID: func(clusterIdx, psIdx int, sharded bool) string {
@@ -2909,7 +2909,7 @@ func (e *RedisMapBroker) makePubSubCallbacks(s *brokerShardWrapper) pubSubCallba
 }
 
 func (e *RedisMapBroker) runPubSub(s *brokerShardWrapper, logFields map[string]any, eventHandler BrokerEventHandler, clusterShardIndex, psShardIndex int, useShardedPubSub bool, probeState *pubSubProbeState, startOnce func(error)) {
-	cb := e.makePubSubCallbacks(s)
+	cb := e.makePubSubCallbacks(s, eventHandler)
 	numPartitions := e.conf.NumShardedPubSubPartitions
 	if numPartitions == 0 {
 		numPartitions = 1
@@ -2932,7 +2932,6 @@ func (e *RedisMapBroker) runPubSub(s *brokerShardWrapper, logFields map[string]a
 		e.conf.numSubscribeShards,
 		numPartitions,
 		logFields,
-		eventHandler,
 		clusterShardIndex, psShardIndex,
 		useShardedPubSub,
 		startOnce,

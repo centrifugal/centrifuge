@@ -8,10 +8,131 @@ type PresenceStats struct {
 	NumUsers int
 }
 
-// PresenceManager is responsible for channel presence management.
+// PresenceOptions define how Presence reads a channel's presence.
+type PresenceOptions struct {
+	// Cursor is the pagination cursor from a previous Presence call (the
+	// Cursor of its PresenceResult). Empty string starts from the beginning.
+	// Ignored when Limit <= 0. A cursor is opaque: pass it as received, never
+	// build or change one; its format belongs to the PresenceManager and may
+	// change.
+	Cursor string
+	// Limit controls how many entries a page returns:
+	//   - <= 0: all entries in one result, without pagination;
+	//   - > 0: a page of about Limit entries, continued with the returned Cursor.
+	//
+	// Limit is a hint: a page may have more or fewer entries (Redis returns all
+	// entries of a small presence hash at once), and a PresenceManager may ignore
+	// it and return all entries with an empty Cursor.
+	//
+	// Pages give the guarantees of Redis SCAN: a client present during the whole
+	// pagination is returned at least once; a client may be returned on several
+	// pages (deduplicate by client ID); clients joining or leaving during the
+	// pagination may or may not be returned. Ordered reads give more, see
+	// Ordered.
+	Limit int
+	// Ordered reads presence ordered by join time, oldest first, into
+	// PresenceResult.Entries. Only for channels with ordered presence (see
+	// RedisPresenceManagerConfig.OrderedPresence), ErrorBadRequest otherwise.
+	// Pages are exact: Limit entries each (fewer only on the last page, or
+	// when a page has skipped many expired entries), no duplicates, and
+	// stable while members join and leave: a member present during the whole
+	// pagination is returned exactly once. Members join at the end. The
+	// cursor of an ordered read only continues an ordered read in the same
+	// direction.
+	Ordered bool
+	// Reverse with Ordered: newest first.
+	Reverse bool
+}
+
+// OrderedPresenceEntry is a presence entry of an ordered read.
+type OrderedPresenceEntry struct {
+	// Info is the client information.
+	Info *ClientInfo
+	// JoinedAt is the join time, Unix milliseconds: when the entry was
+	// created (or, for an entry created before ordering was turned on for
+	// its channel, when it was first refreshed after that). Members who
+	// joined in the same millisecond are ordered by client ID.
+	JoinedAt int64
+}
+
+// PresenceResult wraps presence.
+type PresenceResult struct {
+	// Presence maps client IDs to client information.
+	Presence map[string]*ClientInfo
+	// Cursor is the pagination cursor for the next page, empty when this was
+	// the last one. Opaque: pass it as is in PresenceOptions.Cursor.
+	Cursor string
+	// Entries of an ordered read (PresenceOptions.Ordered), in order.
+	// Presence is empty then.
+	Entries []OrderedPresenceEntry
+}
+
+// PresenceEventHandler handles join and leave messages a PresenceManager
+// receives for channels the node subscribed to (see PresenceManager.Subscribe).
+type PresenceEventHandler interface {
+	// HandleJoin to handle received Join messages.
+	HandleJoin(ch string, info *ClientInfo) error
+	// HandleLeave to handle received Leave messages.
+	HandleLeave(ch string, info *ClientInfo) error
+}
+
+// AddPresenceOptions define how AddPresence works.
+type AddPresenceOptions struct {
+	// EmitJoin publishes a join message to the channel when the client was
+	// not present in it: decided together with the presence update, so a
+	// periodic presence update of a present client publishes nothing.
+	EmitJoin bool
+	// SkipStore stores nothing: only the join is published, unconditionally
+	// (with EmitJoin). Used for channels with join/leave but without presence.
+	SkipStore bool
+}
+
+// AddPresenceResult is the result of AddPresence.
+type AddPresenceResult struct {
+	// Joined is true if a join message was published.
+	Joined bool
+	// JoinedAt is the join time of the entry (Unix milliseconds) in channels
+	// with ordered presence, also for an update of a present client; 0 in
+	// other channels.
+	JoinedAt int64
+}
+
+// RemovePresenceOptions define how RemovePresence works.
+type RemovePresenceOptions struct {
+	// EmitLeave publishes a leave message to the channel when the client was
+	// present in it, decided together with the removal.
+	EmitLeave bool
+	// SkipStore removes nothing: only the leave is published, unconditionally
+	// (with EmitLeave). Used for channels with join/leave but without presence.
+	SkipStore bool
+}
+
+// RemovePresenceResult is the result of RemovePresence.
+type RemovePresenceResult struct {
+	// Left is true if a leave message was published.
+	Left bool
+}
+
+// PresenceManager is responsible for channel presence management, and for
+// join/leave messages: it publishes them together with presence changes and
+// delivers those of channels the node subscribed to to the registered
+// PresenceEventHandler. Join/leave are delivered at most once, and in no
+// order relative to channel publications.
 type PresenceManager interface {
-	// Presence returns actual presence information for channel.
-	Presence(ch string) (map[string]*ClientInfo, error)
+	// RegisterEventHandler is called once on node start, before any Subscribe.
+	// The manager delivers join/leave messages it receives to the handler.
+	RegisterEventHandler(PresenceEventHandler) error
+	// Subscribe node on channels to receive their join/leave messages. Called
+	// for channels with a local subscriber which wants join/leave pushes.
+	// Subscribe and Unsubscribe of the same channel are never called
+	// concurrently: callers serialize them per channel.
+	Subscribe(channels ...string) error
+	// Unsubscribe node from channels to stop receiving their join/leave messages.
+	Unsubscribe(channels ...string) error
+
+	// Presence returns actual presence information for channel: all of it, or
+	// a page of it - see PresenceOptions.
+	Presence(ch string, opts PresenceOptions) (PresenceResult, error)
 	// PresenceStats returns short stats of current presence data
 	// suitable for scenarios when caller does not need full client
 	// info returned by presence method.
@@ -19,9 +140,11 @@ type PresenceManager interface {
 	// AddPresence sets or updates presence information in channel
 	// for connection with specified identifier. PresenceManager should
 	// have a property to expire client information that was not updated
-	// (touched) after some configured time interval.
-	AddPresence(ch string, clientID string, info *ClientInfo) error
-	// RemovePresence removes presence information for connection
-	// with specified client and user identifiers.
-	RemovePresence(ch string, clientID string, userID string) error
+	// (touched) after some configured time interval. See AddPresenceOptions
+	// for publishing a join.
+	AddPresence(ch string, clientID string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error)
+	// RemovePresence removes presence information of the connection
+	// info.ClientID (of user info.UserID). See RemovePresenceOptions for
+	// publishing a leave, which carries info.
+	RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error)
 }

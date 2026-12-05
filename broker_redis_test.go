@@ -335,9 +335,6 @@ func TestRedisBroker(t *testing.T) {
 			err = b.PublishControl([]byte(""), "test", "")
 			require.NoError(t, nil, err)
 
-			require.NoError(t, b.PublishJoin("channel", &ClientInfo{}))
-			require.NoError(t, b.PublishLeave("channel", &ClientInfo{}))
-
 			// TODO: test resubscribe upon broker temporary unavailability.
 			logResubscribed(b.node, 3, time.Second, map[string]any{"test": "case"})
 		})
@@ -902,25 +899,17 @@ func TestRedisBrokerHandlePubSubMessage(t *testing.T) {
 			}
 			data, err = info.MarshalCF()
 			require.NoError(t, err)
-			var joinHandlerCalled bool
-			err = b.handleRedisClientMessage(isCluster, &testBrokerEventHandler{HandleJoinFunc: func(ch string, info *ClientInfo) error {
-				joinHandlerCalled = true
-				require.Equal(t, "test", ch)
-				require.Equal(t, "12", info.UserID)
+			// Join/leave of the old format (before the presence manager published
+			// them) are recognized and ignored.
+			joinTypePrefix, leaveTypePrefix := []byte("__j__"), []byte("__l__")
+			var calls int
+			h := &testBrokerEventHandler{HandlePublicationFunc: func(string, *Publication, StreamPosition, bool, *Publication) error {
+				calls++
 				return nil
-			}}, b.messageChannelID(b.shards[0].shard, "test"), append(joinTypePrefix, data...))
-			require.NoError(t, err)
-			require.True(t, joinHandlerCalled)
-
-			var leaveHandlerCalled bool
-			err = b.handleRedisClientMessage(isCluster, &testBrokerEventHandler{HandleLeaveFunc: func(ch string, info *ClientInfo) error {
-				leaveHandlerCalled = true
-				require.Equal(t, "test", ch)
-				require.Equal(t, "12", info.UserID)
-				return nil
-			}}, b.messageChannelID(b.shards[0].shard, "test"), append(leaveTypePrefix, data...))
-			require.NoError(t, err)
-			require.True(t, leaveHandlerCalled)
+			}}
+			require.NoError(t, b.handleRedisClientMessage(isCluster, h, b.messageChannelID(b.shards[0].shard, "test"), append(joinTypePrefix, data...)))
+			require.NoError(t, b.handleRedisClientMessage(isCluster, h, b.messageChannelID(b.shards[0].shard, "test"), append(leaveTypePrefix, data...)))
+			require.Zero(t, calls)
 		})
 	}
 }
@@ -1149,11 +1138,7 @@ func TestRedisPubSubTwoNodes(t *testing.T) {
 
 			msgNum := 10
 			var numPublications int64
-			var numJoins int64
-			var numLeaves int64
 			pubCh := make(chan struct{})
-			joinCh := make(chan struct{})
-			leaveCh := make(chan struct{})
 			brokerEventHandler := &testBrokerEventHandler{
 				HandleControlFunc: func(bytes []byte) error {
 					return nil
@@ -1162,20 +1147,6 @@ func TestRedisPubSubTwoNodes(t *testing.T) {
 					c := atomic.AddInt64(&numPublications, 1)
 					if c == int64(msgNum) {
 						close(pubCh)
-					}
-					return nil
-				},
-				HandleJoinFunc: func(ch string, info *ClientInfo) error {
-					c := atomic.AddInt64(&numJoins, 1)
-					if c == int64(msgNum) {
-						close(joinCh)
-					}
-					return nil
-				},
-				HandleLeaveFunc: func(ch string, info *ClientInfo) error {
-					c := atomic.AddInt64(&numLeaves, 1)
-					if c == int64(msgNum) {
-						close(leaveCh)
 					}
 					return nil
 				},
@@ -1203,26 +1174,12 @@ func TestRedisPubSubTwoNodes(t *testing.T) {
 			for i := 0; i < msgNum; i++ {
 				_, err = node2.Publish("test"+strconv.Itoa(i), []byte("123"))
 				require.NoError(t, err)
-				err = b2.PublishJoin("test"+strconv.Itoa(i), &ClientInfo{})
-				require.NoError(t, err)
-				err = b2.PublishLeave("test"+strconv.Itoa(i), &ClientInfo{})
-				require.NoError(t, err)
 			}
 
 			select {
 			case <-pubCh:
 			case <-time.After(time.Second):
 				require.Fail(t, "timeout waiting for PUB/SUB message")
-			}
-			select {
-			case <-joinCh:
-			case <-time.After(time.Second):
-				require.Fail(t, "timeout waiting for PUB/SUB join message")
-			}
-			select {
-			case <-leaveCh:
-			case <-time.After(time.Second):
-				require.Fail(t, "timeout waiting for PUB/SUB leave message")
 			}
 		})
 	}
@@ -1357,11 +1314,7 @@ func TestRedisClusterShardedPubSub(t *testing.T) {
 
 	msgNum := 50
 	var numPublications int64
-	var numJoins int64
-	var numLeaves int64
 	pubCh := make(chan struct{})
-	joinCh := make(chan struct{})
-	leaveCh := make(chan struct{})
 	brokerEventHandler := &testBrokerEventHandler{
 		HandleControlFunc: func(bytes []byte) error {
 			return nil
@@ -1370,20 +1323,6 @@ func TestRedisClusterShardedPubSub(t *testing.T) {
 			c := atomic.AddInt64(&numPublications, 1)
 			if c == int64(msgNum) {
 				close(pubCh)
-			}
-			return nil
-		},
-		HandleJoinFunc: func(ch string, info *ClientInfo) error {
-			c := atomic.AddInt64(&numJoins, 1)
-			if c == int64(msgNum) {
-				close(joinCh)
-			}
-			return nil
-		},
-		HandleLeaveFunc: func(ch string, info *ClientInfo) error {
-			c := atomic.AddInt64(&numLeaves, 1)
-			if c == int64(msgNum) {
-				close(leaveCh)
 			}
 			return nil
 		},
@@ -1413,26 +1352,12 @@ func TestRedisClusterShardedPubSub(t *testing.T) {
 	for i := 0; i < msgNum; i++ {
 		_, err = node2.Publish("test"+strconv.Itoa(i), []byte("123"))
 		require.NoError(t, err)
-		err = b2.PublishJoin("test"+strconv.Itoa(i), &ClientInfo{})
-		require.NoError(t, err)
-		err = b2.PublishLeave("test"+strconv.Itoa(i), &ClientInfo{})
-		require.NoError(t, err)
 	}
 
 	select {
 	case <-pubCh:
 	case <-time.After(time.Second):
 		require.Fail(t, "timeout waiting for PUB/SUB message")
-	}
-	select {
-	case <-joinCh:
-	case <-time.After(time.Second):
-		require.Fail(t, "timeout waiting for PUB/SUB join message")
-	}
-	select {
-	case <-leaveCh:
-	case <-time.After(time.Second):
-		require.Fail(t, "timeout waiting for PUB/SUB leave message")
 	}
 }
 
@@ -2633,8 +2558,6 @@ func TestRedisBroker_UsePrecomputedPartitionTags_ClusterE2E(t *testing.T) {
 			}
 			return nil
 		},
-		HandleJoinFunc:  func(string, *ClientInfo) error { return nil },
-		HandleLeaveFunc: func(string, *ClientInfo) error { return nil },
 	}
 	require.NoError(t, b1.RegisterControlEventHandler(brokerEventHandler))
 	require.NoError(t, b1.RegisterBrokerEventHandler(brokerEventHandler))
@@ -2812,12 +2735,6 @@ func TestRedisClusterMultipleChannelsTwoNodes(t *testing.T) {
 			if c == int64(numChannels) {
 				close(pubCh)
 			}
-			return nil
-		},
-		HandleJoinFunc: func(ch string, info *ClientInfo) error {
-			return nil
-		},
-		HandleLeaveFunc: func(ch string, info *ClientInfo) error {
 			return nil
 		},
 	}
@@ -3241,16 +3158,25 @@ func TestRedisRejectsChannelStartingWithBrace(t *testing.T) {
 	calls := map[string]func() error{
 		"Publish":         func() error { _, err := b.Publish(ch, []byte("{}"), PublishOptions{}); return err },
 		"Publish history": func() error { _, err := b.Publish(ch, []byte("{}"), history); return err },
-		"PublishJoin":     func() error { return b.PublishJoin(ch, &ClientInfo{}) },
-		"PublishLeave":    func() error { return b.PublishLeave(ch, &ClientInfo{}) },
 		"Subscribe":       func() error { return b.Subscribe(ch) },
 		"Subscribe many":  func() error { return b.Subscribe("fine", ch) },
 		"History":         func() error { _, _, err := b.History(ch, HistoryOptions{}); return err },
 		"RemoveHistory":   func() error { return b.RemoveHistory(ch) },
-		"AddPresence":     func() error { return pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}) },
-		"RemovePresence":  func() error { return pm.RemovePresence(ch, "uid", "") },
-		"Presence":        func() error { _, err := pm.Presence(ch); return err },
-		"PresenceStats":   func() error { _, err := pm.PresenceStats(ch); return err },
+		"AddPresence": func() error {
+			_, err := pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{EmitJoin: true})
+			return err
+		},
+		"AddPresence join only": func() error {
+			_, err := pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{EmitJoin: true, SkipStore: true})
+			return err
+		},
+		"RemovePresence": func() error {
+			_, err := pm.RemovePresence(ch, &ClientInfo{ClientID: "uid"}, RemovePresenceOptions{EmitLeave: true})
+			return err
+		},
+		"PresenceSubscribe": func() error { return pm.Subscribe(ch) },
+		"Presence":          func() error { _, err := presenceAll(pm, ch); return err },
+		"PresenceStats":     func() error { _, err := pm.PresenceStats(ch); return err },
 	}
 	for name, call := range calls {
 		err := call()
@@ -3325,8 +3251,9 @@ func TestRedisClusterChannelWithBraceInside(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pubs, 1)
 	require.Equal(t, res.StreamPosition, sp)
-	require.NoError(t, pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}))
-	presence, err := pm.Presence(ch)
+	_, err = pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
+	require.NoError(t, err)
+	presence, err := presenceAll(pm, ch)
 	require.NoError(t, err)
 	require.Len(t, presence, 1)
 }

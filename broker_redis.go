@@ -828,9 +828,9 @@ const (
 )
 
 // makePubSubCallbacks builds the pubSubCallbacks used by the pub/sub runner.
-func (b *RedisBroker) makePubSubCallbacks(s *shardWrapper) pubSubCallbacks {
+func (b *RedisBroker) makePubSubCallbacks(s *shardWrapper, handler BrokerEventHandler) pubSubCallbacks {
 	return pubSubCallbacks{
-		handleMessage: func(isCluster bool, handler BrokerEventHandler, ch string, data []byte) error {
+		handleMessage: func(isCluster bool, ch string, data []byte) error {
 			return b.handleRedisClientMessage(isCluster, handler, channelID(ch), data)
 		},
 		shardChannelID: func(clusterIdx, psIdx int, sharded bool) string {
@@ -846,7 +846,7 @@ func (b *RedisBroker) makePubSubCallbacks(s *shardWrapper) pubSubCallbacks {
 }
 
 func (b *RedisBroker) runPubSub(s *shardWrapper, logFields map[string]any, eventHandler BrokerEventHandler, clusterShardIndex, psShardIndex int, useShardedPubSub bool, probeState *pubSubProbeState, startOnce func(error)) {
-	cb := b.makePubSubCallbacks(s)
+	cb := b.makePubSubCallbacks(s, eventHandler)
 	numPartitions := b.config.NumShardedPubSubPartitions
 	if numPartitions == 0 {
 		numPartitions = 1
@@ -869,7 +869,6 @@ func (b *RedisBroker) runPubSub(s *shardWrapper, logFields map[string]any, event
 		b.config.numSubscribeShards,
 		numPartitions,
 		logFields,
-		eventHandler,
 		clusterShardIndex, psShardIndex,
 		useShardedPubSub,
 		startOnce,
@@ -1080,60 +1079,6 @@ func (b *RedisBroker) publish(s *shardWrapper, ch string, data []byte, opts Publ
 	}
 
 	return result, nil
-}
-
-// PublishJoin - see Broker.PublishJoin.
-func (b *RedisBroker) PublishJoin(ch string, info *ClientInfo) error {
-	if err := b.checkChannel(ch); err != nil {
-		return err
-	}
-	return b.publishJoin(b.getShard(ch), ch, info)
-}
-
-func (b *RedisBroker) publishJoin(s *shardWrapper, ch string, info *ClientInfo) error {
-	byteMessage, err := infoToProto(info).MarshalCF()
-	if err != nil {
-		return err
-	}
-
-	chID := b.messageChannelID(s.shard, ch)
-
-	var resp rueidis.RedisResult
-	if b.useShardedPubSub(s.shard) {
-		cmd := s.shard.client.B().Spublish().Channel(string(chID)).Message(convert.BytesToString(append(joinTypePrefix, byteMessage...))).Build()
-		resp = s.shard.client.Do(context.Background(), cmd)
-	} else {
-		cmd := s.shard.client.B().Publish().Channel(string(chID)).Message(convert.BytesToString(append(joinTypePrefix, byteMessage...))).Build()
-		resp = s.shard.client.Do(context.Background(), cmd)
-	}
-	return resp.Error()
-}
-
-// PublishLeave - see Broker.PublishLeave.
-func (b *RedisBroker) PublishLeave(ch string, info *ClientInfo) error {
-	if err := b.checkChannel(ch); err != nil {
-		return err
-	}
-	return b.publishLeave(b.getShard(ch), ch, info)
-}
-
-func (b *RedisBroker) publishLeave(s *shardWrapper, ch string, info *ClientInfo) error {
-	byteMessage, err := infoToProto(info).MarshalCF()
-	if err != nil {
-		return err
-	}
-
-	chID := b.messageChannelID(s.shard, ch)
-
-	var resp rueidis.RedisResult
-	if b.useShardedPubSub(s.shard) {
-		cmd := s.shard.client.B().Spublish().Channel(string(chID)).Message(convert.BytesToString(append(leaveTypePrefix, byteMessage...))).Build()
-		resp = s.shard.client.Do(context.Background(), cmd)
-	} else {
-		cmd := s.shard.client.B().Publish().Channel(string(chID)).Message(convert.BytesToString(append(leaveTypePrefix, byteMessage...))).Build()
-		resp = s.shard.client.Do(context.Background(), cmd)
-	}
-	return resp.Error()
 }
 
 // Subscribe - see Broker.Subscribe.
@@ -1726,12 +1671,6 @@ func (b *RedisBroker) extractChannel(isCluster bool, chID channelID) string {
 	return ch
 }
 
-// Define prefixes to distinguish Join and Leave messages coming from PUB/SUB.
-var (
-	joinTypePrefix  = []byte("__j__")
-	leaveTypePrefix = []byte("__l__")
-)
-
 func (b *RedisBroker) handleRedisClientMessage(isCluster bool, eventHandler BrokerEventHandler, chID channelID, data []byte) error {
 	pushData, typeOfPush, sp, delta, prevPayload, ok := extractPushData(data)
 	if !ok {
@@ -1796,21 +1735,10 @@ func (b *RedisBroker) handleRedisClientMessage(isCluster bool, eventHandler Brok
 		} else {
 			_ = eventHandler.HandlePublication(channel, pubFromProto(&pub), sp, delta, nil)
 		}
-	} else if typeOfPush == joinPushType {
-		var info protocol.ClientInfo
-		err := info.UnmarshalCF(pushData)
-		if err != nil {
-			return err
-		}
-		_ = eventHandler.HandleJoin(channel, infoFromProto(&info))
-	} else if typeOfPush == leavePushType {
-		var info protocol.ClientInfo
-		err := info.UnmarshalCF(pushData)
-		if err != nil {
-			return err
-		}
-		_ = eventHandler.HandleLeave(channel, infoFromProto(&info))
 	}
+	// Join and leave messages (joinPushType, leavePushType) came here before
+	// the PresenceManager published them on its own channels. They are
+	// recognized and ignored.
 	return nil
 }
 

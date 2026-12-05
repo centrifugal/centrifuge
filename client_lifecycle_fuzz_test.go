@@ -245,18 +245,6 @@ type fzBroker struct {
 	w *fzWorld
 }
 
-func (b *fzBroker) PublishJoin(ch string, info *ClientInfo) error {
-	b.w.hold(fzHoldJoinLeave, "join "+ch+" "+fzShortID(info.ClientID))
-	b.w.recordJoinLeave(ch, info.ClientID, "join")
-	return b.MemoryBroker.PublishJoin(ch, info)
-}
-
-func (b *fzBroker) PublishLeave(ch string, info *ClientInfo) error {
-	b.w.hold(fzHoldJoinLeave, "leave "+ch+" "+fzShortID(info.ClientID))
-	b.w.recordJoinLeave(ch, info.ClientID, "leave")
-	return b.MemoryBroker.PublishLeave(ch, info)
-}
-
 func (b *fzBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	b.w.mu.Lock()
 	d, ok := b.w.deferred[ch]
@@ -277,14 +265,47 @@ type fzPresence struct {
 	w *fzWorld
 }
 
-func (p *fzPresence) AddPresence(ch string, uid string, info *ClientInfo) error {
-	p.w.hold(fzHoldPresence, "addPresence "+ch+" "+fzShortID(uid))
-	return p.MemoryPresenceManager.AddPresence(ch, uid, info)
+// AddPresence holds before the call: at the join/leave hold point if it
+// may publish a join, at the presence one if it stores.
+func (p *fzPresence) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	if opts.EmitJoin {
+		p.w.hold(fzHoldJoinLeave, "join "+ch+" "+fzShortID(uid))
+	}
+	if !opts.SkipStore {
+		p.w.hold(fzHoldPresence, "addPresence "+ch+" "+fzShortID(uid))
+	}
+	return p.MemoryPresenceManager.AddPresence(ch, uid, info, opts)
 }
 
-func (p *fzPresence) RemovePresence(ch string, uid string, user string) error {
-	p.w.hold(fzHoldPresence, "removePresence "+ch+" "+fzShortID(uid))
-	return p.MemoryPresenceManager.RemovePresence(ch, uid, user)
+func (p *fzPresence) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+	if opts.EmitLeave {
+		p.w.hold(fzHoldJoinLeave, "leave "+ch+" "+fzShortID(info.ClientID))
+	}
+	if !opts.SkipStore {
+		p.w.hold(fzHoldPresence, "removePresence "+ch+" "+fzShortID(info.ClientID))
+	}
+	return p.MemoryPresenceManager.RemovePresence(ch, info, opts)
+}
+
+// RegisterEventHandler records join/leave as they are delivered: in the order
+// the presence manager decided them.
+func (p *fzPresence) RegisterEventHandler(h PresenceEventHandler) error {
+	return p.MemoryPresenceManager.RegisterEventHandler(&fzPresenceEvents{h: h, w: p.w})
+}
+
+type fzPresenceEvents struct {
+	h PresenceEventHandler
+	w *fzWorld
+}
+
+func (e *fzPresenceEvents) HandleJoin(ch string, info *ClientInfo) error {
+	e.w.recordJoinLeave(ch, info.ClientID, "join")
+	return e.h.HandleJoin(ch, info)
+}
+
+func (e *fzPresenceEvents) HandleLeave(ch string, info *ClientInfo) error {
+	e.w.recordJoinLeave(ch, info.ClientID, "leave")
+	return e.h.HandleLeave(ch, info)
 }
 
 type fzMapBroker struct {
@@ -1318,7 +1339,7 @@ func (w *fzWorld) drain(rest []byte) bool {
 
 func (w *fzWorld) presenceOf(ch string) map[string]bool {
 	res := map[string]bool{}
-	p, _ := w.presence.Presence(ch)
+	p, _ := presenceAll(w.presence, ch)
 	for k := range p {
 		res[k] = true
 	}

@@ -199,6 +199,42 @@ func (s *PubSubSync[T]) SyncPublication(channel string, pub *protocol.Publicatio
 	}
 }
 
+// SyncItem takes an item which is not a publication (a join) into the
+// channel's buffer if the channel is buffering: it is queued in phase 1 as in
+// phase 2, and written by StopBuffering after the subscription's result, in
+// order with the publications queued there. Unlike a publication without
+// offset it is not dropped before the sync point: what it reports (the
+// subscriber joined) is not covered by the subscribe result. It returns false if the
+// channel isn't buffering, and then the caller writes the item itself.
+//
+// size counts towards maxSize as for SyncPublication. An item over it is
+// dropped without overflowing the buffer: it is delivered at most once, and a
+// subscription does not resync for it.
+func (s *PubSubSync[T]) SyncItem(channel string, size int, item T, maxSize int) bool {
+	s.mu.RLock()
+	b, ok := s.buffers[channel]
+	s.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.phase == phaseStopped {
+		return false
+	}
+	if b.overflowed {
+		// The subscription resyncs anyway.
+		return true
+	}
+	counted, ok := reserve(&s.held, size, maxSize)
+	if !ok {
+		return true
+	}
+	b.queueSize += counted
+	b.enqueue(item)
+	return true
+}
+
 // reserve counts size into held, unless it doesn't fit into maxSize. It returns
 // what it counted: nothing without a limit. Not generic, so that it is inlined.
 func reserve(held *atomic.Int64, size int, maxSize int) (counted int, ok bool) {

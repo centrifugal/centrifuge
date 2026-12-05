@@ -267,12 +267,12 @@ type holdRemovePresenceManager struct {
 	release chan struct{}
 }
 
-func (p *holdRemovePresenceManager) RemovePresence(ch, clientID, userID string) error {
+func (p *holdRemovePresenceManager) RemovePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if p.once.CompareAndSwap(false, true) {
 		close(p.entered)
 		<-p.release
 	}
-	return p.PresenceManager.RemovePresence(ch, clientID, userID)
+	return p.PresenceManager.RemovePresence(ch, info, opts)
 }
 
 // With per-channel batching, a publication broadcast while an unsubscribe is
