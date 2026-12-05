@@ -2,7 +2,7 @@
 -- the leaves of the marked ones (with their stored info), and rescore the
 -- channel in the sweep index, or remove it there when nothing is left to
 -- sweep. Everything in one call, so a sweeper crashing loses nothing and a
--- concurrent sweeper finds nothing left (see tla/presence in Centrifugo PRO).
+-- concurrent sweeper finds nothing left.
 -- KEYS[1] - presence zset key
 -- KEYS[2] - presence hash key
 -- KEYS[3] - per-user zset key

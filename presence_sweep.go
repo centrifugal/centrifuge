@@ -26,8 +26,7 @@ import (
 // sharded PUB/SUB (one per partition). In a Redis Cluster without partitions
 // presence keys are tagged by channel and the index could not be updated
 // atomically with them: there is no sweep, reads delete expired entries as
-// before, and the clients of a crashed node get no leave. Model-checked in
-// Centrifugo PRO tla/presence (the split index is find_split there).
+// before, and the clients of a crashed node get no leave.
 
 const (
 	// defaultPresenceSweepInterval is how often a node sweeps.

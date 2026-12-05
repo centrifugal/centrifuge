@@ -556,8 +556,8 @@ func TestRedisPresenceOrderKeyExpire(t *testing.T) {
 	}
 }
 
-// Many members with the same join time (one millisecond, or one batched call
-// in PRO) across chunk boundaries: pages and full reads stay exact in both
+// Many members with the same join time (one millisecond, or one batched add)
+// across chunk boundaries: pages and full reads stay exact in both
 // directions, full reads past the script's chunk of 1000.
 func TestRedisPresenceOrderedTies(t *testing.T) {
 	t.Parallel()
