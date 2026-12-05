@@ -90,6 +90,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
 .card {
+    /* Off-screen cards are not laid out or painted: a page of 10k stays fast. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 60px;
     display: flex; gap: 10px; align-items: center;
     background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px;
     animation: fade 0.25s ease;

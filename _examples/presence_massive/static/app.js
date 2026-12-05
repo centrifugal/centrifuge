@@ -65,43 +65,58 @@
 
   let cursor = '';
   let pageNo = 0;
+  let seenTotal = 0;
   let loading = false;
 
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
   function renderCards(entries) {
-    const cards = $('cards');
-    cards.textContent = '';
+    const frag = document.createDocumentFragment();
     entries
       .map((e) => person(e.client, e.user, e.conn_info))
-      .sort((a, b) => a.name.localeCompare(b.name))
       .forEach((p) => {
-        const card = document.createElement('div');
-        card.className = 'card';
-        card.innerHTML = `
-          <div class="avatar" style="background:hsl(${hue(p.user)} 70% 70%)"></div>
-          <div class="who">
-            <div class="name"></div>
-            <div class="meta"></div>
-          </div>`;
-        card.querySelector('.avatar').textContent = initials(p.name);
-        card.querySelector('.name').textContent = `${flag(p.country)} ${p.name}`;
-        card.querySelector('.meta').textContent = `${p.user} · ${p.client}` + (p.since ? ` · online ${ago(p.since)}` : '');
-        cards.appendChild(card);
+        const card = el('div', 'card');
+        const avatar = el('div', 'avatar', initials(p.name));
+        avatar.style.background = `hsl(${hue(p.user)} 70% 70%)`;
+        const who = el('div', 'who');
+        who.append(
+          el('div', 'name', `${flag(p.country)} ${p.name}`),
+          el('div', 'meta', `${p.user} · ${p.client}` + (p.since ? ` · online ${ago(p.since)}` : '')),
+        );
+        card.append(avatar, who);
+        frag.appendChild(card);
       });
+    $('cards').replaceChildren(frag);
   }
 
   async function loadPage(fromStart) {
     if (loading) return;
-    if (fromStart) { cursor = ''; pageNo = 0; }
+    if (fromStart) { cursor = ''; pageNo = 0; seenTotal = 0; }
     loading = true;
     $('next').disabled = true;
     try {
-      const page = await fetchPage(cursor, +$('pageSize').value);
+      const limit = +$('pageSize').value;
+      const page = await fetchPage(cursor, limit);
       pageNo++;
+      seenTotal += page.entries.length;
       cursor = page.next_cursor;
+      const started = performance.now();
       renderCards(page.entries);
+      const renderMs = performance.now() - started;
+      // The cursor only moves forward (no jumping to a page), so the number
+      // of pages is an estimate from the presence stats.
+      const total = lastStats ? lastStats.num_clients : 0;
+      const pagesAbout = total ? Math.max(pageNo, Math.ceil(total / Math.max(1, seenTotal / pageNo))) : 0;
       $('pageMeta').innerHTML =
-        `Page <b>${pageNo}</b> · <b>${page.entries.length}</b> entries (limit ${$('pageSize').value} is a hint) · ` +
-        `read <b>${page.read_ms.toFixed(1)} ms</b> · ` +
+        `Page <b>${pageNo}</b>` + (pagesAbout && cursor ? ` of about <b>${fmt(pagesAbout)}</b>` : '') + ` · ` +
+        `<b>${fmt(page.entries.length)}</b> entries (limit ${fmt(limit)} is a hint) · ` +
+        `seen <b>${fmt(seenTotal)}</b>` + (total ? ` of ${fmt(total)}` : '') + ` · ` +
+        `read <b>${page.read_ms.toFixed(1)} ms</b>, rendered in ${Math.round(renderMs)} ms · ` +
         (cursor ? `next cursor <code>${cursor}</code>` : '<b>last page</b>');
     } catch (e) {
       $('pageMeta').textContent = 'Error: ' + e.message;

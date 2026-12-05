@@ -48,7 +48,7 @@ const (
 	poolSize = 102400 // client IDs c_0 ... c_102399
 	members  = 100000
 	churn    = 10 // leaves (and as many joins) per second
-	maxLimit = 5000
+	maxLimit = 10000
 )
 
 var (
