@@ -276,7 +276,7 @@ func TestClientPresenceTouchJoinDedup(t *testing.T) {
 
 	c.Unsubscribe("ch")
 	require.Equal(t, []string{"join:" + c.uid, "join:" + c.uid, "leave:" + c.uid}, rec.events())
-	p, err := node.Presence("ch")
+	p, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
 	require.Empty(t, p.Presence)
 }
@@ -300,7 +300,7 @@ func TestClientJoinLeaveOnlyChannel(t *testing.T) {
 	c := newTestConnectedClientWithTransport(t, context.Background(), node, transport, "u1")
 	require.NoError(t, c.Subscribe("ch", WithEmitJoinLeave(true), WithPushJoinLeave(true)))
 	require.Equal(t, []string{"join:" + c.uid}, rec.events())
-	p, err := node.Presence("ch")
+	p, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
 	require.Empty(t, p.Presence)
 

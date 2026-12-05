@@ -3079,7 +3079,7 @@ func TestClientPresenceTakeover(t *testing.T) {
 	})
 
 	client.OnPresence(func(e PresenceEvent, cb PresenceCallback) {
-		res, err := node.Presence(e.Channel)
+		res, err := node.Presence(e.Channel, PresenceOptions{})
 		require.NoError(t, err)
 		cb(PresenceReply{
 			Result: &res,
@@ -9518,7 +9518,7 @@ func TestJoinLeaveOrder_UnsubscribeBeforeJoinPublished(t *testing.T) {
 			<-subscribed
 			<-unsubscribed
 			require.Equal(t, []string{"join", "leave"}, broker.recorded())
-			presence, err := node.Presence(ch)
+			presence, err := node.Presence(ch, PresenceOptions{})
 			require.NoError(t, err)
 			require.Empty(t, presence.Presence)
 			clients, err := node.MapStateRead(context.Background(), "clients:"+ch, MapReadStateOptions{Limit: -1})
@@ -9578,7 +9578,7 @@ func TestJoinLeaveOrder_UnsubscribeDuringPresenceAdd(t *testing.T) {
 			require.Eventually(t, func() bool {
 				return slices.Equal([]string{"join", "leave"}, broker.recorded())
 			}, 5*time.Second, time.Millisecond)
-			presence, err := node.Presence(channel)
+			presence, err := node.Presence(channel, PresenceOptions{})
 			require.NoError(t, err)
 			require.Empty(t, presence.Presence)
 		})
@@ -9647,7 +9647,7 @@ func TestJoinLeaveOrder_ServerSideSubscribeWithoutPush(t *testing.T) {
 				return len(broker.recorded()) == 2
 			}, 5*time.Second, 10*time.Millisecond)
 			require.Equal(t, []string{"join", "leave"}, broker.recorded())
-			presence, err := node.Presence("ch")
+			presence, err := node.Presence("ch", PresenceOptions{})
 			require.NoError(t, err)
 			require.Empty(t, presence.Presence)
 		})
@@ -9671,7 +9671,7 @@ func TestJoinLeaveOrder_UnsubscribeAfterJoin(t *testing.T) {
 
 	client.Unsubscribe("ch")
 	require.Equal(t, []string{"join", "leave"}, broker.recorded())
-	presence, err := node.Presence("ch")
+	presence, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
 	require.Empty(t, presence.Presence)
 }
@@ -9846,7 +9846,7 @@ func TestJoinLeaveOrder_ResubscribeWaitsForLeave(t *testing.T) {
 	events := append([]string(nil), broker.events...)
 	broker.mu.Unlock()
 	require.Equal(t, []string{"join", "leave", "join"}, events)
-	presence, err := node.Presence("ch")
+	presence, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
 	require.Len(t, presence.Presence, 1)
 }
@@ -9907,7 +9907,7 @@ func TestJoinLeaveOrder_PresenceTickAfterResubscribeWithoutPresence(t *testing.T
 	close(presenceManager.release)
 	<-tickDone
 
-	presence, err := node.Presence("ch")
+	presence, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
 	require.Empty(t, presence.Presence)
 }
@@ -10149,7 +10149,7 @@ func TestJoinLeaveOrder_PresenceTickDuringResubscribe(t *testing.T) {
 			require.True(t, client.IsSubscribed("ch"))
 
 			hasPresence := func() bool {
-				presence, err := node.Presence("ch")
+				presence, err := node.Presence("ch", PresenceOptions{})
 				require.NoError(t, err)
 				_, ok := presence.Presence[client.ID()]
 				return ok
@@ -10231,7 +10231,7 @@ func TestJoinLeaveOrder_ResubscribeWaitsForTickPresenceRemoval(t *testing.T) {
 	<-tickDone
 	require.NoError(t, <-resubscribed)
 
-	presence, err := node.Presence("ch")
+	presence, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
 	require.Contains(t, presence.Presence, client.ID())
 }
@@ -10460,13 +10460,13 @@ func TestOrderTickCompensationRemovesLivePresence(t *testing.T) {
 
 	client.Unsubscribe(ch)
 	require.NoError(t, client.Subscribe(ch, WithEmitPresence(true)))
-	presence, err := node.Presence(ch)
+	presence, err := node.Presence(ch, PresenceOptions{})
 	require.NoError(t, err)
 	require.Contains(t, presence.Presence, client.ID(), "the new subscription added its presence")
 
 	close(hb.release)
 	<-tickDone
-	presence, err = node.Presence(ch)
+	presence, err = node.Presence(ch, PresenceOptions{})
 	require.NoError(t, err)
 	require.Contains(t, presence.Presence, client.ID(), "presence of the live subscription removed by the tick's compensation")
 }
@@ -10629,7 +10629,7 @@ func TestTickCompensationWaitsForNextResubscribe(t *testing.T) {
 		require.Fail(t, "compensation did not finish")
 	}
 
-	presence, err := node.Presence(ch)
+	presence, err := node.Presence(ch, PresenceOptions{})
 	require.NoError(t, err)
 	require.Contains(t, presence.Presence, client.ID(), "presence of attempt 3 removed")
 

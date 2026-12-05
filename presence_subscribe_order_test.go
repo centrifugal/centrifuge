@@ -144,7 +144,7 @@ func TestClientSubscribePresenceBeforeReply(t *testing.T) {
 			require.Equal(t, []int{0}, repliesAtAdd, "presence must be added before the subscribe reply")
 			mu.Unlock()
 
-			res, err := node.Presence("ch")
+			res, err := node.Presence("ch", PresenceOptions{})
 			require.NoError(t, err)
 			require.Contains(t, res.Presence, client.ID())
 			if tc.opts.PushJoinLeave {
@@ -211,7 +211,7 @@ func TestClientSubscribeRollbackPublishesLeave(t *testing.T) {
 	rw := testReplyWriterWrapper()
 	_ = client.handleSubscribe(&protocol.SubscribeRequest{Channel: "ch"}, &protocol.Command{Id: 1}, time.Now(), rw.rw)
 
-	res, err := node.Presence("ch")
+	res, err := node.Presence("ch", PresenceOptions{})
 	require.NoError(t, err)
 	require.NotContains(t, res.Presence, client.ID())
 	pm.mu.Lock()
@@ -324,7 +324,7 @@ func TestClientSubscribePresenceJoinLeaveEveryExit(t *testing.T) {
 			tc.run(t, &env{node: node, pm: pm, broker: broker, client: client})
 
 			require.Eventually(t, func() bool {
-				res, err := node.Presence("ch")
+				res, err := node.Presence("ch", PresenceOptions{})
 				return err == nil && len(res.Presence) == 0
 			}, 5*time.Second, time.Millisecond, "presence left behind")
 			require.Eventually(t, func() bool {

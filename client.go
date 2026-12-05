@@ -3580,7 +3580,7 @@ func (c *Client) handlePresence(req *protocol.PresenceRequest, cmd *protocol.Com
 
 		var presence map[string]*ClientInfo
 		if reply.Result == nil {
-			result, err := c.node.Presence(event.Channel)
+			result, err := c.node.Presence(event.Channel, PresenceOptions{})
 			if err != nil {
 				c.logWriteInternalErrorFlush(channel, protocol.FrameTypePresence, cmd, err, "error getting presence", started, rw)
 				return

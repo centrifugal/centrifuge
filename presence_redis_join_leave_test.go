@@ -315,7 +315,7 @@ func TestRedisJoinLeaveBetweenNodes(t *testing.T) {
 		}, 5*time.Second, 10*time.Millisecond, kind)
 	}
 	waitPush("join")
-	p, err := node1.Presence("room")
+	p, err := node1.Presence("room", PresenceOptions{})
 	require.NoError(t, err)
 	require.Len(t, p.Presence, 1)
 

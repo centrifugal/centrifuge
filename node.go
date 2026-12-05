@@ -1677,14 +1677,9 @@ var (
 	mapStatsGroup      singleflight.Group
 )
 
-// Presence returns a map with information about active clients in channel.
-func (n *Node) Presence(ch string) (PresenceResult, error) {
-	return n.PresenceWithOptions(ch, PresenceOptions{})
-}
-
-// PresenceWithOptions returns information about active clients in channel:
-// all of it, or a page of it - see PresenceOptions.
-func (n *Node) PresenceWithOptions(ch string, opts PresenceOptions) (PresenceResult, error) {
+// Presence returns information about active clients in channel: all of it
+// with zero PresenceOptions, or a page of it - see PresenceOptions.
+func (n *Node) Presence(ch string, opts PresenceOptions) (PresenceResult, error) {
 	presenceManager := n.getPresenceManager(ch)
 	if presenceManager == nil {
 		return PresenceResult{}, ErrorNotAvailable

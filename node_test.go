@@ -395,7 +395,7 @@ func TestNode_SetPresenceManager_NilPresenceManager(t *testing.T) {
 	n.SetPresenceManager(nil)
 	require.NoError(t, n.addPresence("test", &ClientInfo{ClientID: "uid"}, AddPresenceOptions{EmitJoin: true}))
 	require.NoError(t, n.removePresence("test", &ClientInfo{ClientID: "uid"}, RemovePresenceOptions{EmitLeave: true}))
-	_, err := n.Presence("test")
+	_, err := n.Presence("test", PresenceOptions{})
 	require.Equal(t, ErrorNotAvailable, err)
 	_, err = n.PresenceStats("test")
 	require.Equal(t, ErrorNotAvailable, err)
@@ -1274,7 +1274,7 @@ func TestSingleFlightPresence(t *testing.T) {
 	})
 
 	defer func() { _ = node.Shutdown(context.Background()) }()
-	result, err := node.Presence("test")
+	result, err := node.Presence("test", PresenceOptions{})
 	require.NoError(t, err)
 	require.Len(t, result.Presence, 0)
 
@@ -1282,7 +1282,7 @@ func TestSingleFlightPresence(t *testing.T) {
 	connectClientV2(t, client)
 	subscribeClientV2(t, client, "test")
 
-	result, err = node.Presence("test")
+	result, err = node.Presence("test", PresenceOptions{})
 	require.NoError(t, err)
 	require.Len(t, result.Presence, 1)
 
@@ -1698,10 +1698,10 @@ func TestGetPresenceManager(t *testing.T) {
 	pm.errorOnPresence = true
 	node.SetPresenceManager(pm)
 
-	_, err := node.Presence("test")
+	_, err := node.Presence("test", PresenceOptions{})
 	require.Error(t, err)
 
-	_, err = node.Presence("test2")
+	_, err = node.Presence("test2", PresenceOptions{})
 	require.NoError(t, err)
 }
 
@@ -2876,7 +2876,7 @@ func TestNode_LineagePeersWaitFromRun(t *testing.T) {
 	}
 }
 
-func TestNodePresenceWithOptions(t *testing.T) {
+func TestNodePresenceOptions(t *testing.T) {
 	for _, singleFlight := range []bool{false, true} {
 		node := defaultTestNodeT(t)
 		node.config.UseSingleFlight = singleFlight
@@ -2885,22 +2885,22 @@ func TestNodePresenceWithOptions(t *testing.T) {
 			_, err := node.presenceManager.AddPresence("ch", id, &ClientInfo{ClientID: id}, AddPresenceOptions{})
 			require.NoError(t, err)
 		}
-		res, err := node.Presence("ch")
+		res, err := node.Presence("ch", PresenceOptions{})
 		require.NoError(t, err)
 		require.Len(t, res.Presence, 5)
 		require.Empty(t, res.Cursor)
 
-		res, err = node.PresenceWithOptions("ch", PresenceOptions{Limit: 3})
+		res, err = node.Presence("ch", PresenceOptions{Limit: 3})
 		require.NoError(t, err)
 		require.Len(t, res.Presence, 3)
 		require.Equal(t, "c2", res.Cursor)
-		res, err = node.PresenceWithOptions("ch", PresenceOptions{Limit: 3, Cursor: res.Cursor})
+		res, err = node.Presence("ch", PresenceOptions{Limit: 3, Cursor: res.Cursor})
 		require.NoError(t, err)
 		require.Len(t, res.Presence, 2)
 		require.Empty(t, res.Cursor)
 
 		// A cursor without a limit: everything.
-		res, err = node.PresenceWithOptions("ch", PresenceOptions{Cursor: "c2"})
+		res, err = node.Presence("ch", PresenceOptions{Cursor: "c2"})
 		require.NoError(t, err)
 		require.Len(t, res.Presence, 5)
 	}

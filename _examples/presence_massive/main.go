@@ -4,7 +4,7 @@
 // A channel's presence is usually read by the application backend (in
 // Centrifugo: the server API presence method), not by clients. For a big
 // channel one reply with everything is too large, so the backend reads it in
-// pages: Node.PresenceWithOptions with a Limit, continued with the returned
+// pages: Node.Presence with a Limit, continued with the returned
 // Cursor until it is empty. This example exposes that as
 // GET /api/presence?cursor=...&limit=... and shows it in a browser:
 //
@@ -170,7 +170,7 @@ func presenceHandler(node *centrifuge.Node) http.HandlerFunc {
 			limit = 100
 		}
 		start := time.Now()
-		result, err := node.PresenceWithOptions(channel, centrifuge.PresenceOptions{
+		result, err := node.Presence(channel, centrifuge.PresenceOptions{
 			Cursor: r.URL.Query().Get("cursor"),
 			Limit:  limit,
 		})
