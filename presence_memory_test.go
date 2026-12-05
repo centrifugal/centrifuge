@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -126,10 +128,10 @@ func TestMemoryPresenceHub(t *testing.T) {
 		ClientID: "client",
 	}
 
-	_ = h.add(testCh1, uid, info)
+	_, _ = h.add(testCh1, uid, info, false)
 	require.Equal(t, 1, len(h.presence))
 
-	_ = h.add(testCh2, uid, info)
+	_, _ = h.add(testCh2, uid, info, false)
 	require.Equal(t, 2, len(h.presence))
 
 	stats, err := h.getStats(testCh1)
@@ -287,4 +289,144 @@ func TestMemoryPresenceManagerPages(t *testing.T) {
 			require.Contains(t, all, id)
 		}
 	}
+}
+
+func newOrderedMemoryPresenceManager(t *testing.T, ordered func(string) bool) (*MemoryPresenceManager, *atomic.Int64) {
+	t.Helper()
+	m, err := NewMemoryPresenceManager(defaultTestNodeT(t), MemoryPresenceManagerConfig{OrderedPresence: ordered})
+	require.NoError(t, err)
+	var clock atomic.Int64
+	clock.Store(1_000_000)
+	m.presenceHub.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	return m, &clock
+}
+
+func memoryOrderedPages(t *testing.T, m *MemoryPresenceManager, ch string, limit int, reverse bool) ([]PresenceEntry, []int) {
+	t.Helper()
+	var all []PresenceEntry
+	var sizes []int
+	cursor := ""
+	for {
+		res, err := m.Presence(ch, PresenceOptions{Ordered: true, Reverse: reverse, Limit: limit, Cursor: cursor})
+		require.NoError(t, err)
+		require.Empty(t, res.Presence)
+		all = append(all, res.Entries...)
+		sizes = append(sizes, len(res.Entries))
+		if res.Cursor == "" {
+			return all, sizes
+		}
+		cursor = res.Cursor
+		require.Less(t, len(sizes), 1000)
+	}
+}
+
+// Ordered pages in memory: by (join time, client ID) both ways, exact,
+// stable while members come and go; join times kept by refreshes.
+func TestMemoryPresenceOrdered(t *testing.T) {
+	m, clock := newOrderedMemoryPresenceManager(t, func(string) bool { return true })
+	const ch = "room"
+	add := func(id string) AddPresenceResult {
+		res, err := m.AddPresence(ch, id, &ClientInfo{ClientID: id}, AddPresenceOptions{EmitJoin: true})
+		require.NoError(t, err)
+		return res
+	}
+	// Join times 1000000..1000009, two clients per millisecond, IDs against
+	// the join order within a millisecond.
+	var expected []string
+	for i := 0; i < 10; i++ {
+		clock.Store(1_000_000 + int64(i))
+		b, a := "b"+strconv.Itoa(i), "a"+strconv.Itoa(i)
+		require.Equal(t, clock.Load(), add(b).JoinedAt)
+		require.Equal(t, clock.Load(), add(a).JoinedAt)
+		expected = append(expected, a, b)
+	}
+	clock.Add(100)
+	res := add("a3") // a refresh keeps the join time.
+	require.False(t, res.Joined)
+	require.EqualValues(t, 1_000_003, res.JoinedAt)
+
+	all, sizes := memoryOrderedPages(t, m, ch, 3, false)
+	require.Equal(t, expected, presenceEntryIDs(all))
+	require.Equal(t, []int{3, 3, 3, 3, 3, 3, 2}, sizes)
+	require.EqualValues(t, 1_000_000, all[0].JoinedAt)
+	desc, _ := memoryOrderedPages(t, m, ch, 4, true)
+	reversed := slices.Clone(expected)
+	slices.Reverse(reversed)
+	require.Equal(t, reversed, presenceEntryIDs(desc))
+	full, err := m.Presence(ch, PresenceOptions{Ordered: true})
+	require.NoError(t, err)
+	require.Equal(t, expected, presenceEntryIDs(full.Entries))
+	require.Empty(t, full.Cursor)
+
+	// Stable: the member at the position leaves, one ahead leaves, one joins.
+	page, err := m.Presence(ch, PresenceOptions{Ordered: true, Limit: 4})
+	require.NoError(t, err)
+	require.Equal(t, expected[:4], presenceEntryIDs(page.Entries))
+	_, err = m.RemovePresence(ch, &ClientInfo{ClientID: expected[3]}, RemovePresenceOptions{})
+	require.NoError(t, err)
+	_, err = m.RemovePresence(ch, &ClientInfo{ClientID: expected[5]}, RemovePresenceOptions{})
+	require.NoError(t, err)
+	add("z")
+	page, err = m.Presence(ch, PresenceOptions{Ordered: true, Limit: 100, Cursor: page.Cursor})
+	require.NoError(t, err)
+	rest := append(append([]string{expected[4]}, expected[6:]...), "z")
+	require.Equal(t, rest, presenceEntryIDs(page.Entries))
+	require.Empty(t, page.Cursor)
+
+	// Removed and added again: a new join time.
+	clock.Add(1)
+	require.Equal(t, clock.Load(), add(expected[3]).JoinedAt)
+
+	// Bad cursors.
+	for _, cursor := range []string{"c1", "o:", "o:1", "o:x:c1"} {
+		_, err = m.Presence(ch, PresenceOptions{Ordered: true, Limit: 1, Cursor: cursor})
+		require.ErrorIs(t, err, ErrorBadRequest, cursor)
+	}
+	_, err = m.Presence(ch, PresenceOptions{Limit: 1, Cursor: "o:1:a0"})
+	require.ErrorIs(t, err, ErrorBadRequest, "an ordered cursor in an unordered read")
+	res2, err := m.Presence("empty", PresenceOptions{Ordered: true, Limit: 2})
+	require.NoError(t, err)
+	require.Empty(t, res2.Entries)
+	require.Empty(t, res2.Cursor)
+}
+
+// Turning ordering on: members get a join time at their next add, ordered
+// reads leave them out until then; ordered reads of channels without
+// ordering are bad requests; SkipStore adds never get a join time.
+func TestMemoryPresenceOrderedTurnedOn(t *testing.T) {
+	var on atomic.Bool
+	m, clock := newOrderedMemoryPresenceManager(t, func(string) bool { return on.Load() })
+	const ch = "room"
+	for _, id := range []string{"c1", "c2"} {
+		res, err := m.AddPresence(ch, id, &ClientInfo{ClientID: id}, AddPresenceOptions{EmitJoin: true})
+		require.NoError(t, err)
+		require.Zero(t, res.JoinedAt)
+	}
+	_, err := m.Presence(ch, PresenceOptions{Ordered: true})
+	require.ErrorIs(t, err, ErrorBadRequest)
+
+	on.Store(true)
+	res, err := m.Presence(ch, PresenceOptions{Ordered: true})
+	require.NoError(t, err)
+	require.Empty(t, res.Entries)
+	clock.Add(5)
+	add, err := m.AddPresence(ch, "c2", &ClientInfo{ClientID: "c2"}, AddPresenceOptions{})
+	require.NoError(t, err)
+	require.Equal(t, clock.Load(), add.JoinedAt)
+	res, err = m.Presence(ch, PresenceOptions{Ordered: true, Limit: 10})
+	require.NoError(t, err)
+	require.Equal(t, []string{"c2"}, presenceEntryIDs(res.Entries))
+	require.Equal(t, clock.Load(), res.Entries[0].JoinedAt)
+
+	add, err = m.AddPresence(ch, "c3", &ClientInfo{ClientID: "c3"}, AddPresenceOptions{EmitJoin: true, SkipStore: true})
+	require.NoError(t, err)
+	require.Zero(t, add.JoinedAt)
+
+	// Removals take the join times with them.
+	_, err = m.RemovePresence(ch, &ClientInfo{ClientID: "c2"}, RemovePresenceOptions{})
+	require.NoError(t, err)
+	require.NotContains(t, m.presenceHub.joined[ch], "c2")
+	_, err = m.RemovePresence(ch, &ClientInfo{ClientID: "c1"}, RemovePresenceOptions{})
+	require.NoError(t, err)
+	require.Empty(t, m.presenceHub.joined)
 }

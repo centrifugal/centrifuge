@@ -3,7 +3,9 @@ package centrifuge
 import (
 	"container/heap"
 	"context"
+	"strings"
 	"sync"
+	"time"
 )
 
 // MemoryPresenceManager is builtin default PresenceManager which allows running
@@ -35,7 +37,12 @@ const numMemoryPresenceEmitLocks = 64
 var _ PresenceManager = (*MemoryPresenceManager)(nil)
 
 // MemoryPresenceManagerConfig is a MemoryPresenceManager config.
-type MemoryPresenceManagerConfig struct{}
+type MemoryPresenceManagerConfig struct {
+	// OrderedPresence when returns true turns on ordered presence for the
+	// channel: entries get a join time and can be read ordered by it, see
+	// PresenceOptions.Ordered and RedisPresenceManagerConfig.OrderedPresence.
+	OrderedPresence func(channel string) bool
+}
 
 // NewMemoryPresenceManager initializes MemoryPresenceManager.
 func NewMemoryPresenceManager(n *Node, c MemoryPresenceManagerConfig) (*MemoryPresenceManager, error) {
@@ -62,12 +69,20 @@ func (m *MemoryPresenceManager) Unsubscribe(_ ...string) error {
 	return nil
 }
 
+// ordered tells whether the channel has ordered presence.
+func (m *MemoryPresenceManager) ordered(ch string) bool {
+	return m.config.OrderedPresence != nil && m.config.OrderedPresence(ch)
+}
+
 // AddPresence - see PresenceManager interface description.
 func (m *MemoryPresenceManager) AddPresence(ch string, uid string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
-	if opts.EmitJoin && !opts.SkipStore && m.presenceHub.updateIfPresent(ch, uid, info) {
-		// A presence update of a present client: nothing to emit, so no
-		// order to keep.
-		return AddPresenceResult{}, nil
+	ordered := m.ordered(ch)
+	if opts.EmitJoin && !opts.SkipStore {
+		if joinedAt, ok := m.presenceHub.updateIfPresent(ch, uid, info, ordered); ok {
+			// A presence update of a present client: nothing to emit, so no
+			// order to keep.
+			return AddPresenceResult{JoinedAt: joinedAt}, nil
+		}
 	}
 	if opts.EmitJoin && !opts.SkipStore {
 		// Only a join decided by the store needs the order (see emitLocks):
@@ -77,13 +92,14 @@ func (m *MemoryPresenceManager) AddPresence(ch string, uid string, info *ClientI
 		defer mu.Unlock()
 	}
 	isNew := true
+	var joinedAt int64
 	if !opts.SkipStore {
-		isNew = m.presenceHub.add(ch, uid, info)
+		isNew, joinedAt = m.presenceHub.add(ch, uid, info, ordered)
 	}
 	if !opts.EmitJoin || !isNew || m.eventHandler == nil {
-		return AddPresenceResult{}, nil
+		return AddPresenceResult{JoinedAt: joinedAt}, nil
 	}
-	return AddPresenceResult{Joined: true}, m.eventHandler.HandleJoin(ch, info)
+	return AddPresenceResult{Joined: true, JoinedAt: joinedAt}, m.eventHandler.HandleJoin(ch, info)
 }
 
 // RemovePresence - see PresenceManager interface description.
@@ -106,7 +122,29 @@ func (m *MemoryPresenceManager) RemovePresence(ch string, info *ClientInfo, opts
 // Presence - see PresenceManager interface description. Pages are in client
 // ID order, the cursor is the last client ID of the page.
 func (m *MemoryPresenceManager) Presence(ch string, opts PresenceOptions) (PresenceResult, error) {
+	if opts.Ordered {
+		if !m.ordered(ch) {
+			return PresenceResult{}, ErrorBadRequest
+		}
+		var pos presencePosition
+		if opts.Limit > 0 && opts.Cursor != "" {
+			var ok bool
+			if pos, ok = parseOrderedPresenceCursor(opts.Cursor); !ok {
+				return PresenceResult{}, ErrorBadRequest
+			}
+		}
+		entries, next := m.presenceHub.getOrdered(ch, pos, opts.Limit, opts.Reverse)
+		var cursor string
+		if next.clientID != "" {
+			cursor = next.cursor()
+		}
+		return PresenceResult{Entries: entries, Cursor: cursor}, nil
+	}
 	if opts.Limit > 0 {
+		if strings.HasPrefix(opts.Cursor, presenceOrderedCursorPrefix) {
+			// The cursor of an ordered read.
+			return PresenceResult{}, ErrorBadRequest
+		}
 		presence, cursor := m.presenceHub.getPage(ch, opts.Cursor, opts.Limit)
 		return PresenceResult{Presence: presence, Cursor: cursor}, nil
 	}
@@ -127,16 +165,24 @@ func (m *MemoryPresenceManager) Close(_ context.Context) error {
 type presenceHub struct {
 	sync.RWMutex
 	presence map[string]map[string]*ClientInfo
+	// joined holds the join times (Unix ms) of entries in channels with
+	// ordered presence.
+	joined map[string]map[string]int64
+	// now is time.Now, set by tests.
+	now func() time.Time
 }
 
 func newPresenceHub() *presenceHub {
 	return &presenceHub{
 		presence: make(map[string]map[string]*ClientInfo),
+		joined:   make(map[string]map[string]int64),
+		now:      time.Now,
 	}
 }
 
-// add reports whether the client was not present.
-func (h *presenceHub) add(ch string, uid string, info *ClientInfo) bool {
+// add reports whether the client was not present, and its join time (0 if
+// not ordered).
+func (h *presenceHub) add(ch string, uid string, info *ClientInfo, ordered bool) (bool, int64) {
 	h.Lock()
 	defer h.Unlock()
 
@@ -146,23 +192,43 @@ func (h *presenceHub) add(ch string, uid string, info *ClientInfo) bool {
 	}
 	_, existed := h.presence[ch][uid]
 	h.presence[ch][uid] = info
-	return !existed
+	return !existed, h.stamp(ch, uid, !existed, ordered)
+}
+
+// stamp sets the join time of an entry when it is created, or when it has
+// none (ordering turned on after it was created), and returns it. Called with
+// the lock held.
+func (h *presenceHub) stamp(ch string, uid string, created bool, ordered bool) int64 {
+	if !ordered {
+		return 0
+	}
+	times, ok := h.joined[ch]
+	if !ok {
+		times = make(map[string]int64)
+		h.joined[ch] = times
+	}
+	if t, ok := times[uid]; ok && !created {
+		return t
+	}
+	t := h.now().UnixMilli()
+	times[uid] = t
+	return t
 }
 
 // updateIfPresent updates the client's info if it is present, and reports
-// whether it was.
-func (h *presenceHub) updateIfPresent(ch string, uid string, info *ClientInfo) bool {
+// its join time (0 if not ordered) and whether it was.
+func (h *presenceHub) updateIfPresent(ch string, uid string, info *ClientInfo, ordered bool) (int64, bool) {
 	h.Lock()
 	defer h.Unlock()
 	clients, ok := h.presence[ch]
 	if !ok {
-		return false
+		return 0, false
 	}
 	if _, ok := clients[uid]; !ok {
-		return false
+		return 0, false
 	}
 	clients[uid] = info
-	return true
+	return h.stamp(ch, uid, false, ordered), true
 }
 
 // remove reports whether the client was present.
@@ -178,10 +244,14 @@ func (h *presenceHub) remove(ch string, uid string) bool {
 	}
 
 	delete(h.presence[ch], uid)
+	if times, ok := h.joined[ch]; ok {
+		delete(times, uid)
+	}
 
 	// clean up map if needed
 	if len(h.presence[ch]) == 0 {
 		delete(h.presence, ch)
+		delete(h.joined, ch)
 	}
 
 	return true
@@ -246,6 +316,81 @@ func presencePage(presence map[string]*ClientInfo, cursor string, limit int) (ma
 		return page, ""
 	}
 	return page, last
+}
+
+// getOrdered returns up to limit entries (all with limit <= 0) after pos in
+// join time order (newest first with reverse), and the position to continue
+// from (empty if nothing is left). Entries without a join time (created
+// before ordering was turned on, not refreshed since) are left out.
+func (h *presenceHub) getOrdered(ch string, pos presencePosition, limit int, reverse bool) ([]PresenceEntry, presencePosition) {
+	h.RLock()
+	defer h.RUnlock()
+	presence := h.presence[ch]
+	times := h.joined[ch]
+	if len(presence) == 0 || len(times) == 0 {
+		return nil, presencePosition{}
+	}
+	// first tells whether a comes before b in the read's order.
+	first := func(a, b presencePosition) bool {
+		return a.joinedAt < b.joinedAt || a.joinedAt == b.joinedAt && a.clientID < b.clientID
+	}
+	if reverse {
+		first = func(a, b presencePosition) bool {
+			return a.joinedAt > b.joinedAt || a.joinedAt == b.joinedAt && a.clientID > b.clientID
+		}
+	}
+	// A bounded heap whose top is the last of the limit first entries:
+	// O(N log limit) per page, no ordered index to maintain.
+	sel := &positionHeap{before: first}
+	more := false
+	for id, t := range times {
+		if _, ok := presence[id]; !ok {
+			continue
+		}
+		p := presencePosition{joinedAt: t, clientID: id}
+		if pos.clientID != "" && !pos.after(t, id, reverse) {
+			continue
+		}
+		if limit <= 0 || sel.Len() < limit {
+			heap.Push(sel, p)
+			continue
+		}
+		more = true
+		if first(p, sel.items[0]) {
+			sel.items[0] = p
+			heap.Fix(sel, 0)
+		}
+	}
+	page := make([]presencePosition, sel.Len())
+	for i := len(page) - 1; i >= 0; i-- {
+		page[i] = heap.Pop(sel).(presencePosition)
+	}
+	entries := make([]PresenceEntry, len(page))
+	for i, p := range page {
+		entries[i] = PresenceEntry{Info: presence[p.clientID], JoinedAt: p.joinedAt}
+	}
+	if !more {
+		return entries, presencePosition{}
+	}
+	return entries, page[len(page)-1]
+}
+
+// positionHeap is a heap of positions whose top is the last in the read's
+// order (before tells the order).
+type positionHeap struct {
+	items  []presencePosition
+	before func(a, b presencePosition) bool
+}
+
+func (h *positionHeap) Len() int           { return len(h.items) }
+func (h *positionHeap) Less(i, j int) bool { return h.before(h.items[j], h.items[i]) }
+func (h *positionHeap) Swap(i, j int)      { h.items[i], h.items[j] = h.items[j], h.items[i] }
+func (h *positionHeap) Push(x any)         { h.items = append(h.items, x.(presencePosition)) }
+func (h *positionHeap) Pop() any {
+	old := h.items
+	x := old[len(old)-1]
+	h.items = old[:len(old)-1]
+	return x
 }
 
 type stringMaxHeap []string

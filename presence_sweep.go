@@ -253,6 +253,7 @@ func (m *RedisPresenceManager) sweepChannel(ctx context.Context, s *RedisShard, 
 		string(m.userHashKey(s, ch)),
 		string(m.markKey(s, ch)),
 		m.sweepIndexKey(s, ch),
+		string(m.orderKey(s, ch)),
 	}
 	entryBatch := presenceSweepEntryBatch
 	if m.config.sweepEntryBatch > 0 {
@@ -262,6 +263,7 @@ func (m *RedisPresenceManager) sweepChannel(ctx context.Context, s *RedisShard, 
 		strconv.FormatInt(now, 10), ch, m.useUserMappingArg(ch), m.useHashFieldTTLArg(),
 		strconv.Itoa(entryBatch), m.eventChannelID(s, ch), m.publishCommandArg(s),
 		strconv.Itoa(sweepOnlyExpireSeconds(m.sweepKeyExpireSeconds())),
+		boolArg(m.ordered(ch)),
 	}
 	resp := m.sweepScript.Exec(ctx, s.client, keys, args)
 	s.noteError(resp.Error())

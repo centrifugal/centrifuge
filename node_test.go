@@ -2910,4 +2910,68 @@ func TestPresencePageKey(t *testing.T) {
 	require.NotEqual(t,
 		presencePageKey("a1", PresenceOptions{Limit: 2, Cursor: "x"}),
 		presencePageKey("a", PresenceOptions{Limit: 12, Cursor: "x"}))
+	keys := map[string]struct{}{}
+	for _, opts := range []PresenceOptions{
+		{Limit: 2}, {Limit: 2, Ordered: true}, {Limit: 2, Ordered: true, Reverse: true},
+		{Ordered: true}, {Ordered: true, Reverse: true},
+	} {
+		keys[presencePageKey("a", opts)] = struct{}{}
+	}
+	require.Len(t, keys, 5)
+}
+
+// heldPresenceManager answers Presence once released, with what the
+// options asked for.
+type heldPresenceManager struct {
+	*MemoryPresenceManager
+	started chan struct{}
+	release chan struct{}
+}
+
+func (m *heldPresenceManager) Presence(ch string, opts PresenceOptions) (PresenceResult, error) {
+	m.started <- struct{}{}
+	<-m.release
+	return m.MemoryPresenceManager.Presence(ch, opts)
+}
+
+// Ordered and unordered reads, and both directions, never share a
+// singleflight flight, full reads included.
+func TestNodePresenceOrderedSingleFlight(t *testing.T) {
+	node := defaultTestNodeT(t)
+	node.config.UseSingleFlight = true
+	mem, err := NewMemoryPresenceManager(node, MemoryPresenceManagerConfig{OrderedPresence: func(string) bool { return true }})
+	require.NoError(t, err)
+	pm := &heldPresenceManager{MemoryPresenceManager: mem, started: make(chan struct{}, 3), release: make(chan struct{})}
+	node.SetPresenceManager(pm)
+	for i := 0; i < 3; i++ {
+		id := "c" + strconv.Itoa(i)
+		_, err := pm.AddPresence("ch", id, &ClientInfo{ClientID: id}, AddPresenceOptions{})
+		require.NoError(t, err)
+	}
+	results := make([]PresenceResult, 3)
+	var wg sync.WaitGroup
+	for i, opts := range []PresenceOptions{{}, {Ordered: true}, {Ordered: true, Reverse: true}} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := node.Presence("ch", opts)
+			require.NoError(t, err)
+			results[i] = res
+		}()
+		<-pm.started // in flight before the next read starts
+	}
+	close(pm.release)
+	wg.Wait()
+	require.Len(t, results[0].Presence, 3)
+	require.Empty(t, results[0].Entries)
+	require.Equal(t, []string{"c0", "c1", "c2"}, presenceEntryIDs(results[1].Entries))
+	require.Equal(t, []string{"c2", "c1", "c0"}, presenceEntryIDs(results[2].Entries))
+}
+
+func presenceEntryIDs(entries []PresenceEntry) []string {
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = e.Info.ClientID
+	}
+	return ids
 }

@@ -631,6 +631,22 @@ func TestNewRedisPresenceManagerErrors(t *testing.T) {
 		require.Contains(t, err.Error(), "replica client")
 	}
 
+	// OrderedPresence needs the sweep in zset mode.
+	ordered := func(string) bool { return true }
+	for _, c := range []struct {
+		conf RedisPresenceManagerConfig
+		err  string
+	}{
+		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}}, OrderedPresence: ordered, UseHashFieldTTL: true}, "UseHashFieldTTL"},
+		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}, {isCluster: true}}, OrderedPresence: ordered}, "NumShardedPubSubPartitions"},
+		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}}, OrderedPresence: ordered, sweepInterval: -1}, "sweep"},
+	} {
+		_, err = NewRedisPresenceManager(node, c.conf)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), c.err)
+		require.Contains(t, err.Error(), "OrderedPresence")
+	}
+
 	// ReadFromReplica with UseHashFieldTTL but no replica client initialized.
 	_, err = NewRedisPresenceManager(node, RedisPresenceManagerConfig{
 		Shards:          []*RedisShard{{}},

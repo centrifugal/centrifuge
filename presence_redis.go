@@ -34,6 +34,7 @@ type RedisPresenceManager struct {
 	presenceStatsScript *rueidis.Lua
 	publishScript       *rueidis.Lua
 	sweepScript         *rueidis.Lua
+	orderedScript       *rueidis.Lua
 	// now is time.Now, set by tests.
 	now func() time.Time
 	// sweepIndexBase is the sweep index key without a partition tag.
@@ -142,6 +143,16 @@ type RedisPresenceManagerConfig struct {
 	// sweepEntryBatch is the most entries (and, separately, users) one sweep
 	// call removes. Zero means presenceSweepEntryBatch. For tests.
 	sweepEntryBatch int
+
+	// OrderedPresence when returns true turns on ordered presence for the
+	// channel: entries get a join time and can be read ordered by it (see
+	// PresenceOptions.Ordered), at the cost of one more sorted set per
+	// channel and a ZSCORE per presence refresh. Requires the expiry sweep,
+	// so it is refused with UseHashFieldTTL and in Redis Cluster without
+	// NumShardedPubSubPartitions. Turned on for a channel with members, it
+	// gives them a join time at their next presence refresh: ordered reads
+	// leave them out until then.
+	OrderedPresence func(channel string) bool
 }
 
 var (
@@ -165,6 +176,9 @@ var (
 
 	//go:embed internal/redis_lua/presence_sweep.lua
 	presenceSweepScriptSource string
+
+	//go:embed internal/redis_lua/presence_get_ordered.lua
+	presenceOrderedScriptSource string
 )
 
 // NewRedisPresenceManager creates new RedisPresenceManager.
@@ -175,6 +189,23 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 	if fips140.Enforced() {
 		// SHA-1 can't be computed here in FIPS-only mode.
 		config.LoadSHA1 = true
+	}
+
+	if config.OrderedPresence != nil {
+		// The order key is kept exact by the presence scripts and the sweep:
+		// Redis expiring hash fields itself, or reads deleting expired
+		// entries, would leave members there.
+		if config.UseHashFieldTTL {
+			return nil, errors.New("presence: OrderedPresence can't be used with UseHashFieldTTL")
+		}
+		if config.sweepInterval < 0 {
+			return nil, errors.New("presence: OrderedPresence requires the presence sweep")
+		}
+		for _, s := range config.Shards {
+			if !redisPresenceSweeps(s, config) {
+				return nil, errors.New("presence: OrderedPresence requires NumShardedPubSubPartitions in Redis Cluster")
+			}
+		}
 	}
 
 	if config.ReadFromReplica && !config.UseHashFieldTTL {
@@ -224,6 +255,7 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 		presenceStatsScript: rueidis.NewLuaScript(presenceStatsScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		publishScript:       rueidis.NewLuaScript(presencePublishScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		sweepScript:         rueidis.NewLuaScript(presenceSweepScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
+		orderedScript:       rueidis.NewLuaScript(presenceOrderedScriptSource, rueidis.WithLoadSHA1(config.LoadSHA1)),
 		now:                 time.Now,
 		sweepHold:           make(map[*RedisShard]*atomic.Int64, len(config.Shards)),
 	}
@@ -294,7 +326,7 @@ func (m *RedisPresenceManager) addPresenceScriptKeysArgs(s *RedisShard, ch strin
 	hashKey := m.presenceHashKey(s, ch)
 	userSetKey := m.userSetKey(s, ch)
 	userHashKey := m.userHashKey(s, ch)
-	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey), string(m.markKey(s, ch)), m.sweepIndexKeyOrSlot(s, ch)}
+	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey), string(m.markKey(s, ch)), m.sweepIndexKeyOrSlot(s, ch), string(m.orderKey(s, ch))}
 
 	expireAt := m.now().Unix() + int64(expire)
 	useUserMapping := m.useUserMappingArg(ch)
@@ -308,9 +340,15 @@ func (m *RedisPresenceManager) addPresenceScriptKeysArgs(s *RedisShard, ch strin
 		boolArg(emitJoin), eventChannel, m.publishCommandArg(s),
 		boolArg(m.sweepEnabled(s)), ch, strconv.Itoa(m.sweepKeyExpireSeconds()),
 		strconv.Itoa(sweepOnlyExpireSeconds(m.sweepKeyExpireSeconds())),
+		boolArg(m.ordered(ch)),
 	}
 
 	return keys, args, nil
+}
+
+// ordered tells whether the channel has ordered presence.
+func (m *RedisPresenceManager) ordered(ch string) bool {
+	return m.config.OrderedPresence != nil && m.config.OrderedPresence(ch)
 }
 
 func (m *RedisPresenceManager) useUserMappingArg(ch string) string {
@@ -343,8 +381,20 @@ func (m *RedisPresenceManager) addPresence(s *RedisShard, ch string, uid string,
 	if resp.Error() != nil {
 		return AddPresenceResult{}, resp.Error()
 	}
-	joined, _ := resp.AsInt64()
-	return AddPresenceResult{Joined: joined == 1}, nil
+	return addPresenceResult(resp.ToArray())
+}
+
+// addPresenceResult parses the reply of presence_add.lua: {joined, join time}.
+func addPresenceResult(reply []rueidis.RedisMessage, err error) (AddPresenceResult, error) {
+	if err != nil {
+		return AddPresenceResult{}, err
+	}
+	if len(reply) != 2 {
+		return AddPresenceResult{}, errors.New("wrong Redis reply: must have two values")
+	}
+	joined, _ := reply[0].AsInt64()
+	joinedAt, _ := reply[1].AsInt64()
+	return AddPresenceResult{Joined: joined == 1, JoinedAt: joinedAt}, nil
 }
 
 // RemovePresence - see PresenceManager interface description.
@@ -371,7 +421,7 @@ func (m *RedisPresenceManager) removePresenceScriptKeysArgs(s *RedisShard, ch st
 	userSetKey := m.userSetKey(s, ch)
 	userHashKey := m.userHashKey(s, ch)
 
-	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey), string(m.markKey(s, ch))}
+	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey), string(m.markKey(s, ch)), string(m.orderKey(s, ch))}
 
 	var eventChannel, infoPayload string
 	if emitLeave {
@@ -383,7 +433,7 @@ func (m *RedisPresenceManager) removePresenceScriptKeysArgs(s *RedisShard, ch st
 		infoPayload = convert.BytesToString(infoBytes)
 	}
 	useUserMapping := m.useUserMappingArg(ch)
-	args := []string{info.ClientID, info.UserID, useUserMapping, m.useHashFieldTTLArg(), boolArg(emitLeave), eventChannel, infoPayload, m.publishCommandArg(s), boolArg(m.sweepEnabled(s))}
+	args := []string{info.ClientID, info.UserID, useUserMapping, m.useHashFieldTTLArg(), boolArg(emitLeave), eventChannel, infoPayload, m.publishCommandArg(s), boolArg(m.sweepEnabled(s)), boolArg(m.ordered(ch))}
 	return keys, args, nil
 }
 
@@ -409,6 +459,12 @@ func (m *RedisPresenceManager) removePresence(s *RedisShard, ch string, info *Cl
 func (m *RedisPresenceManager) Presence(ch string, opts PresenceOptions) (PresenceResult, error) {
 	if err := m.checkChannel(ch); err != nil {
 		return PresenceResult{}, err
+	}
+	if opts.Ordered {
+		if !m.ordered(ch) {
+			return PresenceResult{}, ErrorBadRequest
+		}
+		return m.presenceOrdered(m.getShard(ch), ch, opts)
 	}
 	if opts.Limit > 0 {
 		return m.presencePage(m.getShard(ch), ch, opts)
@@ -464,6 +520,94 @@ func (m *RedisPresenceManager) presencePage(s *RedisShard, ch string, opts Prese
 		cursor = ""
 	}
 	return PresenceResult{Presence: presence, Cursor: cursor}, nil
+}
+
+func (m *RedisPresenceManager) presenceOrderedScriptKeysArgs(s *RedisShard, ch string, opts PresenceOptions, pos presencePosition) ([]string, []string) {
+	keys := []string{string(m.presenceSetKey(s, ch)), string(m.presenceHashKey(s, ch)), string(m.orderKey(s, ch))}
+	var posScore string
+	if pos.clientID != "" {
+		posScore = strconv.FormatInt(pos.joinedAt, 10)
+	}
+	limit := max(opts.Limit, 0)
+	args := []string{strconv.FormatInt(m.now().Unix(), 10), posScore, pos.clientID, strconv.Itoa(limit), boolArg(opts.Reverse)}
+	return keys, args
+}
+
+// presenceOrdered reads presence ordered by join time (presence_get_ordered.lua).
+func (m *RedisPresenceManager) presenceOrdered(s *RedisShard, ch string, opts PresenceOptions) (PresenceResult, error) {
+	var pos presencePosition
+	if opts.Limit > 0 && opts.Cursor != "" {
+		var ok bool
+		pos, ok = parseOrderedPresenceCursor(opts.Cursor)
+		if !ok {
+			return PresenceResult{}, ErrorBadRequest
+		}
+	}
+	keys, args := m.presenceOrderedScriptKeysArgs(s, ch, opts, pos)
+	client := s.client
+	if m.config.ReadFromReplica {
+		client = s.replicaClient
+	}
+	resp, err := m.orderedScript.Exec(context.Background(), client, keys, args).ToArray()
+	if err != nil {
+		return PresenceResult{}, err
+	}
+	if len(resp) != 3 {
+		return PresenceResult{}, errors.New("wrong Redis reply: must have three values")
+	}
+	nextScore, err := resp[0].ToString()
+	if err != nil {
+		return PresenceResult{}, errors.New("wrong Redis reply position")
+	}
+	nextID, err := resp[1].ToString()
+	if err != nil {
+		return PresenceResult{}, errors.New("wrong Redis reply position")
+	}
+	values, err := resp[2].ToArray()
+	if err != nil || len(values)%3 != 0 {
+		return PresenceResult{}, errors.New("wrong Redis reply entries")
+	}
+	entries := make([]PresenceEntry, 0, len(values)/3)
+	for i := 0; i < len(values); i += 3 {
+		payload, err := values[i+1].ToString()
+		if err != nil {
+			return PresenceResult{}, errors.New("wrong Redis reply entries")
+		}
+		var f protocol.ClientInfo
+		if err := f.UnmarshalCF(convert.StringToBytes(payload)); err != nil {
+			return PresenceResult{}, errors.New("can not unmarshal value to ClientInfo")
+		}
+		score, err := values[i+2].ToString()
+		if err != nil {
+			return PresenceResult{}, errors.New("wrong Redis reply entries")
+		}
+		joinedAt, err := parseJoinTime(score)
+		if err != nil {
+			return PresenceResult{}, errors.New("wrong Redis reply join time")
+		}
+		entries = append(entries, PresenceEntry{Info: infoFromProto(&f), JoinedAt: joinedAt})
+	}
+	result := PresenceResult{Entries: entries}
+	if opts.Limit > 0 && nextID != "" {
+		joinedAt, err := parseJoinTime(nextScore)
+		if err != nil {
+			return PresenceResult{}, errors.New("wrong Redis reply position")
+		}
+		result.Cursor = presencePosition{joinedAt: joinedAt, clientID: nextID}.cursor()
+	}
+	return result, nil
+}
+
+// parseJoinTime parses a join time score.
+func parseJoinTime(score string) (int64, error) {
+	if v, err := strconv.ParseInt(score, 10, 64); err == nil {
+		return v, nil
+	}
+	f, err := strconv.ParseFloat(score, 64)
+	if err != nil {
+		return 0, err
+	}
+	return int64(f), nil
 }
 
 func (m *RedisPresenceManager) presenceScriptKeysArgs(s *RedisShard, ch string) ([]string, []string, error) {
@@ -610,6 +754,12 @@ func (m *RedisPresenceManager) presenceHashKey(s *RedisShard, ch string) channel
 
 func (m *RedisPresenceManager) presenceSetKey(s *RedisShard, ch string) channelID {
 	return m.presenceKey(s, ch, ".presence.expire.")
+}
+
+// orderKey is the key of the channel's order: a sorted set of client ID ->
+// join time (Unix ms), in channels with ordered presence.
+func (m *RedisPresenceManager) orderKey(s *RedisShard, ch string) channelID {
+	return m.presenceKey(s, ch, ".presence.order.")
 }
 
 func (m *RedisPresenceManager) userSetKey(s *RedisShard, ch string) channelID {

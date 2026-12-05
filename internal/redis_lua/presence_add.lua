@@ -6,6 +6,8 @@
 -- KEYS[5] - join/leave mark key: a set of client IDs (zset mode), a zset of
 --           client ID -> expire at (hash field TTL mode). Used with the sweep.
 -- KEYS[6] - sweep index key (zset of channels). Used with the sweep.
+-- KEYS[7] - order key: zset of client ID -> join time (Unix ms). Used in
+--           channels with ordered presence (zset mode with the sweep only).
 -- ARGV[1] - key expire seconds
 -- ARGV[2] - expire at for set member
 -- ARGV[3] - client ID
@@ -24,7 +26,9 @@
 -- ARGV[14] - expire seconds of what only the sweep removes (mark key, sweep
 --            index, marked fields in hash field TTL mode): long, the sweep
 --            renews it on each visit; it runs out when no node sweeps
--- Returns 1 if join was published, 0 otherwise.
+-- ARGV[15] - ordered presence "0" or "1"
+-- Returns {joined, join time}: joined is 1 if join was published, 0
+-- otherwise; the join time (Unix ms) is 0 when the channel is not ordered.
 
 local sweep = ARGV[11] ~= '0'
 local marked = sweep and ARGV[8] ~= '0'
@@ -72,6 +76,29 @@ if sweep and isNewClient and (ARGV[7] == '0' or marked) then
     end
 end
 
+-- Ordered presence: the join time is set when the entry is created, and kept
+-- by later adds. A created entry always gets a new one (overwriting: a score
+-- may be left by keys which expired as a whole). Another add sets it only if
+-- missing (ordering was turned on after the entry was created): a refresh
+-- costs one ZSCORE.
+local joinedAt = 0
+if ARGV[15] == '1' then
+    local score = false
+    if not isNewClient then
+        score = redis.call("zscore", KEYS[7], ARGV[3])
+    end
+    if score then
+        joinedAt = tonumber(score)
+    else
+        local t = redis.call("time")
+        joinedAt = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+        redis.call("zadd", KEYS[7], joinedAt, ARGV[3])
+        -- Only the sweep and removals take members out: the long expiry of
+        -- what only the sweep removes, renewed by sweep visits.
+        redis.call("expire", KEYS[7], ARGV[14])
+    end
+end
+
 -- Add per-user information.
 if ARGV[6] ~= '0' then
     if isNewClient then
@@ -88,6 +115,6 @@ end
 
 if ARGV[8] ~= '0' and isNewClient then
     redis.call(ARGV[10], ARGV[9], "j" .. ARGV[4])
-    return 1
+    return {1, joinedAt}
 end
-return 0
+return {0, joinedAt}

@@ -27,8 +27,32 @@ type PresenceOptions struct {
 	// Pages give the guarantees of Redis SCAN: a client present during the whole
 	// pagination is returned at least once; a client may be returned on several
 	// pages (deduplicate by client ID); clients joining or leaving during the
-	// pagination may or may not be returned.
+	// pagination may or may not be returned. Ordered reads give more, see
+	// Ordered.
 	Limit int
+	// Ordered reads presence ordered by join time, oldest first, into
+	// PresenceResult.Entries. Only for channels with ordered presence (see
+	// RedisPresenceManagerConfig.OrderedPresence), ErrorBadRequest otherwise.
+	// Pages are exact: Limit entries each (fewer only on the last page, or
+	// when a page has skipped many expired entries), no duplicates, and
+	// stable while members join and leave: a member present during the whole
+	// pagination is returned exactly once. Members join at the end. The
+	// cursor of an ordered read only continues an ordered read in the same
+	// direction.
+	Ordered bool
+	// Reverse with Ordered: newest first.
+	Reverse bool
+}
+
+// PresenceEntry is a presence entry of an ordered read.
+type PresenceEntry struct {
+	// Info is the client information.
+	Info *ClientInfo
+	// JoinedAt is the join time, Unix milliseconds: when the entry was
+	// created (or, for an entry created before ordering was turned on for
+	// its channel, when it was first refreshed after that). Members who
+	// joined in the same millisecond are ordered by client ID.
+	JoinedAt int64
 }
 
 // PresenceResult wraps presence.
@@ -38,6 +62,9 @@ type PresenceResult struct {
 	// Cursor is the pagination cursor for the next page, empty when this was
 	// the last one. Opaque: pass it as is in PresenceOptions.Cursor.
 	Cursor string
+	// Entries of an ordered read (PresenceOptions.Ordered), in order.
+	// Presence is empty then.
+	Entries []PresenceEntry
 }
 
 // PresenceEventHandler handles join and leave messages a PresenceManager
@@ -64,6 +91,10 @@ type AddPresenceOptions struct {
 type AddPresenceResult struct {
 	// Joined is true if a join message was published.
 	Joined bool
+	// JoinedAt is the join time of the entry (Unix milliseconds) in channels
+	// with ordered presence, also for an update of a present client; 0 in
+	// other channels.
+	JoinedAt int64
 }
 
 // RemovePresenceOptions define how RemovePresence works.

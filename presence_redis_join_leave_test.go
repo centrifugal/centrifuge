@@ -18,6 +18,8 @@ type redisJoinLeaveCase struct {
 	fieldTTL    bool
 	partitions  int
 	precomputed bool
+	// ordered is RedisPresenceManagerConfig.OrderedPresence (newRedisSweepManager).
+	ordered func(string) bool
 }
 
 var redisJoinLeaveCases = []redisJoinLeaveCase{

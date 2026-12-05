@@ -9,6 +9,7 @@
 -- KEYS[4] - per-user hash key
 -- KEYS[5] - join/leave mark key (see presence_add.lua)
 -- KEYS[6] - sweep index key
+-- KEYS[7] - order key (see presence_add.lua)
 -- ARGV[1] - now (unix seconds)
 -- ARGV[2] - channel (sweep index member)
 -- ARGV[3] - enable user mapping "0" or "1"
@@ -16,10 +17,12 @@
 -- ARGV[5] - max entries per call
 -- ARGV[6] - PUB/SUB channel for leaves
 -- ARGV[7] - publish command: "publish" or "spublish"
--- ARGV[8] - expire seconds of the mark and index keys (see presence_add.lua)
+-- ARGV[8] - expire seconds of the mark, index and order keys (see presence_add.lua)
+-- ARGV[9] - ordered presence "0" or "1"
 -- Returns the number of leaves published.
 
 local zsetMode = ARGV[4] == '0'
+local ordered = ARGV[9] == '1'
 -- Expiries the sweep is responsible for: every entry in zset mode, the
 -- marked ones (no field TTL) in hash field TTL mode.
 local expiryKey = KEYS[1]
@@ -38,6 +41,9 @@ for _, uid in ipairs(expired) do
         marked = redis.call("srem", KEYS[5], uid) == 1
     else
         marked = redis.call("zrem", KEYS[5], uid) == 1
+    end
+    if ordered then
+        redis.call("zrem", KEYS[7], uid)
     end
     if marked and info then
         redis.call(ARGV[7], ARGV[6], "l" .. info)
@@ -68,8 +74,12 @@ if userMode then
     end
 end
 if #next == 0 then
-    -- No entry left to sweep: the marks go too.
+    -- No entry left to sweep: the marks go too, and the order (with any
+    -- member left behind while ordering was off).
     redis.call("del", KEYS[5])
+    if ordered then
+        redis.call("del", KEYS[7])
+    end
 end
 if not due then
     redis.call("zrem", KEYS[6], ARGV[2])
@@ -79,5 +89,8 @@ else
     -- only when no node sweeps any more.
     redis.call("expire", KEYS[6], ARGV[8])
     redis.call("expire", KEYS[5], ARGV[8])
+    if ordered then
+        redis.call("expire", KEYS[7], ARGV[8])
+    end
 end
 return leaves

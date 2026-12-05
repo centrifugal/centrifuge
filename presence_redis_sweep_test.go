@@ -33,6 +33,7 @@ func newRedisSweepManager(t *testing.T, c redisJoinLeaveCase, prefix string, h P
 		NumShardedPubSubPartitions:  c.partitions,
 		UsePrecomputedPartitionTags: c.precomputed,
 		sweepInterval:               sweepInterval,
+		OrderedPresence:             c.ordered,
 	})
 	require.NoError(t, err)
 	if clock != nil {

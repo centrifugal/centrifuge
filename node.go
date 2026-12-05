@@ -1686,11 +1686,17 @@ func (n *Node) Presence(ch string, opts PresenceOptions) (PresenceResult, error)
 	}
 	if opts.Limit <= 0 {
 		opts.Cursor = ""
+		opts.Limit = 0
+	}
+	if !opts.Ordered {
+		opts.Reverse = false
 	}
 	n.metrics.incActionCount("presence", ch)
 	if n.config.UseSingleFlight {
 		group, key := &presenceGroup, ch
-		if opts.Limit > 0 {
+		if opts.Limit > 0 || opts.Ordered {
+			// Ordered and unordered reads, and the two directions, never
+			// share a flight: their results differ.
 			group, key = &presencePageGroup, presencePageKey(ch, opts)
 		}
 		result, err, _ := group.Do(key, func() (any, error) {
@@ -1701,10 +1707,18 @@ func (n *Node) Presence(ch string, opts PresenceOptions) (PresenceResult, error)
 	return presenceManager.Presence(ch, opts)
 }
 
-// presencePageKey is unambiguous: the channel is length-prefixed, the cursor
-// is the rest.
+// presencePageKey is unambiguous: the channel is length-prefixed, the read
+// kind ("u" unordered, "o" ordered, "r" ordered newest first) and the limit
+// end with ":", the cursor is the rest.
 func presencePageKey(ch string, opts PresenceOptions) string {
-	return strconv.Itoa(len(ch)) + ":" + ch + strconv.Itoa(opts.Limit) + ":" + opts.Cursor
+	kind := "u"
+	if opts.Ordered {
+		kind = "o"
+		if opts.Reverse {
+			kind = "r"
+		}
+	}
+	return strconv.Itoa(len(ch)) + ":" + ch + kind + strconv.Itoa(opts.Limit) + ":" + opts.Cursor
 }
 
 func infoFromProto(v *protocol.ClientInfo) *ClientInfo {
