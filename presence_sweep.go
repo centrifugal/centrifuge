@@ -17,9 +17,12 @@ import (
 // channels, scored no later than the channel's earliest expiry the sweep is
 // responsible for) tells which channels are due; presence_sweep.lua does a
 // channel in one call (find, delete, publish, rescore), so concurrent
-// sweepers and a sweeper crashing are safe. Reads then only leave expired
-// entries out: a read deleting an entry would be a removal without a leave,
-// and the next presence update would publish a second join.
+// sweepers and a sweeper crashing are safe. A node reads an index once per
+// interval while it has due channels, otherwise it waits for the earliest
+// one, at most a presence TTL: an idle index costs one read per TTL. Reads
+// then only leave expired entries out: a read deleting an entry would be a
+// removal without a leave, and the next presence update would publish a
+// second join.
 //
 // The index must share the slot of the presence keys, which the scripts
 // update it with: standalone Redis (one index per shard), Redis Cluster with
@@ -177,25 +180,39 @@ func (m *RedisPresenceManager) sweepHeld(s *RedisShard) bool {
 
 func (m *RedisPresenceManager) runSweep(s *RedisShard, indexKey string, interval time.Duration) {
 	// Spread the first round, nodes start together.
-	select {
-	case <-m.closeCh:
-		return
-	case <-time.After(time.Duration(randSource.Int63n(int64(interval)))):
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	wait := time.Duration(randSource.Int63n(int64(interval)))
 	for {
-		m.sweepIndex(s, indexKey)
+		timer := time.NewTimer(wait)
 		select {
 		case <-m.closeCh:
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
+		wait = m.sweepIndex(s, indexKey, interval)
 	}
 }
 
-// sweepIndex sweeps the due channels of one index key.
-func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string) {
+// sweepIdleWait is how long a sweep loop may wait when the earliest channel of
+// its index is due at the unix second next (0: the index is empty). A channel
+// indexed meanwhile is due no earlier than a presence TTL from now (the score
+// of a new entry is its expiry), so an idle index is read once per presence
+// TTL instead of once per interval, and no leave comes later for it. A node
+// whose clock is behind ours indexes channels earlier by the difference.
+func (m *RedisPresenceManager) sweepIdleWait(now, next int64, interval time.Duration) time.Duration {
+	wait := m.config.PresenceTTL
+	if m.config.sweepIdleWaitMax > 0 {
+		wait = m.config.sweepIdleWaitMax
+	}
+	if next > 0 {
+		wait = min(wait, time.Duration(next-now)*time.Second)
+	}
+	return max(wait, interval)
+}
+
+// sweepIndex sweeps the due channels of one index key; returns how long to
+// wait before the next call.
+func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string, interval time.Duration) time.Duration {
 	channelBatch := presenceSweepChannelBatch
 	if m.config.sweepChannelBatch > 0 {
 		channelBatch = m.config.sweepChannelBatch
@@ -214,9 +231,25 @@ func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string) {
 		// sweep, and its failed channels stay due, so another round would
 		// take them again at once.
 		if m.sweepHeld(s) {
-			return
+			return interval
 		}
 		now := m.now().Unix()
+		// The earliest channel first: when it is not due yet, the loop
+		// waits for it (sweepIdleWait), one read per wait.
+		first, err := s.client.Do(ctx, s.client.B().Zrange().Key(indexKey).Min("0").Max("0").Withscores().Build()).AsZScores()
+		if err != nil {
+			if ctx.Err() == nil {
+				m.holdSweep(s, err)
+				m.node.logger.log(newErrorLogEntry(err, "error reading presence sweep index", map[string]any{"error": err.Error()}))
+			}
+			return interval
+		}
+		if len(first) == 0 {
+			return m.sweepIdleWait(now, 0, interval)
+		}
+		if next := int64(first[0].Score); next > now {
+			return m.sweepIdleWait(now, next, interval)
+		}
 		cmd := s.client.B().Zrangebyscore().Key(indexKey).Min("-inf").Max(strconv.FormatInt(now, 10)).Limit(0, int64(channelBatch)).Build()
 		channels, err := s.client.Do(ctx, cmd).AsStrSlice()
 		if err != nil {
@@ -224,10 +257,10 @@ func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string) {
 				m.holdSweep(s, err)
 				m.node.logger.log(newErrorLogEntry(err, "error reading presence sweep index", map[string]any{"error": err.Error()}))
 			}
-			return
+			return interval
 		}
 		if len(channels) == 0 {
-			return
+			return interval
 		}
 		sem := make(chan struct{}, presenceSweepConcurrency)
 		var wg sync.WaitGroup
@@ -244,7 +277,7 @@ func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string) {
 		}
 		wg.Wait()
 		if len(channels) < channelBatch || ctx.Err() != nil {
-			return
+			return interval
 		}
 	}
 }

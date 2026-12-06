@@ -100,7 +100,12 @@ func (m *MemoryPresenceManager) AddPresence(ctx context.Context, ch string, info
 	if !opts.EmitJoin || !isNew || m.eventHandler == nil {
 		return AddPresenceResult{JoinedAt: joinedAt}, nil
 	}
-	return AddPresenceResult{Joined: true, JoinedAt: joinedAt}, m.eventHandler.HandleJoin(ch, info)
+	// Joined only when the handler delivered it (one publishing it elsewhere
+	// may fail), as a Redis manager reports a published join.
+	if err := m.eventHandler.HandleJoin(ch, info); err != nil {
+		return AddPresenceResult{JoinedAt: joinedAt}, err
+	}
+	return AddPresenceResult{Joined: true, JoinedAt: joinedAt}, nil
 }
 
 // RemovePresence - see PresenceManager interface description.
@@ -117,7 +122,10 @@ func (m *MemoryPresenceManager) RemovePresence(ctx context.Context, ch string, i
 	if !opts.EmitLeave || !existed || m.eventHandler == nil {
 		return RemovePresenceResult{}, nil
 	}
-	return RemovePresenceResult{Left: true}, m.eventHandler.HandleLeave(ch, info)
+	if err := m.eventHandler.HandleLeave(ch, info); err != nil {
+		return RemovePresenceResult{}, err
+	}
+	return RemovePresenceResult{Left: true}, nil
 }
 
 // memoryPresencePageCursorPrefix starts the cursor of an unordered page: the
