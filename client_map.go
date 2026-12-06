@@ -838,7 +838,7 @@ func (c *Client) handleMapTransitionToLive(
 
 	// Build subscription info first, validate before subscribing.
 	useID := opts.AllowChannelCompaction && req.Flag&subscriptionFlagChannelCompression != 0
-	sub := subInfo{client: c, deltaType: deltaTypeNone, useID: useID, isMap: true, subGen: subGen}
+	sub := subInfo{client: c, deltaType: deltaTypeNone, useID: useID, isMap: true, subGen: subGen, pushJoinLeave: opts.PushJoinLeave}
 
 	// Process tags filter if provided.
 	if req.Tf != nil {

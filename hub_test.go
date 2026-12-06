@@ -962,6 +962,24 @@ func TestCreateFossilDelta_JSONInvalidUTF8(t *testing.T) {
 	}
 }
 
+// enablePushJoinLeave turns on join/leave pushes for an existing subscription,
+// in the client's channel flags and in the hub.
+func enablePushJoinLeave(t testing.TB, n *Node, c *Client, ch string) {
+	c.mu.Lock()
+	chCtx := c.channels[ch]
+	chCtx.flags |= flagPushJoinLeave
+	c.channels[ch] = chCtx
+	c.mu.Unlock()
+	s := n.hub.subShards[index(ch, numHubShards)]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sub, ok := s.subs[ch][c.ID()]
+	require.True(t, ok)
+	sub.pushJoinLeave = true
+	s.subs[ch][c.ID()] = sub
+	s.setJoinLeaveSub(ch, c.ID(), sub)
+}
+
 func TestHubBroadcastJoin(t *testing.T) {
 	t.Parallel()
 	tcs := []struct {
@@ -988,9 +1006,7 @@ func TestHubBroadcastJoin(t *testing.T) {
 			transport.setProtocolVersion(tc.protocolVersion)
 			transport.setUnidirectional(tc.uni)
 			c := newTestSubscribedClientWithTransport(t, ctx, n, transport, "42", "test_channel")
-			chCtx := c.channels["test_channel"]
-			chCtx.flags |= flagPushJoinLeave
-			c.channels["test_channel"] = chCtx
+			enablePushJoinLeave(t, n, c, "test_channel")
 
 			// Broadcast to not existed channel.
 			err := n.hub.broadcastJoin("not_test_channel", &ClientInfo{ClientID: "broadcast_client"}, ChannelBatchConfig{})
@@ -1012,6 +1028,68 @@ func TestHubBroadcastJoin(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Join/leave are broadcast to the subscriptions with pushJoinLeave only: the
+// hub keeps them apart (subShard.joinLeaveSubs) through resubscribes and
+// removals, stale ones included.
+func TestHubJoinLeaveSubs(t *testing.T) {
+	t.Parallel()
+	n := defaultTestNode()
+	defer func() { _ = n.Shutdown(context.Background()) }()
+
+	const ch = "join_leave_subs"
+	s := n.hub.subShards[index(ch, numHubShards)]
+	receivers := func() int {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return len(s.joinLeaveSubs[ch])
+	}
+	hasChannel := func() bool {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		_, ok := s.joinLeaveSubs[ch]
+		return ok
+	}
+
+	c1 := newTestClient(t, n, "1")
+	c2 := newTestClient(t, n, "2")
+	_, _, err := n.hub.addSub(ch, subInfo{client: c1, subGen: 1, pushJoinLeave: true})
+	require.NoError(t, err)
+	_, _, err = n.hub.addSub(ch, subInfo{client: c2, subGen: 1})
+	require.NoError(t, err)
+	require.Equal(t, 1, receivers())
+
+	// A resubscribe without join/leave pushes takes the receiver out.
+	_, _, err = n.hub.addSub(ch, subInfo{client: c1, subGen: 2})
+	require.NoError(t, err)
+	require.Equal(t, 0, receivers())
+	require.False(t, hasChannel())
+
+	_, _, err = n.hub.addSub(ch, subInfo{client: c1, subGen: 3, pushJoinLeave: true})
+	require.NoError(t, err)
+	require.Equal(t, 1, receivers())
+
+	// A stale removal keeps the newer subscription a receiver.
+	n.hub.removeSub(ch, c1, 2)
+	require.Equal(t, 1, receivers())
+
+	// A server tags filter update keeps the receiver's copy the same as its
+	// entry in subs.
+	tf := &tagsFilter{hash: [32]byte{1}}
+	found, changed, _ := n.hub.updateServerTagsFilter(ch, c1.ID(), 3, tf)
+	require.True(t, found)
+	require.True(t, changed)
+	s.mu.RLock()
+	entry, receiver := s.subs[ch][c1.ID()], s.joinLeaveSubs[ch][c1.ID()]
+	s.mu.RUnlock()
+	require.True(t, entry == receiver, "receiver copy differs from its entry in subs")
+
+	n.hub.removeSub(ch, c1, 3)
+	require.Equal(t, 0, receivers())
+	require.False(t, hasChannel())
+	n.hub.removeSub(ch, c2, 1)
+	require.Equal(t, 0, n.hub.NumSubscribers(ch))
 }
 
 func TestHubBroadcastLeave(t *testing.T) {
@@ -1040,9 +1118,7 @@ func TestHubBroadcastLeave(t *testing.T) {
 			transport.setProtocolVersion(tc.protocolVersion)
 			transport.setUnidirectional(tc.uni)
 			c := newTestSubscribedClientWithTransport(t, ctx, n, transport, "42", "test_channel")
-			chCtx := c.channels["test_channel"]
-			chCtx.flags |= flagPushJoinLeave
-			c.channels["test_channel"] = chCtx
+			enablePushJoinLeave(t, n, c, "test_channel")
 
 			// Broadcast to not existed channel.
 			err := n.hub.broadcastLeave("not_test_channel", &ClientInfo{ClientID: "broadcast_client"}, ChannelBatchConfig{})
@@ -1360,7 +1436,7 @@ func TestHubBroadcastInappropriateProtocol_Join(t *testing.T) {
 
 	n.OnConnect(func(client *Client) {
 		client.OnSubscribe(func(event SubscribeEvent, cb SubscribeCallback) {
-			cb(SubscribeReply{}, nil)
+			cb(SubscribeReply{Options: SubscribeOptions{PushJoinLeave: true}}, nil)
 		})
 	})
 
@@ -1390,7 +1466,7 @@ func TestHubBroadcastInappropriateProtocol_Leave(t *testing.T) {
 
 	n.OnConnect(func(client *Client) {
 		client.OnSubscribe(func(event SubscribeEvent, cb SubscribeCallback) {
-			cb(SubscribeReply{}, nil)
+			cb(SubscribeReply{Options: SubscribeOptions{PushJoinLeave: true}}, nil)
 		})
 	})
 
@@ -2360,16 +2436,18 @@ func TestCompressedJoinMessages(t *testing.T) {
 
 	// Add subscription WITHOUT useID
 	_, isNew1, err := n.hub.addSub(channel, subInfo{
-		client: clientWithoutID,
-		useID:  false, // Important: useID = false
+		client:        clientWithoutID,
+		useID:         false, // Important: useID = false
+		pushJoinLeave: true,
 	})
 	require.NoError(t, err)
 	require.True(t, isNew1)
 
 	// Add subscription WITH useID to same channel
 	_, isNew2, err := n.hub.addSub(channel, subInfo{
-		client: clientWithID,
-		useID:  true, // Important: useID = true
+		client:        clientWithID,
+		useID:         true, // Important: useID = true
+		pushJoinLeave: true,
 	})
 	require.NoError(t, err)
 	require.False(t, isNew2) // Channel already exists
@@ -2475,16 +2553,18 @@ func TestCompressedLeaveMessages(t *testing.T) {
 
 	// Add subscription WITHOUT useID
 	_, isNew1, err := n.hub.addSub(channel, subInfo{
-		client: clientWithoutID,
-		useID:  false, // Important: useID = false
+		client:        clientWithoutID,
+		useID:         false, // Important: useID = false
+		pushJoinLeave: true,
 	})
 	require.NoError(t, err)
 	require.True(t, isNew1)
 
 	// Add subscription WITH useID to same channel
 	_, isNew2, err := n.hub.addSub(channel, subInfo{
-		client: clientWithID,
-		useID:  true, // Important: useID = true
+		client:        clientWithID,
+		useID:         true, // Important: useID = true
+		pushJoinLeave: true,
 	})
 	require.NoError(t, err)
 	require.False(t, isNew2) // Channel already exists
