@@ -1074,6 +1074,16 @@ func TestHubJoinLeaveSubs(t *testing.T) {
 	n.hub.removeSub(ch, c1, 2)
 	require.Equal(t, 1, receivers())
 
+	// A server tags filter update keeps the receiver's copy the same as its
+	// entry in subs.
+	tf := &tagsFilter{hash: [32]byte{1}}
+	found, changed, _ := n.hub.updateServerTagsFilter(ch, c1.ID(), 3, tf)
+	require.True(t, found)
+	require.True(t, changed)
+	s.mu.RLock()
+	require.Equal(t, s.subs[ch][c1.ID()], s.joinLeaveSubs[ch][c1.ID()])
+	s.mu.RUnlock()
+
 	n.hub.removeSub(ch, c1, 3)
 	require.Equal(t, 0, receivers())
 	require.False(t, hasChannel())

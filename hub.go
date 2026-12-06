@@ -910,6 +910,8 @@ func (s *subShard) updateServerTagsFilter(ch string, clientID string, subGen uin
 	}
 	sub.serverTagsFilter = tf
 	chSubs[clientID] = sub
+	// Keep a join/leave receiver's copy the same as its entry in subs.
+	s.setJoinLeaveSub(ch, clientID, sub)
 	return true, true, usesDelta
 }
 
