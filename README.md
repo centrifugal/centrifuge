@@ -52,6 +52,7 @@ For **bidirectional** communication between a client and a Centrifuge-based serv
 * [centrifuge-java](https://github.com/centrifugal/centrifuge-java) – for native Android development and general Java
 * [centrifuge-python](https://github.com/centrifugal/centrifuge-python) - real-time SDK for Python on top of asyncio
 * [centrifuge-csharp](https://github.com/centrifugal/centrifuge-csharp) - for modern .NET environments (including MAUI, Blazor, Unity)
+* [centrifuge-rust](https://github.com/centrifugal/centrifuge-rust) - for Rust, desktop apps (Tauri and others), browser apps (WASM)
 
 These SDKs abstract asynchronous communication complexity from the developer: handle framing, reconnect with backoff, timeouts, multiplex channel subscriptions over single connection, etc.
 
