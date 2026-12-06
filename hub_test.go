@@ -1081,8 +1081,9 @@ func TestHubJoinLeaveSubs(t *testing.T) {
 	require.True(t, found)
 	require.True(t, changed)
 	s.mu.RLock()
-	require.Equal(t, s.subs[ch][c1.ID()], s.joinLeaveSubs[ch][c1.ID()])
+	entry, receiver := s.subs[ch][c1.ID()], s.joinLeaveSubs[ch][c1.ID()]
 	s.mu.RUnlock()
+	require.True(t, entry == receiver, "receiver copy differs from its entry in subs")
 
 	n.hub.removeSub(ch, c1, 3)
 	require.Equal(t, 0, receivers())
