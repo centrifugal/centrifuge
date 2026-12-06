@@ -4451,7 +4451,7 @@ func (c *Client) startWriter(batchDelay time.Duration, maxMessagesInFrame int, q
 				defer writeMu.Unlock()
 				err := c.transport.Write(item.Data)
 				if err == nil && item.PubTime > 0 && c.node.metrics.publicationWriteLagEnabled() {
-					c.node.metrics.observePublicationWriteLag(c.transport.Name(), item.Channel, item.PubTime, time.Now().UnixMilli())
+					c.node.metrics.observePublicationWriteLag(c.transport.Name(), item.Channel, item.PubTime, time.Now().UnixMilli(), c)
 				}
 				if err != nil {
 					if c.node.logger.enabled(LogLevelTrace) {
@@ -4570,7 +4570,7 @@ func (c *Client) observePublicationWriteLag(transportName string, items []queue.
 		if nowMilli == 0 {
 			nowMilli = time.Now().UnixMilli()
 		}
-		c.node.metrics.observePublicationWriteLag(transportName, items[i].Channel, items[i].PubTime, nowMilli)
+		c.node.metrics.observePublicationWriteLag(transportName, items[i].Channel, items[i].PubTime, nowMilli, c)
 	}
 }
 

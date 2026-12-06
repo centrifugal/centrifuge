@@ -837,7 +837,7 @@ func newMetricsRegistry(config MetricsConfig) (*metrics, error) {
 			Name:      "publication_write_lag_seconds",
 			Help:      "Time from publication time to the end of writing the publication to the client transport, in seconds.",
 			Buckets:   []float64{0.001, 0.005, 0.010, 0.025, 0.050, 0.100, 0.200, 0.500, 1.000, 2.000, 5.000, 10.000},
-		}, config.EnableNativeHistograms), []string{"transport", "channel_namespace"})
+		}, config.EnableNativeHistograms), m.buildMetricLabels([]string{"transport", "channel_namespace"}))
 	}
 
 	m.broadcastDurationHistogram = prometheus.NewHistogramVec(nativeHistogramOpts(prometheus.HistogramOpts{
@@ -1300,6 +1300,7 @@ func (m *metrics) observePubSubDeliveryLag(lagTimeMilli int64, ch string) {
 type publicationWriteLagLabels struct {
 	Transport        string
 	ChannelNamespace string
+	ClientLabels     string
 }
 
 func (m *metrics) publicationWriteLagEnabled() bool {
@@ -1307,17 +1308,37 @@ func (m *metrics) publicationWriteLagEnabled() bool {
 }
 
 // observePublicationWriteLag observes the time from pubTimeMilli (Publication.Time)
-// to nowMilli, when the publication was written to the transport. Clocks of nodes
-// may differ: negative lag is observed as zero.
-func (m *metrics) observePublicationWriteLag(transport string, ch string, pubTimeMilli int64, nowMilli int64) {
+// to nowMilli, when the publication was written to the transport of client c.
+// Clocks of nodes may differ: negative lag is observed as zero.
+func (m *metrics) observePublicationWriteLag(transport string, ch string, pubTimeMilli int64, nowMilli int64, c *Client) {
 	lagMilli := max(nowMilli-pubTimeMilli, 0)
+	// Use the client label combination cached at connect time, like transport
+	// messages sent, so the hot path does not allocate.
+	var clientLabelValues []string
+	var clientLabelCacheKey string
+	if len(m.config.ClientLabels) > 0 {
+		if c != nil {
+			if combo := c.labelCombinationCached.Load(); combo != nil {
+				clientLabelValues = combo.labelValues
+				clientLabelCacheKey = combo.cacheKey
+			}
+		}
+		if clientLabelValues == nil {
+			clientLabelValues = make([]string, len(m.config.ClientLabels))
+			clientLabelCacheKey = buildClientLabelsCacheKey(clientLabelValues)
+		}
+	}
 	labels := publicationWriteLagLabels{
 		Transport:        transport,
 		ChannelNamespace: m.getChannelNamespaceLabel(ch),
+		ClientLabels:     clientLabelCacheKey,
 	}
 	observer, ok := m.publicationWriteLagCache.Load(labels)
 	if !ok {
-		observer = m.publicationWriteLagHistogram.WithLabelValues(labels.Transport, labels.ChannelNamespace)
+		labelValues := make([]string, 0, 2+len(clientLabelValues))
+		labelValues = append(labelValues, labels.Transport, labels.ChannelNamespace)
+		labelValues = append(labelValues, clientLabelValues...)
+		observer = m.publicationWriteLagHistogram.WithLabelValues(labelValues...)
 		m.publicationWriteLagCache.Store(labels, observer)
 	}
 	observer.(prometheus.Observer).Observe(float64(lagMilli) / 1000)

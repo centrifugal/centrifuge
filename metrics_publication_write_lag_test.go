@@ -134,27 +134,22 @@ func TestPublicationWriteLagNotObserved(t *testing.T) {
 			c := newTestConnectedClientWithTransport(t, ctx, n, transport, "u1")
 			subscribeClientV2(t, c, ch)
 
+			// The last publication is a marker with a lag of an hour. A client's
+			// publications are written and observed in order, so once the marker is
+			// in the histogram sum, every publication before it has been handled.
+			const markerLag = time.Hour
 			pubs := []*Publication{
 				{Data: []byte(`{"no_time":true}`)},
 				{Data: []byte(`{"skip":true}`), Time: time.Now().UnixMilli()},
-				{Data: []byte(`{"last":true}`), Time: time.Now().UnixMilli()},
+				{Data: []byte(`{"marker":true}`), Time: time.Now().Add(-markerLag).UnixMilli()},
 			}
 			for _, pub := range pubs {
 				require.NoError(t, n.hub.broadcastPublication(ch, StreamPosition{}, pub, nil, nil, ChannelBatchConfig{}))
 			}
-			// The skipped publication is never written, the other two are.
-			for i := 0; i < 2; i++ {
-				select {
-				case <-sink:
-				case <-time.After(5 * time.Second):
-					t.Fatal("publication not written")
-				}
-			}
 			require.Eventually(t, func() bool {
-				return publicationWriteLagHistogram(t, n).GetSampleCount() == 1
+				return publicationWriteLagHistogram(t, n).GetSampleSum() >= markerLag.Seconds()
 			}, 5*time.Second, 10*time.Millisecond)
-			// Nothing else arrives later.
-			time.Sleep(50 * time.Millisecond)
+			// Only the marker is observed.
 			require.Equal(t, uint64(1), publicationWriteLagHistogram(t, n).GetSampleCount())
 		})
 	}
@@ -193,11 +188,54 @@ func TestObservePublicationWriteLagNegative(t *testing.T) {
 	})
 	require.NoError(t, err)
 	// The publishing node's clock is ahead.
-	m.observePublicationWriteLag(transportWebsocket, "ch", 2000, 1000)
+	m.observePublicationWriteLag(transportWebsocket, "ch", 2000, 1000, nil)
 	obs, err := m.publicationWriteLagHistogram.GetMetricWithLabelValues(transportWebsocket, "")
 	require.NoError(t, err)
 	var out dto.Metric
 	require.NoError(t, obs.(prometheus.Metric).Write(&out))
 	require.Equal(t, uint64(1), out.GetHistogram().GetSampleCount())
 	require.Zero(t, out.GetHistogram().GetSampleSum())
+}
+
+// TestPublicationWriteLagClientLabels checks that the write lag is labeled with
+// the client labels of the connection the publication is written to.
+func TestPublicationWriteLagClientLabels(t *testing.T) {
+	t.Parallel()
+	n, err := New(Config{
+		LogLevel:   LogLevelError,
+		LogHandler: func(LogEntry) {},
+		Metrics: MetricsConfig{
+			MetricsNamespace:                   "test_publication_write_lag_client_labels",
+			RegistererGatherer:                 prometheus.NewRegistry(),
+			EnablePublicationWriteLagHistogram: true,
+			ClientLabels:                       []string{"tier"},
+		},
+	})
+	require.NoError(t, err)
+	n.OnConnecting(func(ctx context.Context, e ConnectEvent) (ConnectReply, error) {
+		return ConnectReply{Labels: map[string]string{"tier": "pro"}}, nil
+	})
+	n.OnConnect(func(c *Client) {
+		c.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) { cb(SubscribeReply{}, nil) })
+	})
+	require.NoError(t, n.Run())
+	t.Cleanup(func() { _ = n.Shutdown(context.Background()) })
+
+	const ch = "lag"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	transport := newTestTransport(func() {})
+	c := newTestConnectedClientWithTransport(t, ctx, n, transport, "u1")
+	subscribeClientV2(t, c, ch)
+
+	pub := &Publication{Data: []byte(`{}`), Time: time.Now().UnixMilli()}
+	require.NoError(t, n.hub.broadcastPublication(ch, StreamPosition{}, pub, nil, nil, ChannelBatchConfig{}))
+
+	obs, err := n.metrics.publicationWriteLagHistogram.GetMetricWithLabelValues(transportWebsocket, "", "pro")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		var out dto.Metric
+		require.NoError(t, obs.(prometheus.Metric).Write(&out))
+		return out.GetHistogram().GetSampleCount() == 1
+	}, 5*time.Second, 10*time.Millisecond)
 }
