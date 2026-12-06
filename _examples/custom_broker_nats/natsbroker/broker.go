@@ -39,12 +39,12 @@ type NatsBroker struct {
 }
 
 // History ...
-func (b *NatsBroker) History(_ string, _ centrifuge.HistoryOptions) ([]*centrifuge.Publication, centrifuge.StreamPosition, error) {
+func (b *NatsBroker) History(ctx context.Context, _ string, _ centrifuge.HistoryOptions) ([]*centrifuge.Publication, centrifuge.StreamPosition, error) {
 	return nil, centrifuge.StreamPosition{}, centrifuge.ErrorNotAvailable
 }
 
 // RemoveHistory ...
-func (b *NatsBroker) RemoveHistory(_ string) error {
+func (b *NatsBroker) RemoveHistory(ctx context.Context, _ string) error {
 	return centrifuge.ErrorNotAvailable
 }
 
@@ -74,8 +74,8 @@ func (b *NatsBroker) extractChannel(subject string) string {
 	return strings.TrimPrefix(subject, b.config.Prefix+".client.")
 }
 
-// RegisterBrokerEventHandler ...
-func (b *NatsBroker) RegisterBrokerEventHandler(h centrifuge.BrokerEventHandler) error {
+// RegisterEventHandler ...
+func (b *NatsBroker) RegisterEventHandler(h centrifuge.BrokerEventHandler) error {
 	b.eventHandler = h
 	servers := b.config.Servers
 	if servers == "" {
@@ -105,7 +105,9 @@ func (b *NatsBroker) Close(_ context.Context) error {
 type pushType int
 
 const (
-	pubPushType   pushType = 0
+	pubPushType pushType = 0
+	// Join and leave are published by NatsPresenceManager, with the same
+	// encoding, on its own subjects.
 	joinPushType  pushType = 1
 	leavePushType pushType = 2
 )
@@ -116,7 +118,7 @@ type push struct {
 }
 
 // Publish - see centrifuge.Broker interface description.
-func (b *NatsBroker) Publish(ch string, data []byte, opts centrifuge.PublishOptions) (centrifuge.PublishResult, error) {
+func (b *NatsBroker) Publish(ctx context.Context, ch string, data []byte, opts centrifuge.PublishOptions) (centrifuge.PublishResult, error) {
 	pub := &centrifuge.Publication{
 		Data: data,
 		Info: opts.ClientInfo,
@@ -133,38 +135,6 @@ func (b *NatsBroker) Publish(ch string, data []byte, opts centrifuge.PublishOpti
 		return centrifuge.PublishResult{}, err
 	}
 	return centrifuge.PublishResult{}, b.nc.Publish(string(b.clientChannel(ch)), byteMessage)
-}
-
-// PublishJoin - see centrifuge.Broker interface description.
-func (b *NatsBroker) PublishJoin(ch string, info *centrifuge.ClientInfo) error {
-	data, err := json.Marshal(info)
-	if err != nil {
-		return err
-	}
-	byteMessage, err := json.Marshal(push{
-		Type: joinPushType,
-		Data: data,
-	})
-	if err != nil {
-		return err
-	}
-	return b.nc.Publish(string(b.clientChannel(ch)), byteMessage)
-}
-
-// PublishLeave - see centrifuge.Broker interface description.
-func (b *NatsBroker) PublishLeave(ch string, info *centrifuge.ClientInfo) error {
-	data, err := json.Marshal(info)
-	if err != nil {
-		return err
-	}
-	byteMessage, err := json.Marshal(push{
-		Type: leavePushType,
-		Data: data,
-	})
-	if err != nil {
-		return err
-	}
-	return b.nc.Publish(string(b.clientChannel(ch)), byteMessage)
 }
 
 // PublishControl - see centrifuge.Broker interface description.
@@ -193,20 +163,6 @@ func (b *NatsBroker) handleClientMessage(subject string, data []byte) error {
 			return err
 		}
 		_ = b.eventHandler.HandlePublication(channel, &pub, centrifuge.StreamPosition{}, false, nil)
-	case joinPushType:
-		var info centrifuge.ClientInfo
-		err := json.Unmarshal(p.Data, &info)
-		if err != nil {
-			return err
-		}
-		_ = b.eventHandler.HandleJoin(channel, &info)
-	case leavePushType:
-		var info centrifuge.ClientInfo
-		err := json.Unmarshal(p.Data, &info)
-		if err != nil {
-			return err
-		}
-		_ = b.eventHandler.HandleLeave(channel, &info)
 	default:
 	}
 	return nil

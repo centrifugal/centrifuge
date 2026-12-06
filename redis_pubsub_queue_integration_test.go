@@ -45,7 +45,7 @@ func TestRedisBrokerPubSubQueueMaxSize(t *testing.T) {
 		received.Add(1)
 		return nil
 	}}
-	require.NoError(t, b.RegisterBrokerEventHandler(handler))
+	require.NoError(t, b.RegisterEventHandler(handler))
 	require.NoError(t, b.Subscribe("queue"))
 
 	data := []byte(strings.Repeat("x", 1024))
@@ -54,7 +54,7 @@ func TestRedisBrokerPubSubQueueMaxSize(t *testing.T) {
 	// The handler is stuck: the connection keeps reading, the budget fills
 	// up and the rest is dropped.
 	for range 200 {
-		_, err := b.Publish("queue", data, PublishOptions{})
+		_, err := b.Publish(context.Background(), "queue", data, PublishOptions{})
 		require.NoError(t, err)
 	}
 	require.Eventually(t, func() bool { return used() > limit-2*1024 }, 10*time.Second, 10*time.Millisecond)
@@ -74,7 +74,7 @@ func TestRedisBrokerPubSubQueueMaxSize(t *testing.T) {
 	gate = make(chan struct{})
 	blocked.Store(true)
 	for range 20 {
-		_, err := b.Publish("queue", data, PublishOptions{})
+		_, err := b.Publish(context.Background(), "queue", data, PublishOptions{})
 		require.NoError(t, err)
 	}
 	require.Eventually(t, func() bool { return used() > 10*1024 }, 10*time.Second, 10*time.Millisecond)
@@ -88,7 +88,7 @@ func TestRedisBrokerPubSubQueueMaxSize(t *testing.T) {
 
 	before := received.Load()
 	require.Eventually(t, func() bool {
-		_, err := b.Publish("queue", data, PublishOptions{})
+		_, err := b.Publish(context.Background(), "queue", data, PublishOptions{})
 		require.NoError(t, err)
 		return received.Load() > before
 	}, 20*time.Second, 100*time.Millisecond, "delivery after the connection came back")

@@ -68,8 +68,8 @@ func NewMemoryBroker(n *Node, _ MemoryBrokerConfig) (*MemoryBroker, error) {
 	return b, nil
 }
 
-// RegisterBrokerEventHandler runs memory broker.
-func (b *MemoryBroker) RegisterBrokerEventHandler(h BrokerEventHandler) error {
+// RegisterEventHandler runs memory broker.
+func (b *MemoryBroker) RegisterEventHandler(h BrokerEventHandler) error {
 	b.eventHandler = h
 	go b.expireResultCache()
 	b.historyHub.runCleanups()
@@ -90,7 +90,7 @@ func (b *MemoryBroker) pubLock(ch string) *sync.Mutex {
 
 // Publish adds message into history hub and calls node method to handle message.
 // We don't have any PUB/SUB here as MemoryBroker is single node only.
-func (b *MemoryBroker) Publish(ch string, data []byte, opts PublishOptions) (PublishResult, error) {
+func (b *MemoryBroker) Publish(ctx context.Context, ch string, data []byte, opts PublishOptions) (PublishResult, error) {
 	mu := b.pubLock(ch)
 	mu.Lock()
 	defer mu.Unlock()
@@ -219,16 +219,6 @@ func (b *MemoryBroker) expireResultCache() {
 	}
 }
 
-// PublishJoin - see Broker interface description.
-func (b *MemoryBroker) PublishJoin(ch string, info *ClientInfo) error {
-	return b.eventHandler.HandleJoin(ch, info)
-}
-
-// PublishLeave - see Broker interface description.
-func (b *MemoryBroker) PublishLeave(ch string, info *ClientInfo) error {
-	return b.eventHandler.HandleLeave(ch, info)
-}
-
 // Subscribe is noop here.
 func (b *MemoryBroker) Subscribe(_ ...string) error {
 	return nil
@@ -240,12 +230,12 @@ func (b *MemoryBroker) Unsubscribe(_ ...string) error {
 }
 
 // History - see Broker interface description.
-func (b *MemoryBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *MemoryBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	return b.historyHub.get(ch, opts)
 }
 
 // RemoveHistory - see Broker interface description.
-func (b *MemoryBroker) RemoveHistory(ch string) error {
+func (b *MemoryBroker) RemoveHistory(ctx context.Context, ch string) error {
 	return b.historyHub.remove(ch)
 }
 

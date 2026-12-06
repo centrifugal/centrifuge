@@ -509,6 +509,9 @@ type PresenceEvent struct {
 
 // PresenceReply contains fields determining the reaction on presence request.
 type PresenceReply struct {
+	// Result, if set, is sent to the client instead of the channel's presence
+	// read from the PresenceManager. The client gets its Items keyed by
+	// client ID; Cursor and JoinedAt are not sent.
 	Result *PresenceResult
 }
 

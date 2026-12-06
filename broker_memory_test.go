@@ -60,21 +60,15 @@ func TestMemoryBrokerPublishHistory(t *testing.T) {
 
 	require.NotEqual(t, nil, e.historyHub)
 
-	_, err := e.Publish("channel", testPublicationData(), PublishOptions{})
-	require.NoError(t, err)
-
-	err = e.PublishJoin("channel", &ClientInfo{})
-	require.NoError(t, err)
-
-	err = e.PublishLeave("channel", &ClientInfo{})
+	_, err := e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{})
 	require.NoError(t, err)
 
 	pub := newTestPublication()
 
 	// test adding history.
-	_, err = e.Publish("channel", testPublicationData(), PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
+	_, err = e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
 	require.NoError(t, err)
-	pubs, _, err := e.History("channel", HistoryOptions{
+	pubs, _, err := e.History(context.Background(), "channel", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: -1,
 			Since: nil,
@@ -85,13 +79,13 @@ func TestMemoryBrokerPublishHistory(t *testing.T) {
 	require.Equal(t, pubs[0].Data, pub.Data)
 
 	// test history limit.
-	_, err = e.Publish("channel", testPublicationData(), PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
+	_, err = e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
 	require.NoError(t, err)
-	_, err = e.Publish("channel", testPublicationData(), PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
+	_, err = e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
 	require.NoError(t, err)
-	_, err = e.Publish("channel", testPublicationData(), PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
+	_, err = e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
 	require.NoError(t, err)
-	pubs, _, err = e.History("channel", HistoryOptions{
+	pubs, _, err = e.History(context.Background(), "channel", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: 2,
 			Since: nil,
@@ -101,13 +95,13 @@ func TestMemoryBrokerPublishHistory(t *testing.T) {
 	require.Equal(t, 2, len(pubs))
 
 	// test history limit greater than history size
-	_, err = e.Publish("channel", testPublicationData(), PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
+	_, err = e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
 	require.NoError(t, err)
-	_, err = e.Publish("channel", testPublicationData(), PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
+	_, err = e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
 	require.NoError(t, err)
-	_, err = e.Publish("channel", testPublicationData(), PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
+	_, err = e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
 	require.NoError(t, err)
-	pubs, _, err = e.History("channel", HistoryOptions{
+	pubs, _, err = e.History(context.Background(), "channel", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: 2,
 			Since: nil,
@@ -123,7 +117,7 @@ func TestMemoryBrokerResultCacheExpires(t *testing.T) {
 	defer func() { _ = e.node.Shutdown(context.Background()) }()
 
 	// Test publish with history and with idempotency key.
-	_, err := e.Publish("channel", testPublicationData(), PublishOptions{
+	_, err := e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
 		IdempotencyKey:      "test",
 		IdempotentResultTTL: time.Second,
 	})
@@ -151,7 +145,7 @@ func TestMemoryBrokerResultCacheHeapCompaction(t *testing.T) {
 
 	const repeats = 300 // well above the 2*mapSize+100 compaction threshold
 	for i := 0; i < repeats; i++ {
-		_, err := e.Publish("channel", testPublicationData(), PublishOptions{
+		_, err := e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
 			IdempotencyKey:      "key",
 			IdempotentResultTTL: 10 * time.Second,
 		})
@@ -181,13 +175,13 @@ func TestMemoryBrokerPublishIdempotent(t *testing.T) {
 	}
 
 	// Test publish with idempotency key.
-	_, err := e.Publish("channel", testPublicationData(), PublishOptions{
+	_, err := e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
 		IdempotencyKey: "test",
 	})
 	require.NoError(t, err)
 
 	// Publish with same key.
-	_, err = e.Publish("channel", testPublicationData(), PublishOptions{
+	_, err = e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
 		IdempotencyKey: "test",
 	})
 	require.NoError(t, err)
@@ -210,13 +204,13 @@ func TestMemoryBrokerPublishIdempotentWithHistory(t *testing.T) {
 	}
 
 	// Test publish with history and with idempotency key.
-	sp1, err := e.Publish("channel", testPublicationData(), PublishOptions{
+	sp1, err := e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
 		HistorySize:    4,
 		HistoryTTL:     time.Second,
 		IdempotencyKey: "test",
 	})
 	require.NoError(t, err)
-	pubs, _, err := e.History("channel", HistoryOptions{
+	pubs, _, err := e.History(context.Background(), "channel", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: -1,
 			Since: nil,
@@ -226,13 +220,13 @@ func TestMemoryBrokerPublishIdempotentWithHistory(t *testing.T) {
 	require.Equal(t, 1, len(pubs))
 
 	// Publish with same key.
-	sp2, err := e.Publish("channel", testPublicationData(), PublishOptions{
+	sp2, err := e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
 		HistorySize:    4,
 		HistoryTTL:     time.Second,
 		IdempotencyKey: "test",
 	})
 	require.NoError(t, err)
-	pubs, _, err = e.History("channel", HistoryOptions{
+	pubs, _, err = e.History(context.Background(), "channel", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: -1,
 			Since: nil,
@@ -265,14 +259,14 @@ func TestMemoryBrokerPublishSkipOldVersion(t *testing.T) {
 	channel1 := uuid.NewString()
 
 	// Test publish with history and with version.
-	_, err := e.Publish(channel1, testPublicationData(), PublishOptions{
+	_, err := e.Publish(context.Background(), channel1, testPublicationData(), PublishOptions{
 		HistorySize: 1,
 		HistoryTTL:  time.Second,
 		Version:     1,
 	})
 	require.NoError(t, err)
 	// Publish with same version.
-	_, err = e.Publish(channel1, testPublicationData(), PublishOptions{
+	_, err = e.Publish(context.Background(), channel1, testPublicationData(), PublishOptions{
 		HistorySize: 1,
 		HistoryTTL:  time.Second,
 		Version:     1,
@@ -283,7 +277,7 @@ func TestMemoryBrokerPublishSkipOldVersion(t *testing.T) {
 	numPubs = 0
 	channel2 := uuid.NewString()
 	// Test publish with history and with version and version epoch.
-	_, err = e.Publish(channel2, testPublicationData(), PublishOptions{
+	_, err = e.Publish(context.Background(), channel2, testPublicationData(), PublishOptions{
 		HistorySize:  1,
 		HistoryTTL:   time.Second,
 		Version:      1,
@@ -291,7 +285,7 @@ func TestMemoryBrokerPublishSkipOldVersion(t *testing.T) {
 	})
 	require.NoError(t, err)
 	// Publish with same version and epoch.
-	_, err = e.Publish(channel2, testPublicationData(), PublishOptions{
+	_, err = e.Publish(context.Background(), channel2, testPublicationData(), PublishOptions{
 		HistorySize:  1,
 		HistoryTTL:   time.Second,
 		Version:      1,
@@ -300,7 +294,7 @@ func TestMemoryBrokerPublishSkipOldVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, numPubs)
 	// Publish with same version and different epoch.
-	_, err = e.Publish(channel2, testPublicationData(), PublishOptions{
+	_, err = e.Publish(context.Background(), channel2, testPublicationData(), PublishOptions{
 		HistorySize:  1,
 		HistoryTTL:   time.Second,
 		Version:      1,
@@ -505,11 +499,11 @@ func TestMemoryBrokerRecover(t *testing.T) {
 	defer func() { _ = e.node.Shutdown(context.Background()) }()
 
 	for i := 0; i < 5; i++ {
-		_, err := e.Publish("channel", testPublicationData(), PublishOptions{HistorySize: 10, HistoryTTL: 2 * time.Second})
+		_, err := e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{HistorySize: 10, HistoryTTL: 2 * time.Second})
 		require.NoError(t, err)
 	}
 
-	_, streamTop, err := e.History("channel", HistoryOptions{
+	_, streamTop, err := e.History(context.Background(), "channel", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: 0,
 			Since: nil,
@@ -517,7 +511,7 @@ func TestMemoryBrokerRecover(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	pubs, _, err := e.History("channel", HistoryOptions{
+	pubs, _, err := e.History(context.Background(), "channel", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: -1,
 			Since: &StreamPosition{Offset: 2, Epoch: streamTop.Epoch},
@@ -530,11 +524,11 @@ func TestMemoryBrokerRecover(t *testing.T) {
 	require.Equal(t, uint64(5), pubs[2].Offset)
 
 	for i := 0; i < 10; i++ {
-		_, err := e.Publish("channel", testPublicationData(), PublishOptions{HistorySize: 10, HistoryTTL: 2 * time.Second})
+		_, err := e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{HistorySize: 10, HistoryTTL: 2 * time.Second})
 		require.NoError(t, err)
 	}
 
-	pubs, _, err = e.History("channel", HistoryOptions{
+	pubs, _, err = e.History(context.Background(), "channel", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: -1,
 			Since: &StreamPosition{Offset: 0, Epoch: streamTop.Epoch},
@@ -543,7 +537,7 @@ func TestMemoryBrokerRecover(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 10, len(pubs))
 
-	pubs, _, err = e.History("channel", HistoryOptions{
+	pubs, _, err = e.History(context.Background(), "channel", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: -1,
 			Since: &StreamPosition{Offset: 100, Epoch: streamTop.Epoch},
@@ -552,8 +546,8 @@ func TestMemoryBrokerRecover(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, len(pubs))
 
-	require.NoError(t, e.RemoveHistory("channel"))
-	pubs, _, err = e.History("channel", HistoryOptions{
+	require.NoError(t, e.RemoveHistory(context.Background(), "channel"))
+	pubs, _, err = e.History(context.Background(), "channel", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: -1,
 			Since: &StreamPosition{Offset: 2, Epoch: streamTop.Epoch},
@@ -572,7 +566,7 @@ func BenchmarkMemoryPublish_1Ch(b *testing.B) {
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			_, err := e.Publish("channel", rawData, PublishOptions{})
+			_, err := e.Publish(context.Background(), "channel", rawData, PublishOptions{})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -591,7 +585,7 @@ func BenchmarkMemoryPublish_History_1Ch(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			var err error
-			streamTop, err := e.Publish("channel", rawData, chOpts)
+			streamTop, err := e.Publish(context.Background(), "channel", rawData, chOpts)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -608,12 +602,12 @@ func BenchmarkMemoryHistory_1Ch(b *testing.B) {
 
 	rawData := protocol.Raw("{}")
 	for i := 0; i < 4; i++ {
-		_, _ = e.Publish("channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: 300 * time.Second})
+		_, _ = e.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: 300 * time.Second})
 	}
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			_, _, err := e.History("channel", HistoryOptions{
+			_, _, err := e.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 					Since: nil,
@@ -634,12 +628,12 @@ func BenchmarkMemoryRecover_1Ch(b *testing.B) {
 	numMessages := 1000
 	numMissing := 5
 	for i := 1; i <= numMessages; i++ {
-		_, _ = e.Publish("channel", rawData, PublishOptions{HistorySize: numMessages, HistoryTTL: 300 * time.Second})
+		_, _ = e.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: numMessages, HistoryTTL: 300 * time.Second})
 	}
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			pubs, _, err := e.History("channel", HistoryOptions{
+			pubs, _, err := e.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 					Since: &StreamPosition{Offset: uint64(numMessages - numMissing), Epoch: ""},
@@ -740,7 +734,7 @@ func TestClientSubscribeRecover(t *testing.T) {
 				// leaving stale state and causing flaky asserts.
 				if tt.HistoryTTLSeconds > 0 && tt.Sleep > tt.HistoryTTLSeconds {
 					require.Eventually(t, func() bool {
-						pubs, _, err := node.broker.History(channel, HistoryOptions{
+						pubs, _, err := node.broker.History(context.Background(), channel, HistoryOptions{
 							Filter: HistoryFilter{Limit: -1},
 						})
 						return err == nil && len(pubs) == 0
@@ -749,7 +743,7 @@ func TestClientSubscribeRecover(t *testing.T) {
 
 				connectClientV2(t, client)
 
-				_, streamTop, err := node.broker.History(channel, HistoryOptions{
+				_, streamTop, err := node.broker.History(context.Background(), channel, HistoryOptions{
 					Filter: HistoryFilter{
 						Limit: 0,
 						Since: nil,
@@ -814,7 +808,7 @@ func TestClientSubscribeRecover_SubscriptionLimit(t *testing.T) {
 				_, err := node.Publish(ch, []byte(`{"n":`+strconv.Itoa(i)+`}`), WithHistory(10, time.Minute))
 				require.NoError(t, err)
 			}
-			_, top, err := node.broker.History(ch, HistoryOptions{})
+			_, top, err := node.broker.History(context.Background(), ch, HistoryOptions{})
 			require.NoError(t, err)
 
 			client := newTestClientV2(t, node, "u")
@@ -1033,7 +1027,7 @@ func TestMemoryBroker_Publish_StreamWithCustomIdempotentTTL(t *testing.T) {
 	broker, ok := node.broker.(*MemoryBroker)
 	require.True(t, ok)
 
-	res, err := broker.Publish("test_idemp_stream", []byte(`{"x":1}`), PublishOptions{
+	res, err := broker.Publish(context.Background(), "test_idemp_stream", []byte(`{"x":1}`), PublishOptions{
 		HistorySize:         10,
 		HistoryTTL:          time.Minute,
 		IdempotencyKey:      "abc",
@@ -1045,7 +1039,7 @@ func TestMemoryBroker_Publish_StreamWithCustomIdempotentTTL(t *testing.T) {
 
 	// Second publish with same idempotency key is suppressed and returns the
 	// cached position.
-	res2, err := broker.Publish("test_idemp_stream", []byte(`{"x":2}`), PublishOptions{
+	res2, err := broker.Publish(context.Background(), "test_idemp_stream", []byte(`{"x":2}`), PublishOptions{
 		HistorySize:         10,
 		HistoryTTL:          time.Minute,
 		IdempotencyKey:      "abc",
@@ -1066,13 +1060,13 @@ func TestMemoryBroker_Publish_StreamlessWithCustomIdempotentTTL(t *testing.T) {
 	broker, ok := node.broker.(*MemoryBroker)
 	require.True(t, ok)
 
-	_, err := broker.Publish("test_idemp_streamless", []byte(`{"x":1}`), PublishOptions{
+	_, err := broker.Publish(context.Background(), "test_idemp_streamless", []byte(`{"x":1}`), PublishOptions{
 		IdempotencyKey:      "k",
 		IdempotentResultTTL: 30 * time.Second,
 	})
 	require.NoError(t, err)
 
-	res2, err := broker.Publish("test_idemp_streamless", []byte(`{"x":2}`), PublishOptions{
+	res2, err := broker.Publish(context.Background(), "test_idemp_streamless", []byte(`{"x":2}`), PublishOptions{
 		IdempotencyKey:      "k",
 		IdempotentResultTTL: 30 * time.Second,
 	})

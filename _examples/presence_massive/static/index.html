@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Presence — 100k members, read page by page</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+    <div class="title">
+        <h1>Presence of <code>lobby</code></h1>
+        <span class="status-pill" id="status"><span class="dot"></span><span id="statusText">Connecting…</span></span>
+    </div>
+    <p class="subtitle">
+        100,000 members in Redis presence. The backend reads them page by page
+        (<code>Node.Presence</code> with a limit and a cursor, served here as
+        <code>GET /api/presence</code>), unordered or ordered by join time. Counts come from presence stats; joins and
+        leaves come over a subscription.
+    </p>
+    <div class="stats">
+        <div class="stat"><span class="label">Connections</span><span class="value" id="numClients">—</span></div>
+        <div class="stat"><span class="label">Unique users</span><span class="value" id="numUsers">—</span></div>
+        <div class="stat"><span class="label">Joins / s</span><span class="value join" id="joinRate">0</span></div>
+        <div class="stat"><span class="label">Leaves / s</span><span class="value leave" id="leaveRate">0</span></div>
+    </div>
+</header>
+
+<main>
+    <section class="panel directory">
+        <div class="panel-head">
+            <h2>Directory</h2>
+            <div class="controls">
+                <label>Order
+                    <select id="order">
+                        <option value="">Unordered</option>
+                        <option value="joined">Oldest first</option>
+                        <option value="recent">Newest first</option>
+                    </select>
+                </label>
+                <label>Page size
+                    <select id="pageSize">
+                        <option>48</option>
+                        <option>96</option>
+                        <option selected>1000</option>
+                        <option>10000</option>
+                    </select>
+                </label>
+                <button id="first" class="secondary">First page</button>
+                <button id="next">Next page →</button>
+            </div>
+        </div>
+        <div class="page-meta" id="pageMeta">—</div>
+        <div class="cards" id="cards"></div>
+    </section>
+
+    <aside>
+        <section class="panel scan">
+            <div class="panel-head">
+                <h2>Full scan</h2>
+                <div class="controls">
+                    <label>Order
+                        <select id="scanOrder">
+                            <option value="">Unordered</option>
+                            <option value="joined">Oldest first</option>
+                        </select>
+                    </label>
+                    <label>Limit
+                        <select id="scanLimit">
+                            <option>100</option>
+                            <option selected>1000</option>
+                            <option>5000</option>
+                        </select>
+                    </label>
+                    <button id="scan">Read all</button>
+                </div>
+            </div>
+            <p class="hint">What a backend does to export or process the whole presence: request pages until the cursor is empty.</p>
+            <div class="progress"><div id="scanBar"></div></div>
+            <div class="scan-grid">
+                <div><span class="label">Pages</span><span class="value" id="scanPages">0</span></div>
+                <div><span class="label">Items</span><span class="value" id="scanItems">0</span></div>
+                <div><span class="label">Unique</span><span class="value" id="scanUnique">0</span></div>
+                <div><span class="label">Duplicates</span><span class="value" id="scanDups">0</span></div>
+                <div><span class="label">Elapsed</span><span class="value" id="scanElapsed">0 ms</span></div>
+                <div><span class="label">Items / s</span><span class="value" id="scanRate">0</span></div>
+            </div>
+            <div class="chart-label">Read time per page (server side)</div>
+            <canvas id="scanChart" height="70"></canvas>
+            <div class="scan-summary" id="scanSummary"></div>
+        </section>
+
+        <section class="panel feed">
+            <div class="panel-head"><h2>Live joins and leaves</h2></div>
+            <ul id="feed"></ul>
+        </section>
+    </aside>
+</main>
+
+<script src="https://unpkg.com/centrifuge@5.8.0/dist/centrifuge.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

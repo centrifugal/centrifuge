@@ -103,7 +103,7 @@ type shardWrapper struct {
 
 // brokerPubSubRunner abstracts the subscriber-side pub/sub strategy for
 // RedisBroker. One instance per shard, selected at construction time. init is
-// called from NewRedisBroker (no goroutines), run from RegisterBrokerEventHandler
+// called from NewRedisBroker (no goroutines), run from RegisterEventHandler
 // (launches subscribers and returns; readiness is signaled via
 // shardWrapper.pubSubStartChannels). subClientsIndex maps a partition-derived
 // cluster shard index to the first-dimension index used in
@@ -539,8 +539,8 @@ func (b *RedisBroker) publishControl(s *shardWrapper, data []byte, nodeID string
 	return resp.Error()
 }
 
-// RegisterBrokerEventHandler – see Broker.RegisterBrokerEventHandler.
-func (b *RedisBroker) RegisterBrokerEventHandler(h BrokerEventHandler) error {
+// RegisterEventHandler – see Broker.RegisterEventHandler.
+func (b *RedisBroker) RegisterEventHandler(h BrokerEventHandler) error {
 	// Run all shards.
 	for _, wrapper := range b.shards {
 		if err := wrapper.pubSubRunner.run(wrapper, h); err != nil {
@@ -828,9 +828,9 @@ const (
 )
 
 // makePubSubCallbacks builds the pubSubCallbacks used by the pub/sub runner.
-func (b *RedisBroker) makePubSubCallbacks(s *shardWrapper) pubSubCallbacks {
+func (b *RedisBroker) makePubSubCallbacks(s *shardWrapper, handler BrokerEventHandler) pubSubCallbacks {
 	return pubSubCallbacks{
-		handleMessage: func(isCluster bool, handler BrokerEventHandler, ch string, data []byte) error {
+		handleMessage: func(isCluster bool, ch string, data []byte) error {
 			return b.handleRedisClientMessage(isCluster, handler, channelID(ch), data)
 		},
 		shardChannelID: func(clusterIdx, psIdx int, sharded bool) string {
@@ -846,7 +846,7 @@ func (b *RedisBroker) makePubSubCallbacks(s *shardWrapper) pubSubCallbacks {
 }
 
 func (b *RedisBroker) runPubSub(s *shardWrapper, logFields map[string]any, eventHandler BrokerEventHandler, clusterShardIndex, psShardIndex int, useShardedPubSub bool, probeState *pubSubProbeState, startOnce func(error)) {
-	cb := b.makePubSubCallbacks(s)
+	cb := b.makePubSubCallbacks(s, eventHandler)
 	numPartitions := b.config.NumShardedPubSubPartitions
 	if numPartitions == 0 {
 		numPartitions = 1
@@ -869,7 +869,6 @@ func (b *RedisBroker) runPubSub(s *shardWrapper, logFields map[string]any, event
 		b.config.numSubscribeShards,
 		numPartitions,
 		logFields,
-		eventHandler,
 		clusterShardIndex, psShardIndex,
 		useShardedPubSub,
 		startOnce,
@@ -881,14 +880,14 @@ func (b *RedisBroker) useShardedPubSub(s *RedisShard) bool {
 }
 
 // Publish - see Broker.Publish.
-func (b *RedisBroker) Publish(ch string, data []byte, opts PublishOptions) (PublishResult, error) {
+func (b *RedisBroker) Publish(ctx context.Context, ch string, data []byte, opts PublishOptions) (PublishResult, error) {
 	if err := b.checkChannel(ch); err != nil {
 		return PublishResult{}, err
 	}
-	return b.publish(b.getShard(ch), ch, data, opts)
+	return b.publish(ctx, b.getShard(ch), ch, data, opts)
 }
 
-func (b *RedisBroker) publish(s *shardWrapper, ch string, data []byte, opts PublishOptions) (PublishResult, error) {
+func (b *RedisBroker) publish(ctx context.Context, s *shardWrapper, ch string, data []byte, opts PublishOptions) (PublishResult, error) {
 	protoPub := &protocol.Publication{
 		Data:     data,
 		Info:     infoToProto(opts.ClientInfo),
@@ -944,10 +943,10 @@ func (b *RedisBroker) publish(s *shardWrapper, ch string, data []byte, opts Publ
 					return PublishResult{}, nil
 				}
 				cmd := s.shard.client.B().Spublish().Channel(string(publishChannel)).Message(convert.BytesToString(byteMessage)).Build()
-				resp = s.shard.client.Do(context.Background(), cmd)
+				resp = s.shard.client.Do(ctx, cmd)
 			} else {
 				resp = b.publishIdempotentScript.Exec(
-					context.Background(),
+					ctx,
 					s.shard.client,
 					// The second key only routes the call - see idempotentRouteKey.
 					[]string{string(resultKey), idempotentRouteKey(resultKey)},
@@ -965,10 +964,10 @@ func (b *RedisBroker) publish(s *shardWrapper, ch string, data []byte, opts Publ
 					return PublishResult{}, nil
 				}
 				cmd := s.shard.client.B().Publish().Channel(string(publishChannel)).Message(convert.BytesToString(byteMessage)).Build()
-				resp = s.shard.client.Do(context.Background(), cmd)
+				resp = s.shard.client.Do(ctx, cmd)
 			} else {
 				resp = b.publishIdempotentScript.Exec(
-					context.Background(),
+					ctx,
 					s.shard.client,
 					[]string{string(resultKey)},
 					[]string{
@@ -1035,10 +1034,10 @@ func (b *RedisBroker) publish(s *shardWrapper, ch string, data []byte, opts Publ
 	}
 	var replies []rueidis.RedisMessage
 	if b.config.UseLists {
-		replies, err = b.addHistoryListScript.Exec(context.Background(), s.shard.client,
+		replies, err = b.addHistoryListScript.Exec(ctx, s.shard.client,
 			[]string{string(streamKey), string(historyMetaKey), string(resultKey)}, addArgs).ToArray()
 	} else {
-		replies, err = b.execLineageScript(context.Background(), s.shard, b.addHistoryStreamScript,
+		replies, err = b.execLineageScript(ctx, s.shard, b.addHistoryStreamScript,
 			[]string{string(streamKey), string(historyMetaKey), string(resultKey), b.lineageKey(s.shard, string(historyMetaKey))},
 			addArgs).ToArray()
 	}
@@ -1080,60 +1079,6 @@ func (b *RedisBroker) publish(s *shardWrapper, ch string, data []byte, opts Publ
 	}
 
 	return result, nil
-}
-
-// PublishJoin - see Broker.PublishJoin.
-func (b *RedisBroker) PublishJoin(ch string, info *ClientInfo) error {
-	if err := b.checkChannel(ch); err != nil {
-		return err
-	}
-	return b.publishJoin(b.getShard(ch), ch, info)
-}
-
-func (b *RedisBroker) publishJoin(s *shardWrapper, ch string, info *ClientInfo) error {
-	byteMessage, err := infoToProto(info).MarshalCF()
-	if err != nil {
-		return err
-	}
-
-	chID := b.messageChannelID(s.shard, ch)
-
-	var resp rueidis.RedisResult
-	if b.useShardedPubSub(s.shard) {
-		cmd := s.shard.client.B().Spublish().Channel(string(chID)).Message(convert.BytesToString(append(joinTypePrefix, byteMessage...))).Build()
-		resp = s.shard.client.Do(context.Background(), cmd)
-	} else {
-		cmd := s.shard.client.B().Publish().Channel(string(chID)).Message(convert.BytesToString(append(joinTypePrefix, byteMessage...))).Build()
-		resp = s.shard.client.Do(context.Background(), cmd)
-	}
-	return resp.Error()
-}
-
-// PublishLeave - see Broker.PublishLeave.
-func (b *RedisBroker) PublishLeave(ch string, info *ClientInfo) error {
-	if err := b.checkChannel(ch); err != nil {
-		return err
-	}
-	return b.publishLeave(b.getShard(ch), ch, info)
-}
-
-func (b *RedisBroker) publishLeave(s *shardWrapper, ch string, info *ClientInfo) error {
-	byteMessage, err := infoToProto(info).MarshalCF()
-	if err != nil {
-		return err
-	}
-
-	chID := b.messageChannelID(s.shard, ch)
-
-	var resp rueidis.RedisResult
-	if b.useShardedPubSub(s.shard) {
-		cmd := s.shard.client.B().Spublish().Channel(string(chID)).Message(convert.BytesToString(append(leaveTypePrefix, byteMessage...))).Build()
-		resp = s.shard.client.Do(context.Background(), cmd)
-	} else {
-		cmd := s.shard.client.B().Publish().Channel(string(chID)).Message(convert.BytesToString(append(leaveTypePrefix, byteMessage...))).Build()
-		resp = s.shard.client.Do(context.Background(), cmd)
-	}
-	return resp.Error()
 }
 
 // Subscribe - see Broker.Subscribe.
@@ -1394,29 +1339,29 @@ func (b *RedisBroker) unsubscribe(s *shardWrapper, ch string) error {
 }
 
 // History - see Broker.History.
-func (b *RedisBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *RedisBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	if err := b.checkChannel(ch); err != nil {
 		return nil, StreamPosition{}, err
 	}
-	return b.history(b.getShard(ch), ch, opts)
+	return b.history(ctx, b.getShard(ch), ch, opts)
 }
 
-func (b *RedisBroker) history(s *shardWrapper, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *RedisBroker) history(ctx context.Context, s *shardWrapper, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	if b.config.UseLists {
-		return b.historyList(s.shard, ch, opts.Filter)
+		return b.historyList(ctx, s.shard, ch, opts.Filter)
 	}
-	return b.historyStream(s.shard, ch, opts)
+	return b.historyStream(ctx, s.shard, ch, opts)
 }
 
 // RemoveHistory - see Broker.RemoveHistory.
-func (b *RedisBroker) RemoveHistory(ch string) error {
+func (b *RedisBroker) RemoveHistory(ctx context.Context, ch string) error {
 	if err := b.checkChannel(ch); err != nil {
 		return err
 	}
-	return b.removeHistory(b.getShard(ch), ch)
+	return b.removeHistory(ctx, b.getShard(ch), ch)
 }
 
-func (b *RedisBroker) removeHistory(s *shardWrapper, ch string) error {
+func (b *RedisBroker) removeHistory(ctx context.Context, s *shardWrapper, ch string) error {
 	var key channelID
 	if b.config.UseLists {
 		key = b.historyListKey(s.shard, ch)
@@ -1424,7 +1369,7 @@ func (b *RedisBroker) removeHistory(s *shardWrapper, ch string) error {
 		key = b.historyStreamKey(s.shard, ch)
 	}
 	cmd := s.shard.client.B().Del().Key(string(key)).Build()
-	resp := s.shard.client.Do(context.Background(), cmd)
+	resp := s.shard.client.Do(ctx, cmd)
 	return resp.Error()
 }
 
@@ -1726,12 +1671,6 @@ func (b *RedisBroker) extractChannel(isCluster bool, chID channelID) string {
 	return ch
 }
 
-// Define prefixes to distinguish Join and Leave messages coming from PUB/SUB.
-var (
-	joinTypePrefix  = []byte("__j__")
-	leaveTypePrefix = []byte("__l__")
-)
-
 func (b *RedisBroker) handleRedisClientMessage(isCluster bool, eventHandler BrokerEventHandler, chID channelID, data []byte) error {
 	pushData, typeOfPush, sp, delta, prevPayload, ok := extractPushData(data)
 	if !ok {
@@ -1796,25 +1735,14 @@ func (b *RedisBroker) handleRedisClientMessage(isCluster bool, eventHandler Brok
 		} else {
 			_ = eventHandler.HandlePublication(channel, pubFromProto(&pub), sp, delta, nil)
 		}
-	} else if typeOfPush == joinPushType {
-		var info protocol.ClientInfo
-		err := info.UnmarshalCF(pushData)
-		if err != nil {
-			return err
-		}
-		_ = eventHandler.HandleJoin(channel, infoFromProto(&info))
-	} else if typeOfPush == leavePushType {
-		var info protocol.ClientInfo
-		err := info.UnmarshalCF(pushData)
-		if err != nil {
-			return err
-		}
-		_ = eventHandler.HandleLeave(channel, infoFromProto(&info))
 	}
+	// Join and leave messages (joinPushType, leavePushType) came here before
+	// the PresenceManager published them on its own channels. They are
+	// recognized and ignored.
 	return nil
 }
 
-func (b *RedisBroker) historyStream(s *RedisShard, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+func (b *RedisBroker) historyStream(ctx context.Context, s *RedisShard, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
 	historyKey := b.historyStreamKey(s, ch)
 	historyMetaKey := b.historyMetaKey(s, ch)
 
@@ -1853,7 +1781,7 @@ func (b *RedisBroker) historyStream(s *RedisShard, ch string, opts HistoryOption
 	historyMetaTTLSeconds := int(historyMetaTTL.Seconds())
 	emptySeconds, belowHalf := metaExtension(b.node.config, historyMetaTTL, opts.MetaTTLInitial)
 
-	replies, err := b.execLineageScript(context.Background(), s, b.historyStreamScript,
+	replies, err := b.execLineageScript(ctx, s, b.historyStreamScript,
 		[]string{string(historyKey), string(historyMetaKey), b.lineageKey(s, string(historyMetaKey))},
 		[]string{includePubs, strconv.FormatUint(offset, 10), strconv.Itoa(limit), reverse, strconv.Itoa(historyMetaTTLSeconds), epoch.Generate(), strconv.Itoa(emptySeconds), belowHalf}).ToArray()
 	if err != nil {
@@ -1933,7 +1861,7 @@ func (b *RedisBroker) historyStream(s *RedisShard, ch string, opts HistoryOption
 	return nil, StreamPosition{Offset: uint64(offs), Epoch: epoch}, nil
 }
 
-func (b *RedisBroker) historyList(s *RedisShard, ch string, filter HistoryFilter) ([]*Publication, StreamPosition, error) {
+func (b *RedisBroker) historyList(ctx context.Context, s *RedisShard, ch string, filter HistoryFilter) ([]*Publication, StreamPosition, error) {
 	historyKey := b.historyListKey(s, ch)
 	historyMetaKey := b.historyMetaKey(s, ch)
 
@@ -1946,7 +1874,7 @@ func (b *RedisBroker) historyList(s *RedisShard, ch string, filter HistoryFilter
 
 	historyMetaTTLSeconds := int(b.node.config.HistoryMetaTTL.Seconds())
 
-	replies, err := b.historyListScript.Exec(context.Background(), s.client, []string{string(historyKey), string(historyMetaKey)}, []string{includePubs, rightBound, strconv.Itoa(historyMetaTTLSeconds), epoch.Generate()}).ToArray()
+	replies, err := b.historyListScript.Exec(ctx, s.client, []string{string(historyKey), string(historyMetaKey)}, []string{includePubs, rightBound, strconv.Itoa(historyMetaTTLSeconds), epoch.Generate()}).ToArray()
 	if err != nil {
 		return nil, StreamPosition{}, err
 	}

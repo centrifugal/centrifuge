@@ -236,7 +236,7 @@ func publishEventually(t *testing.T, b *RedisBroker, ch string) StreamPosition {
 	t.Helper()
 	var sp StreamPosition
 	require.Eventually(t, func() bool {
-		res, err := b.Publish(ch, []byte(`{}`), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
+		res, err := b.Publish(context.Background(), ch, []byte(`{}`), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
 		if err != nil {
 			return false
 		}

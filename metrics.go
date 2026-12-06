@@ -170,6 +170,10 @@ type metrics struct {
 	// subsystem: broker_* for RedisBroker, map_broker_* for RedisMapBroker.
 	brokerPubSub    redisPubSubMetrics
 	mapBrokerPubSub redisPubSubMetrics
+	// presencePubSub is for the PUB/SUB of RedisPresenceManager (join/leave).
+	presencePubSub redisPubSubMetrics
+	// presenceSweepLeaves counts leaves the presence expiry sweep published.
+	presenceSweepLeaves prometheus.Counter
 
 	// Shared poll metrics.
 	sharedPollCycleDurationHistogram     *prometheus.HistogramVec
@@ -1051,6 +1055,36 @@ func newMetricsRegistry(config MetricsConfig) (*metrics, error) {
 		}, []string{"broker_name", "channel_type", "pub_sub_processor"}),
 	}
 
+	// RedisPresenceManager receives join/leave over its own PUB/SUB, reported
+	// under the presence_manager subsystem.
+	m.presencePubSub = redisPubSubMetrics{
+		errors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: metricsNamespace,
+			Subsystem: "presence_manager",
+			Name:      "redis_pub_sub_errors",
+			Help:      "Number of times there was an error in Redis PUB/SUB connection.",
+		}, []string{"broker_name", "error"}),
+		dropped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: metricsNamespace,
+			Subsystem: "presence_manager",
+			Name:      "redis_pub_sub_dropped_messages",
+			Help:      "Number of dropped messages on application level in Redis PUB/SUB.",
+		}, []string{"broker_name", "channel_type"}),
+		buffered: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: metricsNamespace,
+			Subsystem: "presence_manager",
+			Name:      "redis_pub_sub_buffered_messages",
+			Help:      "Number of messages buffered in Redis PUB/SUB.",
+		}, []string{"broker_name", "channel_type", "pub_sub_processor"}),
+	}
+
+	m.presenceSweepLeaves = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: metricsNamespace,
+		Subsystem: "presence_manager",
+		Name:      "sweep_leaves_count",
+		Help:      "Number of leaves published for expired presence (clients whose presence was not removed, e.g. of a crashed node).",
+	})
+
 	// Register every collector before deriving anything from it: when a
 	// collector is already registered (a second Node in the same process),
 	// the registered one is used, so label observers and seeded series below
@@ -1103,6 +1137,10 @@ func newMetricsRegistry(config MetricsConfig) (*metrics, error) {
 		registerCollector(registerer, &m.mapBrokerPubSub.errors),
 		registerCollector(registerer, &m.mapBrokerPubSub.dropped),
 		registerCollector(registerer, &m.mapBrokerPubSub.buffered),
+		registerCollector(registerer, &m.presencePubSub.errors),
+		registerCollector(registerer, &m.presencePubSub.dropped),
+		registerCollector(registerer, &m.presencePubSub.buffered),
+		registerCollector(registerer, &m.presenceSweepLeaves),
 		registerCollector(registerer, &m.sharedPollCycleDurationHistogram),
 		registerCollector(registerer, &m.sharedPollCycleWorkDurationHistogram),
 		registerCollector(registerer, &m.sharedPollHandlerDurationHistogram),
@@ -1134,6 +1172,7 @@ func newMetricsRegistry(config MetricsConfig) (*metrics, error) {
 	}
 
 	m.mapBrokerPubSub.dropped.WithLabelValues("", "client").Add(0)
+	m.presencePubSub.dropped.WithLabelValues("", "client").Add(0)
 
 	// Helper to build message labels for node-level broker message metrics
 	// These metrics don't support client labels as they track node-to-broker communication
@@ -1922,4 +1961,11 @@ func (m *metrics) incPotentialLostWritesEpochReset(brokerName, kind, detection s
 // may have lost writes.
 func (m *metrics) incPotentialLostWritesDetection(brokerName, reason string) {
 	m.redisPotentialLostWritesDetections.WithLabelValues(brokerName, reason).Inc()
+}
+
+func (m *metrics) addPresenceSweepLeaves(n int64) {
+	if m == nil || m.presenceSweepLeaves == nil {
+		return
+	}
+	m.presenceSweepLeaves.Add(float64(n))
 }

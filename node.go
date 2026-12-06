@@ -356,11 +356,16 @@ func (n *Node) Run() error {
 		}
 	}
 	n.lineagePeersFrom.Store(time.Now().UnixNano())
-	if err := n.broker.RegisterBrokerEventHandler(n); err != nil {
+	if err := n.broker.RegisterEventHandler(n); err != nil {
 		return err
 	}
 	if n.mapBroker != nil {
 		if err := n.mapBroker.RegisterEventHandler(n); err != nil {
+			return err
+		}
+	}
+	if n.presenceManager != nil {
+		if err := n.presenceManager.RegisterEventHandler(n); err != nil {
 			return err
 		}
 	}
@@ -951,7 +956,7 @@ func (n *Node) publish(ch string, data []byte, opts ...PublishOption) (PublishRe
 		opt(pubOpts)
 	}
 	n.metrics.incMessagesSent("publication", ch)
-	result, err := n.getBroker(ch).Publish(ch, data, *pubOpts)
+	result, err := n.getBroker(ch).Publish(context.Background(), ch, data, *pubOpts)
 	if err != nil {
 		return PublishResult{}, err
 	}
@@ -991,20 +996,6 @@ type PublishResult struct {
 // be an empty struct (i.e. PublishResult.Offset will be zero).
 func (n *Node) Publish(channel string, data []byte, opts ...PublishOption) (PublishResult, error) {
 	return n.publish(channel, data, opts...)
-}
-
-// publishJoin allows publishing join message into channel when someone subscribes on it
-// or leave message when someone unsubscribes from channel.
-func (n *Node) publishJoin(ch string, info *ClientInfo) error {
-	n.metrics.incMessagesSent("join", ch)
-	return n.getBroker(ch).PublishJoin(ch, info)
-}
-
-// publishLeave allows publishing join message into channel when someone subscribes on it
-// or leave message when someone unsubscribes from channel.
-func (n *Node) publishLeave(ch string, info *ClientInfo) error {
-	n.metrics.incMessagesSent("leave", ch)
-	return n.getBroker(ch).PublishLeave(ch, info)
 }
 
 var errNotificationHandlerNotRegistered = errors.New("notification handler not registered")
@@ -1301,7 +1292,7 @@ func (n *Node) addSubscription(ch string, sub subInfo) (int64, error) {
 	mu := n.subLock(ch)
 	mu.Lock()
 	defer mu.Unlock()
-	chanID, first, err := n.hub.addSub(ch, sub)
+	res, err := n.hub.addSubscriber(ch, sub)
 	if err != nil {
 		return 0, err
 	}
@@ -1311,7 +1302,19 @@ func (n *Node) addSubscription(ch string, sub subInfo) (int64, error) {
 	// one.
 	acceptedLabels := []string{sub.client.metricName, n.metrics.getChannelNamespaceLabel(ch)}
 	n.metrics.subscriptionsAccepted.WithLabelValues(n.metrics.appendClientLabels(acceptedLabels, sub.client)...).Inc()
-	if first {
+	closeMedium := func() {
+		if n.config.GetChannelMediumOptions != nil {
+			mediumMu := n.mediumLock(ch)
+			mediumMu.Lock()
+			medium, ok := n.mediumShard(ch)[ch]
+			if ok {
+				medium.close()
+				delete(n.mediumShard(ch), ch)
+			}
+			mediumMu.Unlock()
+		}
+	}
+	if res.first {
 		if n.config.GetChannelMediumOptions != nil {
 			mediumOptions := n.config.GetChannelMediumOptions(ch)
 			if mediumOptions.isMediumEnabled() {
@@ -1331,16 +1334,7 @@ func (n *Node) addSubscription(ch string, sub subInfo) (int64, error) {
 				err := mapBroker.Subscribe(ch)
 				if err != nil {
 					n.rollbackSub(ch, sub)
-					if n.config.GetChannelMediumOptions != nil {
-						mediumMu := n.mediumLock(ch)
-						mediumMu.Lock()
-						medium, ok := n.mediumShard(ch)[ch]
-						if ok {
-							medium.close()
-							delete(n.mediumShard(ch), ch)
-						}
-						mediumMu.Unlock()
-					}
+					closeMedium()
 					return 0, err
 				}
 			}
@@ -1349,21 +1343,30 @@ func (n *Node) addSubscription(ch string, sub subInfo) (int64, error) {
 			err := n.getBroker(ch).Subscribe(ch)
 			if err != nil {
 				n.rollbackSub(ch, sub)
-				if n.config.GetChannelMediumOptions != nil {
-					mediumMu := n.mediumLock(ch)
-					mediumMu.Lock()
-					medium, ok := n.mediumShard(ch)[ch]
-					if ok {
-						medium.close()
-						delete(n.mediumShard(ch), ch)
-					}
-					mediumMu.Unlock()
-				}
+				closeMedium()
 				return 0, err
 			}
 		}
 	}
-	return chanID, nil
+	if res.firstJoinLeave {
+		// The first local subscriber wanting join/leave pushes: receive the
+		// channel's join/leave messages. Before the subscription's own join
+		// is published (after the subscribe), so it gets that join too.
+		if pm := n.getPresenceManager(ch); pm != nil {
+			n.metrics.incActionCount("presence_subscribe", ch)
+			if err := pm.Subscribe(ch); err != nil {
+				n.rollbackSub(ch, sub)
+				if res.first {
+					closeMedium()
+				}
+				return 0, err
+			}
+		}
+	} else if res.lastJoinLeave {
+		// A resubscribe without join/leave pushes replaced the only receiver.
+		n.unsubscribeFromPresenceWhenNoReceivers(ch)
+	}
+	return res.chanID, nil
 }
 
 // removeSubscription removes subscription of connection on channel
@@ -1374,21 +1377,59 @@ func (n *Node) removeSubscription(ch string, c *Client, subGen uint64) error {
 	mu.Lock()
 	defer mu.Unlock()
 	// subscriptionsInflight is Dec'd inside hub.removeSub (co-located with numSubs).
-	empty, _, wasMap := n.hub.removeSub(ch, c, subGen)
-	if empty {
-		n.unsubscribeFromBrokerWhenEmpty(ch, wasMap)
-	}
+	n.handleSubRemoved(ch, n.hub.removeSubscriber(ch, c, subGen))
 	return nil
 }
 
 // rollbackSub removes a subscription addSubscription added to the Hub but
 // could not complete. If the channel has no local subscribers then, it is
 // unsubscribed from its broker too: a PUB/SUB reconnect meanwhile may have
-// subscribed it already, from the Hub's channels.
+// subscribed it already, from the Hub's channels. Same for join/leave.
 func (n *Node) rollbackSub(ch string, sub subInfo) {
-	if empty, _, wasMap := n.hub.removeSub(ch, sub.client, sub.subGen); empty {
-		n.unsubscribeFromBrokerWhenEmpty(ch, wasMap)
+	n.handleSubRemoved(ch, n.hub.removeSubscriber(ch, sub.client, sub.subGen))
+}
+
+// handleSubRemoved schedules the unsubscribes a removed subscription leads
+// to. The channel's subLock must be held.
+func (n *Node) handleSubRemoved(ch string, res removeSubResult) {
+	if res.empty {
+		n.unsubscribeFromBrokerWhenEmpty(ch, res.wasMap)
 	}
+	if res.lastJoinLeave {
+		n.unsubscribeFromPresenceWhenNoReceivers(ch)
+	}
+}
+
+// unsubscribeFromPresenceWhenNoReceivers unsubscribes the node from the
+// channel's join/leave messages once no local subscription wants join/leave
+// pushes, even if the channel still has other subscribers. Asynchronous,
+// after a second, and only if no receiver came meanwhile (checked under the
+// channel's subLock, which addSubscription subscribes under).
+func (n *Node) unsubscribeFromPresenceWhenNoReceivers(ch string) {
+	submittedAt := time.Now()
+	_ = n.subDissolver.Submit(func() error {
+		timeSpent := time.Since(submittedAt)
+		if timeSpent < time.Second {
+			time.Sleep(time.Second - timeSpent)
+		}
+		subMu := n.subLock(ch)
+		subMu.Lock()
+		defer subMu.Unlock()
+		if n.hub.numJoinLeaveSubs(ch) > 0 {
+			return nil
+		}
+		pm := n.getPresenceManager(ch)
+		if pm == nil {
+			return nil
+		}
+		n.metrics.incActionCount("presence_unsubscribe", ch)
+		if err := pm.Unsubscribe(ch); err != nil {
+			// Cool down a bit since presence manager is not ready to process unsubscription.
+			time.Sleep(500 * time.Millisecond)
+			return err
+		}
+		return nil
+	})
 }
 
 // unsubscribeFromBrokerWhenEmpty unsubscribes the channel from its broker once
@@ -1582,28 +1623,53 @@ func (n *Node) getPresenceManager(ch string) PresenceManager {
 	return n.presenceManager
 }
 
-// addPresence proxies presence adding to PresenceManager.
-func (n *Node) addPresence(ch string, uid string, info *ClientInfo) error {
+// addPresence proxies presence adding (and join publishing) to PresenceManager.
+func (n *Node) addPresence(ch string, info *ClientInfo, opts AddPresenceOptions) error {
 	presenceManager := n.getPresenceManager(ch)
 	if presenceManager == nil {
 		return nil
 	}
-	n.metrics.incActionCount("add_presence", ch)
-	return presenceManager.AddPresence(ch, uid, info)
+	res, err := presenceManager.AddPresence(context.Background(), ch, info, opts)
+	n.countPresenceAdd(ch, opts, res)
+	return err
 }
 
-// removePresence proxies presence removing to PresenceManager.
-func (n *Node) removePresence(ch string, clientID string, userID string) error {
+// countPresenceAdd counts a presence add of ch made with opts, whatever its
+// error: the action, and the join it published.
+func (n *Node) countPresenceAdd(ch string, opts AddPresenceOptions, res AddPresenceResult) {
+	if !opts.SkipStore {
+		n.metrics.incActionCount("add_presence", ch)
+	}
+	if res.Joined {
+		n.metrics.incMessagesSent("join", ch)
+	}
+}
+
+// removePresence proxies presence removing (and leave publishing) to PresenceManager.
+func (n *Node) removePresence(ch string, info *ClientInfo, opts RemovePresenceOptions) error {
 	presenceManager := n.getPresenceManager(ch)
 	if presenceManager == nil {
 		return nil
 	}
-	n.metrics.incActionCount("remove_presence", ch)
-	return presenceManager.RemovePresence(ch, clientID, userID)
+	res, err := presenceManager.RemovePresence(context.Background(), ch, info, opts)
+	n.countPresenceRemove(ch, opts, res)
+	return err
+}
+
+// countPresenceRemove counts a presence removal of ch made with opts, whatever
+// its error: the action, and the leave it published.
+func (n *Node) countPresenceRemove(ch string, opts RemovePresenceOptions, res RemovePresenceResult) {
+	if !opts.SkipStore {
+		n.metrics.incActionCount("remove_presence", ch)
+	}
+	if res.Left {
+		n.metrics.incMessagesSent("leave", ch)
+	}
 }
 
 var (
 	presenceGroup      singleflight.Group
+	presencePageGroup  singleflight.Group
 	presenceStatsGroup singleflight.Group
 	historyGroup       singleflight.Group
 	mapStateGroup      singleflight.Group
@@ -1611,33 +1677,48 @@ var (
 	mapStatsGroup      singleflight.Group
 )
 
-// PresenceResult wraps presence.
-type PresenceResult struct {
-	Presence map[string]*ClientInfo
-}
-
-func (n *Node) presence(ch string, presenceManager PresenceManager) (PresenceResult, error) {
-	presence, err := presenceManager.Presence(ch)
-	if err != nil {
-		return PresenceResult{}, err
-	}
-	return PresenceResult{Presence: presence}, nil
-}
-
-// Presence returns a map with information about active clients in channel.
-func (n *Node) Presence(ch string) (PresenceResult, error) {
+// Presence returns information about active clients in channel: all of it
+// with zero PresenceOptions, or a page of it - see PresenceOptions.
+func (n *Node) Presence(ch string, opts PresenceOptions) (PresenceResult, error) {
 	presenceManager := n.getPresenceManager(ch)
 	if presenceManager == nil {
 		return PresenceResult{}, ErrorNotAvailable
 	}
+	if opts.Limit <= 0 {
+		opts.Cursor = ""
+		opts.Limit = 0
+	}
+	if !opts.Ordered {
+		opts.Reverse = false
+	}
 	n.metrics.incActionCount("presence", ch)
 	if n.config.UseSingleFlight {
-		result, err, _ := presenceGroup.Do(ch, func() (any, error) {
-			return n.presence(ch, presenceManager)
+		group, key := &presenceGroup, ch
+		if opts.Limit > 0 || opts.Ordered {
+			// Ordered and unordered reads, and the two directions, never
+			// share a flight: their results differ.
+			group, key = &presencePageGroup, presencePageKey(ch, opts)
+		}
+		result, err, _ := group.Do(key, func() (any, error) {
+			return presenceManager.Presence(context.Background(), ch, opts)
 		})
 		return result.(PresenceResult), err
 	}
-	return n.presence(ch, presenceManager)
+	return presenceManager.Presence(context.Background(), ch, opts)
+}
+
+// presencePageKey is unambiguous: the channel is length-prefixed, the read
+// kind ("u" unordered, "o" ordered, "r" ordered newest first) and the limit
+// end with ":", the cursor is the rest.
+func presencePageKey(ch string, opts PresenceOptions) string {
+	kind := "u"
+	if opts.Ordered {
+		kind = "o"
+		if opts.Reverse {
+			kind = "r"
+		}
+	}
+	return strconv.Itoa(len(ch)) + ":" + ch + kind + strconv.Itoa(opts.Limit) + ":" + opts.Cursor
 }
 
 func infoFromProto(v *protocol.ClientInfo) *ClientInfo {
@@ -1717,7 +1798,7 @@ type PresenceStatsResult struct {
 }
 
 func (n *Node) presenceStats(ch string, presenceManager PresenceManager) (PresenceStatsResult, error) {
-	presenceStats, err := presenceManager.PresenceStats(ch)
+	presenceStats, err := presenceManager.PresenceStats(context.Background(), ch)
 	if err != nil {
 		return PresenceStatsResult{}, err
 	}
@@ -1774,7 +1855,7 @@ func (n *Node) history(ch string, opts HistoryOptions) (HistoryResult, error) {
 		return HistoryResult{}, ErrorBadRequest
 	}
 
-	pubs, streamTop, err := n.getBroker(ch).History(ch, opts)
+	pubs, streamTop, err := n.getBroker(ch).History(context.Background(), ch, opts)
 	if err != nil {
 		return HistoryResult{}, err
 	}
@@ -2077,7 +2158,7 @@ func (n *Node) checkPosition(ch string, clientPosition StreamPosition, historyMe
 // RemoveHistory removes channel history.
 func (n *Node) RemoveHistory(ch string) error {
 	n.metrics.incActionCount("history_remove", ch)
-	return n.getBroker(ch).RemoveHistory(ch)
+	return n.getBroker(ch).RemoveHistory(context.Background(), ch)
 }
 
 type nodeRegistry struct {
@@ -2325,7 +2406,7 @@ func (n *Node) HandlePublication(ch string, pub *Publication, sp StreamPosition,
 	return n.handlePublication(ch, sp, pub, prevPub, nil)
 }
 
-// HandleJoin coming from Broker.
+// HandleJoin coming from PresenceManager.
 func (n *Node) HandleJoin(ch string, info *ClientInfo) error {
 	if info == nil {
 		panic("nil join ClientInfo received, this must never happen")
@@ -2333,7 +2414,7 @@ func (n *Node) HandleJoin(ch string, info *ClientInfo) error {
 	return n.handleJoin(ch, info)
 }
 
-// HandleLeave coming from Broker.
+// HandleLeave coming from PresenceManager.
 func (n *Node) HandleLeave(ch string, info *ClientInfo) error {
 	if info == nil {
 		panic("nil leave ClientInfo received, this must never happen")

@@ -184,7 +184,7 @@ func TestRedisBrokerSentinel(t *testing.T) {
 	t.Parallel()
 	b := NewTestRedisBrokerSentinel(t)
 	defer stopRedisBroker(b)
-	_, _, err := b.History("test", HistoryOptions{
+	_, _, err := b.History(context.Background(), "test", HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: -1,
 		},
@@ -265,9 +265,9 @@ func TestRedisBroker(t *testing.T) {
 			defer func() { _ = node.Shutdown(context.Background()) }()
 			defer stopRedisBroker(b)
 
-			_, err := b.Publish("channel", testPublicationData(), PublishOptions{})
+			_, err := b.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{})
 			require.NoError(t, err)
-			_, err = b.Publish("channel", testPublicationData(), PublishOptions{})
+			_, err = b.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{})
 			require.NoError(t, err)
 			require.NoError(t, b.Subscribe("channel"))
 			require.NoError(t, b.Unsubscribe("channel"))
@@ -275,9 +275,9 @@ func TestRedisBroker(t *testing.T) {
 			rawData := []byte("{}")
 
 			// test adding history
-			_, err = b.Publish("channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
+			_, err = b.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
 			require.NoError(t, err)
-			pubs, _, err := b.History("channel", HistoryOptions{
+			pubs, _, err := b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 				},
@@ -287,13 +287,13 @@ func TestRedisBroker(t *testing.T) {
 			require.Equal(t, pubs[0].Data, []byte("{}"))
 
 			// test history limit
-			_, err = b.Publish("channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
+			_, err = b.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
 			require.NoError(t, err)
-			_, err = b.Publish("channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
+			_, err = b.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
 			require.NoError(t, err)
-			_, err = b.Publish("channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
+			_, err = b.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: time.Second})
 			require.NoError(t, err)
-			pubs, _, err = b.History("channel", HistoryOptions{
+			pubs, _, err = b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: 2,
 				},
@@ -302,15 +302,15 @@ func TestRedisBroker(t *testing.T) {
 			require.Equal(t, 2, len(pubs))
 
 			// test history limit greater than history size
-			_, err = b.Publish("channel", rawData, PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
+			_, err = b.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
 			require.NoError(t, err)
-			_, err = b.Publish("channel", rawData, PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
+			_, err = b.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
 			require.NoError(t, err)
-			_, err = b.Publish("channel", rawData, PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
+			_, err = b.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 1, HistoryTTL: time.Second})
 			require.NoError(t, err)
 
 			// ask all history.
-			pubs, _, err = b.History("channel", HistoryOptions{
+			pubs, _, err = b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 				},
@@ -319,7 +319,7 @@ func TestRedisBroker(t *testing.T) {
 			require.Equal(t, 1, len(pubs))
 
 			// ask more history than history_size.
-			pubs, _, err = b.History("channel", HistoryOptions{
+			pubs, _, err = b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: 2,
 				},
@@ -334,9 +334,6 @@ func TestRedisBroker(t *testing.T) {
 			// test publishing control message.
 			err = b.PublishControl([]byte(""), "test", "")
 			require.NoError(t, nil, err)
-
-			require.NoError(t, b.PublishJoin("channel", &ClientInfo{}))
-			require.NoError(t, b.PublishLeave("channel", &ClientInfo{}))
 
 			// TODO: test resubscribe upon broker temporary unavailability.
 			logResubscribed(b.node, 3, time.Second, map[string]any{"test": "case"})
@@ -362,7 +359,7 @@ func TestRedisBrokerPublishNoPubSub(t *testing.T) {
 	node.SetBroker(b)
 	err = node.Run()
 	require.NoError(t, err)
-	res, err := b.Publish("channel", []byte(`{}`), PublishOptions{
+	res, err := b.Publish(context.Background(), "channel", []byte(`{}`), PublishOptions{
 		HistorySize: 4,
 		HistoryTTL:  time.Second,
 	})
@@ -373,7 +370,7 @@ func TestRedisBrokerPublishNoPubSub(t *testing.T) {
 	// which must not be reported as a failure - neither the first time nor
 	// when the result is found remembered.
 	for i := 0; i < 2; i++ {
-		_, err = b.Publish("channel", []byte(`{}`), PublishOptions{IdempotencyKey: "key"})
+		_, err = b.Publish(context.Background(), "channel", []byte(`{}`), PublishOptions{IdempotencyKey: "key"})
 		require.NoError(t, err, "attempt %d", i)
 	}
 }
@@ -388,12 +385,12 @@ func TestRedisBrokerPublishIdempotent(t *testing.T) {
 			defer func() { _ = node.Shutdown(context.Background()) }()
 			defer stopRedisBroker(b)
 
-			_, err := b.Publish("channel", testPublicationData(), PublishOptions{
+			_, err := b.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
 				IdempotencyKey: "publish_no_history",
 			})
 			require.NoError(t, err)
 
-			_, err = b.Publish("channel", testPublicationData(), PublishOptions{
+			_, err = b.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
 				IdempotencyKey: "publish_no_history",
 			})
 			require.NoError(t, err)
@@ -401,13 +398,13 @@ func TestRedisBrokerPublishIdempotent(t *testing.T) {
 			rawData := []byte("{}")
 
 			// test adding history
-			res1, err := b.Publish("channel", rawData, PublishOptions{
+			res1, err := b.Publish(context.Background(), "channel", rawData, PublishOptions{
 				HistorySize:    4,
 				HistoryTTL:     time.Second,
 				IdempotencyKey: "publish_with_history",
 			})
 			require.NoError(t, err)
-			pubs, _, err := b.History("channel", HistoryOptions{
+			pubs, _, err := b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 				},
@@ -416,13 +413,13 @@ func TestRedisBrokerPublishIdempotent(t *testing.T) {
 			require.Equal(t, 1, len(pubs))
 
 			// test publish with  history and same idempotency key.
-			res2, err := b.Publish("channel", rawData, PublishOptions{
+			res2, err := b.Publish(context.Background(), "channel", rawData, PublishOptions{
 				HistorySize:    4,
 				HistoryTTL:     time.Second,
 				IdempotencyKey: "publish_with_history",
 			})
 			require.NoError(t, err)
-			pubs, _, err = b.History("channel", HistoryOptions{
+			pubs, _, err = b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 				},
@@ -454,19 +451,19 @@ func TestRedisBrokerPublishSkipOldVersion(t *testing.T) {
 
 			channel := uuid.New().String()
 
-			_, err := b.Publish(channel, testPublicationData(), PublishOptions{
+			_, err := b.Publish(context.Background(), channel, testPublicationData(), PublishOptions{
 				HistorySize: 2,
 				HistoryTTL:  5 * time.Second,
 				Version:     1,
 			})
 			require.NoError(t, err)
-			_, err = b.Publish(channel, testPublicationData(), PublishOptions{
+			_, err = b.Publish(context.Background(), channel, testPublicationData(), PublishOptions{
 				HistorySize: 2,
 				HistoryTTL:  5 * time.Second,
 				Version:     1,
 			})
 			require.NoError(t, err)
-			pubs, _, err := b.History(channel, HistoryOptions{
+			pubs, _, err := b.History(context.Background(), channel, HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 				},
@@ -476,7 +473,7 @@ func TestRedisBrokerPublishSkipOldVersion(t *testing.T) {
 
 			channel2 := uuid.NewString()
 			// Test publish with history and with version and version epoch.
-			_, err = b.Publish(channel2, testPublicationData(), PublishOptions{
+			_, err = b.Publish(context.Background(), channel2, testPublicationData(), PublishOptions{
 				HistorySize:  2,
 				HistoryTTL:   5 * time.Second,
 				Version:      1,
@@ -484,14 +481,14 @@ func TestRedisBrokerPublishSkipOldVersion(t *testing.T) {
 			})
 			require.NoError(t, err)
 			// Publish with same version and epoch.
-			_, err = b.Publish(channel2, testPublicationData(), PublishOptions{
+			_, err = b.Publish(context.Background(), channel2, testPublicationData(), PublishOptions{
 				HistorySize:  2,
 				HistoryTTL:   5 * time.Second,
 				Version:      1,
 				VersionEpoch: "xyz",
 			})
 			require.NoError(t, err)
-			pubs, _, err = b.History(channel2, HistoryOptions{
+			pubs, _, err = b.History(context.Background(), channel2, HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 				},
@@ -499,14 +496,14 @@ func TestRedisBrokerPublishSkipOldVersion(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, len(pubs))
 			// Publish with same version and different epoch.
-			_, err = b.Publish(channel2, testPublicationData(), PublishOptions{
+			_, err = b.Publish(context.Background(), channel2, testPublicationData(), PublishOptions{
 				HistorySize:  2,
 				HistoryTTL:   time.Second,
 				Version:      1,
 				VersionEpoch: "aaa",
 			})
 			require.NoError(t, err)
-			pubs, _, err = b.History(channel2, HistoryOptions{
+			pubs, _, err = b.History(context.Background(), channel2, HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 				},
@@ -528,7 +525,7 @@ func TestRedisCurrentPosition(t *testing.T) {
 
 			channel := "test-current-position"
 
-			_, streamTop, err := b.History(channel, HistoryOptions{
+			_, streamTop, err := b.History(context.Background(), channel, HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: 0,
 				},
@@ -537,10 +534,10 @@ func TestRedisCurrentPosition(t *testing.T) {
 			require.Equal(t, uint64(0), streamTop.Offset)
 
 			rawData := []byte("{}")
-			_, err = b.Publish(channel, rawData, PublishOptions{HistorySize: 10, HistoryTTL: 2 * time.Second})
+			_, err = b.Publish(context.Background(), channel, rawData, PublishOptions{HistorySize: 10, HistoryTTL: 2 * time.Second})
 			require.NoError(t, err)
 
-			_, streamTop, err = b.History(channel, HistoryOptions{
+			_, streamTop, err = b.History(context.Background(), channel, HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: 0,
 				},
@@ -563,11 +560,11 @@ func TestRedisBrokerRecover(t *testing.T) {
 			rawData := []byte("{}")
 
 			for i := 0; i < 5; i++ {
-				_, err := b.Publish("channel", rawData, PublishOptions{HistorySize: 10, HistoryTTL: 2 * time.Second})
+				_, err := b.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 10, HistoryTTL: 2 * time.Second})
 				require.NoError(t, err)
 			}
 
-			_, streamTop, err := b.History("channel", HistoryOptions{
+			_, streamTop, err := b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: 0,
 					Since: nil,
@@ -575,7 +572,7 @@ func TestRedisBrokerRecover(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			pubs, _, err := b.History("channel", HistoryOptions{
+			pubs, _, err := b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 					Since: &StreamPosition{Offset: 2, Epoch: streamTop.Epoch},
@@ -588,11 +585,11 @@ func TestRedisBrokerRecover(t *testing.T) {
 			require.Equal(t, uint64(5), pubs[2].Offset)
 
 			for i := 0; i < 10; i++ {
-				_, err := b.Publish("channel", rawData, PublishOptions{HistorySize: 10, HistoryTTL: 2 * time.Second})
+				_, err := b.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 10, HistoryTTL: 2 * time.Second})
 				require.NoError(t, err)
 			}
 
-			pubs, _, err = b.History("channel", HistoryOptions{
+			pubs, _, err = b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 					Since: &StreamPosition{Offset: 0, Epoch: streamTop.Epoch},
@@ -601,7 +598,7 @@ func TestRedisBrokerRecover(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 10, len(pubs))
 
-			pubs, _, err = b.History("channel", HistoryOptions{
+			pubs, _, err = b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 					Since: &StreamPosition{Offset: 100, Epoch: streamTop.Epoch},
@@ -610,8 +607,8 @@ func TestRedisBrokerRecover(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 0, len(pubs))
 
-			require.NoError(t, b.RemoveHistory("channel"))
-			pubs, _, err = b.History("channel", HistoryOptions{
+			require.NoError(t, b.RemoveHistory(context.Background(), "channel"))
+			pubs, _, err = b.History(context.Background(), "channel", HistoryOptions{
 				Filter: HistoryFilter{
 					Limit: -1,
 					Since: &StreamPosition{Offset: 2, Epoch: streamTop.Epoch},
@@ -902,25 +899,17 @@ func TestRedisBrokerHandlePubSubMessage(t *testing.T) {
 			}
 			data, err = info.MarshalCF()
 			require.NoError(t, err)
-			var joinHandlerCalled bool
-			err = b.handleRedisClientMessage(isCluster, &testBrokerEventHandler{HandleJoinFunc: func(ch string, info *ClientInfo) error {
-				joinHandlerCalled = true
-				require.Equal(t, "test", ch)
-				require.Equal(t, "12", info.UserID)
+			// Join/leave of the old format (before the presence manager published
+			// them) are recognized and ignored.
+			joinTypePrefix, leaveTypePrefix := []byte("__j__"), []byte("__l__")
+			var calls int
+			h := &testBrokerEventHandler{HandlePublicationFunc: func(string, *Publication, StreamPosition, bool, *Publication) error {
+				calls++
 				return nil
-			}}, b.messageChannelID(b.shards[0].shard, "test"), append(joinTypePrefix, data...))
-			require.NoError(t, err)
-			require.True(t, joinHandlerCalled)
-
-			var leaveHandlerCalled bool
-			err = b.handleRedisClientMessage(isCluster, &testBrokerEventHandler{HandleLeaveFunc: func(ch string, info *ClientInfo) error {
-				leaveHandlerCalled = true
-				require.Equal(t, "test", ch)
-				require.Equal(t, "12", info.UserID)
-				return nil
-			}}, b.messageChannelID(b.shards[0].shard, "test"), append(leaveTypePrefix, data...))
-			require.NoError(t, err)
-			require.True(t, leaveHandlerCalled)
+			}}
+			require.NoError(t, b.handleRedisClientMessage(isCluster, h, b.messageChannelID(b.shards[0].shard, "test"), append(joinTypePrefix, data...)))
+			require.NoError(t, b.handleRedisClientMessage(isCluster, h, b.messageChannelID(b.shards[0].shard, "test"), append(leaveTypePrefix, data...)))
+			require.Zero(t, calls)
 		})
 	}
 }
@@ -1149,11 +1138,7 @@ func TestRedisPubSubTwoNodes(t *testing.T) {
 
 			msgNum := 10
 			var numPublications int64
-			var numJoins int64
-			var numLeaves int64
 			pubCh := make(chan struct{})
-			joinCh := make(chan struct{})
-			leaveCh := make(chan struct{})
 			brokerEventHandler := &testBrokerEventHandler{
 				HandleControlFunc: func(bytes []byte) error {
 					return nil
@@ -1165,23 +1150,9 @@ func TestRedisPubSubTwoNodes(t *testing.T) {
 					}
 					return nil
 				},
-				HandleJoinFunc: func(ch string, info *ClientInfo) error {
-					c := atomic.AddInt64(&numJoins, 1)
-					if c == int64(msgNum) {
-						close(joinCh)
-					}
-					return nil
-				},
-				HandleLeaveFunc: func(ch string, info *ClientInfo) error {
-					c := atomic.AddInt64(&numLeaves, 1)
-					if c == int64(msgNum) {
-						close(leaveCh)
-					}
-					return nil
-				},
 			}
 			_ = b1.RegisterControlEventHandler(brokerEventHandler)
-			_ = b1.RegisterBrokerEventHandler(brokerEventHandler)
+			_ = b1.RegisterEventHandler(brokerEventHandler)
 
 			for i := 0; i < msgNum; i++ {
 				require.NoError(t, b1.Subscribe("test"+strconv.Itoa(i)))
@@ -1203,26 +1174,12 @@ func TestRedisPubSubTwoNodes(t *testing.T) {
 			for i := 0; i < msgNum; i++ {
 				_, err = node2.Publish("test"+strconv.Itoa(i), []byte("123"))
 				require.NoError(t, err)
-				err = b2.PublishJoin("test"+strconv.Itoa(i), &ClientInfo{})
-				require.NoError(t, err)
-				err = b2.PublishLeave("test"+strconv.Itoa(i), &ClientInfo{})
-				require.NoError(t, err)
 			}
 
 			select {
 			case <-pubCh:
 			case <-time.After(time.Second):
 				require.Fail(t, "timeout waiting for PUB/SUB message")
-			}
-			select {
-			case <-joinCh:
-			case <-time.After(time.Second):
-				require.Fail(t, "timeout waiting for PUB/SUB join message")
-			}
-			select {
-			case <-leaveCh:
-			case <-time.After(time.Second):
-				require.Fail(t, "timeout waiting for PUB/SUB leave message")
 			}
 		})
 	}
@@ -1286,7 +1243,7 @@ func TestRedisPubSubTwoNodesWithDelta(t *testing.T) {
 				},
 			}
 			_ = b1.RegisterControlEventHandler(brokerEventHandler)
-			_ = b1.RegisterBrokerEventHandler(brokerEventHandler)
+			_ = b1.RegisterEventHandler(brokerEventHandler)
 
 			require.NoError(t, b1.Subscribe(ch))
 
@@ -1357,11 +1314,7 @@ func TestRedisClusterShardedPubSub(t *testing.T) {
 
 	msgNum := 50
 	var numPublications int64
-	var numJoins int64
-	var numLeaves int64
 	pubCh := make(chan struct{})
-	joinCh := make(chan struct{})
-	leaveCh := make(chan struct{})
 	brokerEventHandler := &testBrokerEventHandler{
 		HandleControlFunc: func(bytes []byte) error {
 			return nil
@@ -1373,23 +1326,9 @@ func TestRedisClusterShardedPubSub(t *testing.T) {
 			}
 			return nil
 		},
-		HandleJoinFunc: func(ch string, info *ClientInfo) error {
-			c := atomic.AddInt64(&numJoins, 1)
-			if c == int64(msgNum) {
-				close(joinCh)
-			}
-			return nil
-		},
-		HandleLeaveFunc: func(ch string, info *ClientInfo) error {
-			c := atomic.AddInt64(&numLeaves, 1)
-			if c == int64(msgNum) {
-				close(leaveCh)
-			}
-			return nil
-		},
 	}
 	_ = b1.RegisterControlEventHandler(brokerEventHandler)
-	_ = b1.RegisterBrokerEventHandler(brokerEventHandler)
+	_ = b1.RegisterEventHandler(brokerEventHandler)
 
 	for i := 0; i < msgNum; i++ {
 		require.NoError(t, b1.Subscribe("test"+strconv.Itoa(i)))
@@ -1413,26 +1352,12 @@ func TestRedisClusterShardedPubSub(t *testing.T) {
 	for i := 0; i < msgNum; i++ {
 		_, err = node2.Publish("test"+strconv.Itoa(i), []byte("123"))
 		require.NoError(t, err)
-		err = b2.PublishJoin("test"+strconv.Itoa(i), &ClientInfo{})
-		require.NoError(t, err)
-		err = b2.PublishLeave("test"+strconv.Itoa(i), &ClientInfo{})
-		require.NoError(t, err)
 	}
 
 	select {
 	case <-pubCh:
 	case <-time.After(time.Second):
 		require.Fail(t, "timeout waiting for PUB/SUB message")
-	}
-	select {
-	case <-joinCh:
-	case <-time.After(time.Second):
-		require.Fail(t, "timeout waiting for PUB/SUB join message")
-	}
-	select {
-	case <-leaveCh:
-	case <-time.After(time.Second):
-		require.Fail(t, "timeout waiting for PUB/SUB leave message")
 	}
 }
 
@@ -1591,7 +1516,7 @@ func BenchmarkRedisPublish_1Ch(b *testing.B) {
 			b.ResetTimer()
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
-					_, err := broker.Publish("channel", rawData, PublishOptions{})
+					_, err := broker.Publish(context.Background(), "channel", rawData, PublishOptions{})
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -1618,7 +1543,7 @@ func BenchmarkRedisPublish_ManyCh(b *testing.B) {
 				for pb.Next() {
 					jj := atomic.AddInt32(&j, 1)
 					channel := "channel" + strconv.Itoa(int(jj)%benchmarkNumDifferentChannels)
-					_, err := broker.Publish(channel, rawData, PublishOptions{})
+					_, err := broker.Publish(context.Background(), channel, rawData, PublishOptions{})
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -1642,7 +1567,7 @@ func BenchmarkRedisPublish_History_1Ch(b *testing.B) {
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
 					var err error
-					res, err := broker.Publish("channel", rawData, chOpts)
+					res, err := broker.Publish(context.Background(), "channel", rawData, chOpts)
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -1672,7 +1597,7 @@ func BenchmarkRedisPub_History_ManyCh(b *testing.B) {
 					jj := atomic.AddInt32(&j, 1)
 					channel := "channel" + strconv.Itoa(int(jj)%benchmarkNumDifferentChannels)
 					var err error
-					res, err := broker.Publish(channel, rawData, chOpts)
+					res, err := broker.Publish(context.Background(), channel, rawData, chOpts)
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -1717,7 +1642,7 @@ func BenchmarkRedisHistory_1Ch(b *testing.B) {
 			defer stopRedisBroker(broker)
 			rawData := []byte("{}")
 			for i := 0; i < 4; i++ {
-				_, err := broker.Publish("channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: 300 * time.Second})
+				_, err := broker.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: 4, HistoryTTL: 300 * time.Second})
 				require.NoError(b, err)
 			}
 			b.SetParallelism(getBenchParallelism())
@@ -1746,14 +1671,14 @@ func BenchmarkRedisRecover_1Ch(b *testing.B) {
 			numMessages := 10
 			numMissing := 10
 			for i := 1; i <= numMessages; i++ {
-				_, err := broker.Publish("channel", rawData, PublishOptions{HistorySize: numMessages, HistoryTTL: 300 * time.Second})
+				_, err := broker.Publish(context.Background(), "channel", rawData, PublishOptions{HistorySize: numMessages, HistoryTTL: 300 * time.Second})
 				require.NoError(b, err)
 			}
 			b.SetParallelism(getBenchParallelism())
 			b.ResetTimer()
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
-					pubs, _, err := broker.History("channel", HistoryOptions{
+					pubs, _, err := broker.History(context.Background(), "channel", HistoryOptions{
 						Filter: HistoryFilter{
 							Limit: -1,
 							Since: &StreamPosition{Offset: uint64(numMessages - numMissing), Epoch: ""},
@@ -1801,7 +1726,7 @@ func testRedisClientSubscribeRecover(t *testing.T, tt historyRedisTest, rt recov
 
 	time.Sleep(time.Duration(rt.Sleep) * time.Second)
 
-	_, streamTop, err := node.broker.History(channel, HistoryOptions{
+	_, streamTop, err := node.broker.History(context.Background(), channel, HistoryOptions{
 		Filter: HistoryFilter{
 			Limit: 0,
 			Since: nil,
@@ -1866,6 +1791,7 @@ func TestRedisHistoryReversedNoMetaYet(t *testing.T) {
 			defer func() { _ = node.Shutdown(context.Background()) }()
 			defer stopRedisBroker(broker)
 			pubs, sp, err := broker.History(
+				context.Background(),
 				randString(10),
 				HistoryOptions{
 					Filter:  HistoryFilter{Limit: 10, Reverse: true},
@@ -1877,6 +1803,7 @@ func TestRedisHistoryReversedNoMetaYet(t *testing.T) {
 			require.Len(t, pubs, 0)
 
 			pubs, sp, err = broker.History(
+				context.Background(),
 				randString(10),
 				HistoryOptions{
 					Filter:  HistoryFilter{Limit: -1, Reverse: true},
@@ -1978,7 +1905,7 @@ func BenchmarkPubSubThroughput(b *testing.B) {
 				},
 			}
 			_ = b1.RegisterControlEventHandler(brokerEventHandler)
-			_ = b1.RegisterBrokerEventHandler(brokerEventHandler)
+			_ = b1.RegisterEventHandler(brokerEventHandler)
 
 			for i := 0; i < numChannels; i++ {
 				require.NoError(b, b1.Subscribe("test"+strconv.Itoa(i)))
@@ -2183,7 +2110,7 @@ func TestRedisMemoryUsage(t *testing.T) {
 			rawData := []byte(randString(messageSizeBytes))
 			for i := 0; i < numStreams; i++ {
 				for j := 0; j < numMessagesInStream; j++ {
-					_, err := broker.Publish("channel"+strconv.Itoa(i), rawData, PublishOptions{
+					_, err := broker.Publish(context.Background(), "channel"+strconv.Itoa(i), rawData, PublishOptions{
 						HistorySize: numMessagesInStream,
 						HistoryTTL:  100 * time.Second,
 					})
@@ -2633,11 +2560,9 @@ func TestRedisBroker_UsePrecomputedPartitionTags_ClusterE2E(t *testing.T) {
 			}
 			return nil
 		},
-		HandleJoinFunc:  func(string, *ClientInfo) error { return nil },
-		HandleLeaveFunc: func(string, *ClientInfo) error { return nil },
 	}
 	require.NoError(t, b1.RegisterControlEventHandler(brokerEventHandler))
-	require.NoError(t, b1.RegisterBrokerEventHandler(brokerEventHandler))
+	require.NoError(t, b1.RegisterEventHandler(brokerEventHandler))
 
 	for i := 0; i < msgNum; i++ {
 		require.NoError(t, b1.Subscribe("ch_precomputed_"+strconv.Itoa(i)))
@@ -2814,15 +2739,9 @@ func TestRedisClusterMultipleChannelsTwoNodes(t *testing.T) {
 			}
 			return nil
 		},
-		HandleJoinFunc: func(ch string, info *ClientInfo) error {
-			return nil
-		},
-		HandleLeaveFunc: func(ch string, info *ClientInfo) error {
-			return nil
-		},
 	}
 	_ = b1.RegisterControlEventHandler(brokerEventHandler)
-	_ = b1.RegisterBrokerEventHandler(brokerEventHandler)
+	_ = b1.RegisterEventHandler(brokerEventHandler)
 
 	// Subscribe to all channels on node1
 	for i := 0; i < numChannels; i++ {
@@ -3091,7 +3010,7 @@ func TestRedisBrokerHistoryEmptyChannel(t *testing.T) {
 	defer func() { _ = node.Shutdown(context.Background()) }()
 
 	channel := "empty-history-" + randString(4)
-	pubs, sp, err := broker.History(channel, HistoryOptions{
+	pubs, sp, err := broker.History(context.Background(), channel, HistoryOptions{
 		Filter:  HistoryFilter{Limit: -1},
 		MetaTTL: 5 * time.Minute,
 	})
@@ -3129,7 +3048,7 @@ func TestRedisBrokerIdempotentPublishDuringSlotMigration(t *testing.T) {
 	require.NoError(t, err)
 	var mu sync.Mutex
 	var got []string
-	require.NoError(t, b.RegisterBrokerEventHandler(&testBrokerEventHandler{
+	require.NoError(t, b.RegisterEventHandler(&testBrokerEventHandler{
 		HandlePublicationFunc: func(ch string, pub *Publication, _ StreamPosition, _ bool, _ *Publication) error {
 			mu.Lock()
 			got = append(got, string(pub.Data))
@@ -3154,7 +3073,7 @@ func TestRedisBrokerIdempotentPublishDuringSlotMigration(t *testing.T) {
 		return slices.DeleteFunc(slices.Clone(got), func(data string) bool { return data == "probe" })
 	}
 	require.Eventually(t, func() bool {
-		_, err := b.Publish("idem", []byte("probe"), PublishOptions{})
+		_, err := b.Publish(context.Background(), "idem", []byte("probe"), PublishOptions{})
 		require.NoError(t, err)
 		mu.Lock()
 		defer mu.Unlock()
@@ -3202,14 +3121,14 @@ func TestRedisBrokerIdempotentPublishDuringSlotMigration(t *testing.T) {
 	defer stable()
 
 	opts := PublishOptions{IdempotencyKey: "key"}
-	_, err = b.Publish("idem", []byte("during"), opts)
+	_, err = b.Publish(context.Background(), "idem", []byte("during"), opts)
 	require.Error(t, err, "a publication during the migration must fail rather than be lost")
 	require.Contains(t, err.Error(), "TRYAGAIN")
 
 	// Nothing ran, so nothing was remembered: once the slot is stable the
 	// same idempotency key publishes.
 	stable()
-	res, err := b.Publish("idem", []byte("after"), opts)
+	res, err := b.Publish(context.Background(), "idem", []byte("after"), opts)
 	require.NoError(t, err)
 	require.False(t, res.Suppressed, "the failed publication must not have been remembered")
 	require.Eventually(t, func() bool { return len(received()) > 0 }, 5*time.Second, 10*time.Millisecond)
@@ -3239,18 +3158,30 @@ func TestRedisRejectsChannelStartingWithBrace(t *testing.T) {
 	const ch = "}x"
 	history := PublishOptions{HistorySize: 10, HistoryTTL: time.Minute}
 	calls := map[string]func() error{
-		"Publish":         func() error { _, err := b.Publish(ch, []byte("{}"), PublishOptions{}); return err },
-		"Publish history": func() error { _, err := b.Publish(ch, []byte("{}"), history); return err },
-		"PublishJoin":     func() error { return b.PublishJoin(ch, &ClientInfo{}) },
-		"PublishLeave":    func() error { return b.PublishLeave(ch, &ClientInfo{}) },
+		"Publish": func() error {
+			_, err := b.Publish(context.Background(), ch, []byte("{}"), PublishOptions{})
+			return err
+		},
+		"Publish history": func() error { _, err := b.Publish(context.Background(), ch, []byte("{}"), history); return err },
 		"Subscribe":       func() error { return b.Subscribe(ch) },
 		"Subscribe many":  func() error { return b.Subscribe("fine", ch) },
-		"History":         func() error { _, _, err := b.History(ch, HistoryOptions{}); return err },
-		"RemoveHistory":   func() error { return b.RemoveHistory(ch) },
-		"AddPresence":     func() error { return pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}) },
-		"RemovePresence":  func() error { return pm.RemovePresence(ch, "uid", "") },
-		"Presence":        func() error { _, err := pm.Presence(ch); return err },
-		"PresenceStats":   func() error { _, err := pm.PresenceStats(ch); return err },
+		"History":         func() error { _, _, err := b.History(context.Background(), ch, HistoryOptions{}); return err },
+		"RemoveHistory":   func() error { return b.RemoveHistory(context.Background(), ch) },
+		"AddPresence": func() error {
+			_, err := pm.AddPresence(context.Background(), ch, &ClientInfo{ClientID: "uid"}, AddPresenceOptions{EmitJoin: true})
+			return err
+		},
+		"AddPresence join only": func() error {
+			_, err := pm.AddPresence(context.Background(), ch, &ClientInfo{ClientID: "uid"}, AddPresenceOptions{EmitJoin: true, SkipStore: true})
+			return err
+		},
+		"RemovePresence": func() error {
+			_, err := pm.RemovePresence(context.Background(), ch, &ClientInfo{ClientID: "uid"}, RemovePresenceOptions{EmitLeave: true})
+			return err
+		},
+		"PresenceSubscribe": func() error { return pm.Subscribe(ch) },
+		"Presence":          func() error { _, err := presenceAll(pm, ch); return err },
+		"PresenceStats":     func() error { _, err := pm.PresenceStats(context.Background(), ch); return err },
 	}
 	for name, call := range calls {
 		err := call()
@@ -3270,9 +3201,9 @@ func TestRedisSingleChannelStartingWithBrace(t *testing.T) {
 	defer stopRedisBroker(b)
 
 	const ch = "}x"
-	res, err := b.Publish(ch, []byte("{}"), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
+	res, err := b.Publish(context.Background(), ch, []byte("{}"), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
 	require.NoError(t, err)
-	pubs, sp, err := b.History(ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
+	pubs, sp, err := b.History(context.Background(), ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
 	require.NoError(t, err)
 	require.Len(t, pubs, 1)
 	require.Equal(t, res.StreamPosition, sp)
@@ -3293,13 +3224,13 @@ func TestRedisShardedChannelStartingWithBrace(t *testing.T) {
 		Prefix: getUniquePrefix(), Shards: []*RedisShard{s}, NumShardedPubSubPartitions: 4,
 	})
 	require.NoError(t, err)
-	require.NoError(t, b.RegisterBrokerEventHandler(&testBrokerEventHandler{}))
+	require.NoError(t, b.RegisterEventHandler(&testBrokerEventHandler{}))
 	defer stopRedisBroker(b)
 
 	const ch = "}x"
-	res, err := b.Publish(ch, []byte("{}"), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
+	res, err := b.Publish(context.Background(), ch, []byte("{}"), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
 	require.NoError(t, err)
-	pubs, sp, err := b.History(ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
+	pubs, sp, err := b.History(context.Background(), ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
 	require.NoError(t, err)
 	require.Len(t, pubs, 1)
 	require.Equal(t, res.StreamPosition, sp)
@@ -3319,14 +3250,15 @@ func TestRedisClusterChannelWithBraceInside(t *testing.T) {
 	defer stopRedisPresenceManager(pm)
 
 	const ch = "a}b"
-	res, err := b.Publish(ch, []byte("{}"), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
+	res, err := b.Publish(context.Background(), ch, []byte("{}"), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
 	require.NoError(t, err)
-	pubs, sp, err := b.History(ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
+	pubs, sp, err := b.History(context.Background(), ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
 	require.NoError(t, err)
 	require.Len(t, pubs, 1)
 	require.Equal(t, res.StreamPosition, sp)
-	require.NoError(t, pm.AddPresence(ch, "uid", &ClientInfo{ClientID: "uid"}))
-	presence, err := pm.Presence(ch)
+	_, err = pm.AddPresence(context.Background(), ch, &ClientInfo{ClientID: "uid"}, AddPresenceOptions{})
+	require.NoError(t, err)
+	presence, err := presenceAll(pm, ch)
 	require.NoError(t, err)
 	require.Len(t, presence, 1)
 }

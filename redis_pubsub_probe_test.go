@@ -143,7 +143,7 @@ func newProbeTestSentinelBroker(tb testing.TB, probeInterval time.Duration, name
 		},
 	}
 	require.NoError(tb, b.RegisterControlEventHandler(handler))
-	require.NoError(tb, b.RegisterBrokerEventHandler(handler))
+	require.NoError(tb, b.RegisterEventHandler(handler))
 	return b, received, controlReceived
 }
 
@@ -175,7 +175,7 @@ func waitDelivery(tb testing.TB, b *RedisBroker, received chan string, channel s
 			time.Sleep(200 * time.Millisecond)
 			continue
 		}
-		_, err := b.Publish(channel, []byte("payload"), PublishOptions{})
+		_, err := b.Publish(context.Background(), channel, []byte("payload"), PublishOptions{})
 		if err != nil {
 			time.Sleep(200 * time.Millisecond)
 			continue
@@ -244,7 +244,7 @@ func TestRedisBrokerPubSubProbeRecoversDetachedReplica(t *testing.T) {
 	drainReceived(received)
 
 	// Starvation: publishes succeed, nothing arrives, no error anywhere.
-	_, err := b.Publish(channel, []byte("starved"), PublishOptions{})
+	_, err := b.Publish(context.Background(), channel, []byte("starved"), PublishOptions{})
 	require.NoError(t, err)
 	select {
 	case ch := <-received:
@@ -290,7 +290,7 @@ func TestRedisBrokerPubSubDisabledProbeStarves(t *testing.T) {
 
 	until := time.Now().Add(4 * time.Second)
 	for time.Now().Before(until) {
-		_, err := b.Publish(channel, []byte("starved"), PublishOptions{})
+		_, err := b.Publish(context.Background(), channel, []byte("starved"), PublishOptions{})
 		require.NoError(t, err, "publishes must keep succeeding — that is what makes this failure silent")
 		select {
 		case ch := <-received:
@@ -331,7 +331,7 @@ func TestRedisBrokerPubSubProbeIdleConnection(t *testing.T) {
 			return nil
 		},
 	}
-	require.NoError(t, b.RegisterBrokerEventHandler(handler))
+	require.NoError(t, b.RegisterEventHandler(handler))
 	channel := "probe-idle-ch"
 	require.NoError(t, b.Subscribe(channel))
 
@@ -378,7 +378,7 @@ func TestRedisBrokerPubSubProbeIdleConnection(t *testing.T) {
 	require.Equal(t, 0.0, probeTimeouts, "healthy idle connection must not fail liveness checks")
 
 	// And the connection still delivers real messages.
-	_, err = b.Publish(channel, []byte("after-idle"), PublishOptions{})
+	_, err = b.Publish(context.Background(), channel, []byte("after-idle"), PublishOptions{})
 	require.NoError(t, err)
 	select {
 	case <-received:
@@ -589,7 +589,7 @@ func TestRedisBrokerPubSubProbeShardedIdle(t *testing.T) {
 			return nil
 		},
 	}
-	require.NoError(t, b.RegisterBrokerEventHandler(handler))
+	require.NoError(t, b.RegisterEventHandler(handler))
 
 	// Observe every partition's shard channel: each partition loop must
 	// probe its own channel.
@@ -630,7 +630,7 @@ func TestRedisBrokerPubSubProbeShardedIdle(t *testing.T) {
 	// Real sharded delivery still works.
 	channel := "probe-sharded-ch"
 	require.NoError(t, b.Subscribe(channel))
-	_, err = b.Publish(channel, []byte("after-idle"), PublishOptions{})
+	_, err = b.Publish(context.Background(), channel, []byte("after-idle"), PublishOptions{})
 	require.NoError(t, err)
 	select {
 	case <-received:
@@ -757,7 +757,7 @@ func TestRedisBrokerPubSubRestartRestoresSharedPollKeyChannels(t *testing.T) {
 			return nil
 		},
 	}
-	require.NoError(t, b.RegisterBrokerEventHandler(handler))
+	require.NoError(t, b.RegisterEventHandler(handler))
 
 	// Subscribe a key channel through the real shared poll path.
 	channel := "sp-channel"
@@ -774,7 +774,7 @@ func TestRedisBrokerPubSubRestartRestoresSharedPollKeyChannels(t *testing.T) {
 		5*time.Second, 50*time.Millisecond, "key channel must be subscribed at Redis after subscribeToBrokerKeys")
 
 	// Sanity: key channel delivers.
-	_, err = b.Publish(keyChannel, []byte("v1"), PublishOptions{})
+	_, err = b.Publish(context.Background(), keyChannel, []byte("v1"), PublishOptions{})
 	require.NoError(t, err)
 	select {
 	case ch := <-received:
@@ -801,7 +801,7 @@ func TestRedisBrokerPubSubRestartRestoresSharedPollKeyChannels(t *testing.T) {
 	drainReceived(received)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		_, err = b.Publish(keyChannel, []byte("v2"), PublishOptions{})
+		_, err = b.Publish(context.Background(), keyChannel, []byte("v2"), PublishOptions{})
 		require.NoError(t, err)
 		select {
 		case ch := <-received:
@@ -919,7 +919,7 @@ func TestRedisBrokersResubscribeOnlyRoutedChannels(t *testing.T) {
 		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) { cb(SubscribeReply{}, nil) })
 	})
 	require.NoError(t, node.Run())
-	require.NoError(t, b2.RegisterBrokerEventHandler(node))
+	require.NoError(t, b2.RegisterEventHandler(node))
 	addCleanup(t, func() {
 		_ = node.Shutdown(context.Background())
 		stopRedisBroker(b1)

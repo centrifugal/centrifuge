@@ -3,6 +3,11 @@
 -- KEYS[2] - presence hash key
 -- KEYS[3] - per-user zset key
 -- KEYS[4] - per-user hash key
+-- KEYS[5] - join/leave mark key: a set of client IDs (zset mode), a zset of
+--           client ID -> expire at (hash field TTL mode). Used with the sweep.
+-- KEYS[6] - sweep index key (zset of channels). Used with the sweep.
+-- KEYS[7] - order key: zset of client ID -> join time (Unix ms). Written in
+--           channels with ordered presence (zset mode with the sweep only).
 -- ARGV[1] - key expire seconds
 -- ARGV[2] - expire at for set member
 -- ARGV[3] - client ID
@@ -10,21 +15,88 @@
 -- ARGV[5] - user ID
 -- ARGV[6] - enable user mapping "0" or "1"
 -- ARGV[7] - use hash field TTL "0" or "1"
+-- ARGV[8] - emit join "0" or "1"
+-- ARGV[9] - PUB/SUB channel for join
+-- ARGV[10] - publish command: "publish" or "spublish"
+-- ARGV[11] - sweep "0" or "1": the sweep removes expired entries and
+--            publishes the leaves of marked ones (the index shares the slot)
+-- ARGV[12] - channel (sweep index member)
+-- ARGV[13] - expire seconds of the keys with the sweep: longer than the
+--            entries' TTL, so the sweep sees the last entry expire
+-- ARGV[14] - expire seconds of what only the sweep removes (mark key, sweep
+--            index, marked fields in hash field TTL mode): long, the sweep
+--            renews it on each visit; it runs out when no node sweeps
+-- ARGV[15] - ordered presence "0" or "1"
+-- Returns {joined, join time}: joined is 1 if join was published, 0
+-- otherwise; the join time (Unix ms) is 0 when the channel is not ordered.
 
--- Check if client ID is new.
-local isNewClient = false
-if ARGV[6] ~= '0' then
-    isNewClient = redis.call("hexists", KEYS[2], ARGV[3]) == 0
+local sweep = ARGV[11] ~= '0'
+local marked = sweep and ARGV[8] ~= '0'
+local keyExpire = ARGV[1]
+if sweep then
+    keyExpire = ARGV[13]
 end
 
--- Add per-client presence.
-redis.call("hset", KEYS[2], ARGV[3], ARGV[4])
-redis.call("expire", KEYS[2], ARGV[1])
+-- Add per-client presence. HSET returns 1 when it created the field: the
+-- client is new (in hash field TTL mode also when its field had expired).
+local isNewClient = redis.call("hset", KEYS[2], ARGV[3], ARGV[4]) == 1
+redis.call("expire", KEYS[2], keyExpire)
 if ARGV[7] == '0' then
     redis.call("zadd", KEYS[1], ARGV[2], ARGV[3])
-    redis.call("expire", KEYS[1], ARGV[1])
+    redis.call("expire", KEYS[1], keyExpire)
+    -- The sweep deletes the mark key with the channel's last entry; its long
+    -- expiry (renewed by the sweep) only drops it once no node sweeps.
+    if marked and isNewClient then
+        redis.call("sadd", KEYS[5], ARGV[3])
+        redis.call("expire", KEYS[5], ARGV[14])
+    end
+elseif marked then
+    -- A marked entry gets the long field TTL, not the entry's: Redis must
+    -- not drop it (and its info) before the sweep publishes its leave. Its
+    -- expiry is in the mark zset; the field TTL only drops it once no node
+    -- sweeps (or the mark zset is gone). HSET cleared the field's TTL.
+    redis.call("hexpire", KEYS[2], ARGV[14], "FIELDS", "1", ARGV[3])
+    redis.call("zadd", KEYS[5], ARGV[2], ARGV[3])
+    if isNewClient then
+        redis.call("expire", KEYS[5], ARGV[14])
+    end
 else
     redis.call("hexpire", KEYS[2], ARGV[1], "FIELDS", "1", ARGV[3])
+end
+
+-- The sweep index: the channel is due no later than this entry expires. The
+-- score only moves earlier here, and only for a new entry: a touch moves an
+-- entry's expiry later, so the channel is indexed early enough already (the
+-- sweep rescores). In hash field TTL mode Redis expires entries without a mark.
+if sweep and isNewClient and (ARGV[7] == '0' or marked) then
+    local due = redis.call("zscore", KEYS[6], ARGV[12])
+    if not due or tonumber(due) > tonumber(ARGV[2]) then
+        redis.call("zadd", KEYS[6], ARGV[2], ARGV[12])
+        redis.call("expire", KEYS[6], ARGV[14])
+    end
+end
+
+-- Ordered presence: the join time is set when the entry is created, and kept
+-- by later adds. A created entry always gets a new one (overwriting: a score
+-- may be left by keys which expired as a whole). Another add sets it only if
+-- missing (ordering was turned on after the entry was created): a refresh
+-- costs one ZSCORE.
+local joinedAt = 0
+if ARGV[15] == '1' then
+    local score = false
+    if not isNewClient then
+        score = redis.call("zscore", KEYS[7], ARGV[3])
+    end
+    if score then
+        joinedAt = tonumber(score)
+    else
+        local t = redis.call("time")
+        joinedAt = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+        redis.call("zadd", KEYS[7], joinedAt, ARGV[3])
+        -- Only the sweep and removals take members out: the long expiry of
+        -- what only the sweep removes, renewed by sweep visits.
+        redis.call("expire", KEYS[7], ARGV[14])
+    end
 end
 
 -- Add per-user information.
@@ -32,11 +104,17 @@ if ARGV[6] ~= '0' then
     if isNewClient then
         redis.call("hincrby", KEYS[4], ARGV[5], 1)
     end
-    redis.call("expire", KEYS[4], ARGV[1])
+    redis.call("expire", KEYS[4], keyExpire)
     if ARGV[7] == '0' then
         redis.call("zadd", KEYS[3], ARGV[2], ARGV[5])
-        redis.call("expire", KEYS[3], ARGV[1])
+        redis.call("expire", KEYS[3], keyExpire)
     else
         redis.call("hexpire", KEYS[4], ARGV[1], "FIELDS", "1", ARGV[5])
     end
 end
+
+if ARGV[8] ~= '0' and isNewClient then
+    redis.call(ARGV[10], ARGV[9], "j" .. ARGV[4])
+    return {1, joinedAt}
+end
+return {0, joinedAt}

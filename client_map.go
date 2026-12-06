@@ -1628,15 +1628,16 @@ func (c *Client) buildMapChannelFlags(deltaEnabled bool, delta string, isPresenc
 
 // setupMapPresenceAndJoin handles presence and join event setup for map subscriptions.
 func (c *Client) setupMapPresenceAndJoin(channel string, opts SubscribeOptions) {
-	// Add presence if enabled (uses MapBroker for map channels).
-	if opts.EmitPresence {
-		info := &ClientInfo{
-			ClientID: c.uid,
-			UserID:   c.user,
-			ConnInfo: c.info,
-			ChanInfo: opts.ChannelInfo,
-		}
-		if err := c.node.addPresence(channel, c.uid, info); err != nil {
+	info := &ClientInfo{
+		ClientID: c.uid,
+		UserID:   c.user,
+		ConnInfo: c.info,
+		ChanInfo: opts.ChannelInfo,
+	}
+	// Add presence if enabled. With join/leave it is added below, together
+	// with the join.
+	if opts.EmitPresence && !opts.EmitJoinLeave {
+		if err := c.node.addPresence(channel, info, AddPresenceOptions{}); err != nil {
 			c.node.logger.log(newErrorLogEntry(err, "error adding client presence", map[string]any{
 				"channel": channel, "user": c.user, "client": c.uid,
 			}))
@@ -1645,12 +1646,6 @@ func (c *Client) setupMapPresenceAndJoin(channel string, opts SubscribeOptions) 
 
 	// Add map client presence if channel is configured.
 	if opts.MapClientPresenceChannel != "" {
-		info := &ClientInfo{
-			ClientID: c.uid,
-			UserID:   c.user,
-			ConnInfo: c.info,
-			ChanInfo: opts.ChannelInfo,
-		}
 		if err := c.addMapClientPresence(opts.MapClientPresenceChannel, info); err != nil {
 			c.node.logger.log(newErrorLogEntry(err, "error adding map client presence", map[string]any{
 				"channel": channel, "user": c.user, "client": c.uid,
@@ -1667,19 +1662,18 @@ func (c *Client) setupMapPresenceAndJoin(channel string, opts SubscribeOptions) 
 		}
 	}
 
-	// Emit join event if enabled. Synchronous (NOT `go`) so publishJoin
-	// reaches the broker before this function returns. If we spawned a
-	// goroutine, a quick disconnect's synchronous publishLeave could win
-	// the race to the broker — observers would see [leave, join] on the
-	// wire, corrupting any membership state derived from join/leave events.
+	// Emit join event if enabled, with the presence add if presence is on.
+	// Synchronous (NOT `go`) so the join reaches the presence manager before
+	// this function returns. If we spawned a goroutine, a quick disconnect's
+	// synchronous leave could win the race — observers would see [leave, join]
+	// on the wire, corrupting any membership state derived from join/leave
+	// events.
 	if opts.EmitJoinLeave {
-		info := &ClientInfo{
-			ClientID: c.uid,
-			UserID:   c.user,
-			ConnInfo: c.info,
-			ChanInfo: opts.ChannelInfo,
+		if err := c.node.addPresence(channel, info, AddPresenceOptions{EmitJoin: true, SkipStore: !opts.EmitPresence}); err != nil && opts.EmitPresence {
+			c.node.logger.log(newErrorLogEntry(err, "error adding client presence", map[string]any{
+				"channel": channel, "user": c.user, "client": c.uid,
+			}))
 		}
-		_ = c.node.publishJoin(channel, info)
 	}
 }
 
@@ -2035,12 +2029,8 @@ func (c *Client) updateMapPresence(info *ClientInfo, ctx ChannelContext) error {
 // Called on explicit unsubscribe or disconnect. Only removes client presence,
 // user presence entries expire via TTL (acts as debounce for quick reconnects).
 func (c *Client) removeMapPresence(channel string, ctx ChannelContext) error {
-	// Remove from :presence if EmitPresence is enabled.
-	if channelHasFlag(ctx.flags, flagEmitPresence) {
-		if err := c.node.removePresence(channel, c.uid, c.user); err != nil {
-			c.node.logger.log(newErrorLogEntry(err, "error removing channel presence", map[string]any{"channel": channel, "user": c.user, "client": c.uid, "error": err.Error()}))
-		}
-	}
+	// Node presence (EmitPresence) and the leave are removed by the caller,
+	// see removePresenceAndLeave.
 
 	// Remove client presence if channel is configured.
 	// Stream options (StreamSize/TTL/MetaTTL) use defaults from GetMapChannelOptions.

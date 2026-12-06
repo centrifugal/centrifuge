@@ -109,10 +109,9 @@ func main() {
 	}
 	node.SetPresenceManager(presenceManager)
 
-	// If you don't need presence then you can go without Redis.
-	// Just remove RedisPresenceManager initialization above and uncomment
-	// the following line of code:
-	// node.SetPresenceManager(nil)
+	// RedisPresenceManager also delivers join/leave messages to all nodes.
+	// Without Redis, use natsbroker.NewPresenceManager instead: presence is
+	// then kept per node, join/leave go over Nats.
 
 	if err := node.Run(); err != nil {
 		log.Fatal(err)

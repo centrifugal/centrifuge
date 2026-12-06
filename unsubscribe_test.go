@@ -211,8 +211,8 @@ type epochChangingHistoryBroker struct {
 	release chan struct{}
 }
 
-func (b *epochChangingHistoryBroker) History(ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
-	pubs, sp, err := b.MemoryBroker.History(ch, opts)
+func (b *epochChangingHistoryBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
+	pubs, sp, err := b.MemoryBroker.History(ctx, ch, opts)
 	if b.armed.CompareAndSwap(true, false) {
 		close(b.entered)
 		<-b.release
@@ -267,12 +267,12 @@ type holdRemovePresenceManager struct {
 	release chan struct{}
 }
 
-func (p *holdRemovePresenceManager) RemovePresence(ch, clientID, userID string) error {
+func (p *holdRemovePresenceManager) RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
 	if p.once.CompareAndSwap(false, true) {
 		close(p.entered)
 		<-p.release
 	}
-	return p.PresenceManager.RemovePresence(ch, clientID, userID)
+	return p.PresenceManager.RemovePresence(ctx, ch, info, opts)
 }
 
 // With per-channel batching, a publication broadcast while an unsubscribe is

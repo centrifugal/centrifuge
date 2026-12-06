@@ -1229,7 +1229,7 @@ func (m *SharedPollManager) publish(ctx context.Context, channel string, key str
 	if opts.PublishEnabled {
 		broker := m.node.getBroker(channel)
 		keyCh := sharedPollKeyChannel(channel, key)
-		_, err := broker.Publish(keyCh, data, PublishOptions{Key: key, Version: version, Epoch: epoch})
+		_, err := broker.Publish(context.Background(), keyCh, data, PublishOptions{Key: key, Version: version, Epoch: epoch})
 		return err
 	}
 	// Local-only mode: apply directly. Only this node's subscribers see it.

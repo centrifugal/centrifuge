@@ -72,20 +72,23 @@ func (t *loopUniTransport) Close(Disconnect) error {
 	return nil
 }
 
-// heldJoinBroker holds PublishJoin of its first call until released.
+// heldJoinBroker is a presence manager which holds the first presence add that
+// may publish a join until released.
 type heldJoinBroker struct {
-	*MemoryBroker
+	*MemoryPresenceManager
 	once     sync.Once
 	entered  chan struct{}
 	released chan struct{}
 }
 
-func (b *heldJoinBroker) PublishJoin(ch string, info *ClientInfo) error {
-	b.once.Do(func() {
-		close(b.entered)
-		<-b.released
-	})
-	return b.MemoryBroker.PublishJoin(ch, info)
+func (b *heldJoinBroker) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	if opts.EmitJoin {
+		b.once.Do(func() {
+			close(b.entered)
+			<-b.released
+		})
+	}
+	return b.MemoryPresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
 // A unidirectional client closed while its connect applies the connect-time
@@ -97,10 +100,10 @@ func (b *heldJoinBroker) PublishJoin(ch string, info *ClientInfo) error {
 func TestUnidirectionalCloseDuringConnectNoDeadlock(t *testing.T) {
 	node, err := New(Config{LogLevel: LogLevelNone})
 	require.NoError(t, err)
-	mem, err := NewMemoryBroker(node, MemoryBrokerConfig{})
+	mem, err := NewMemoryPresenceManager(node, MemoryPresenceManagerConfig{})
 	require.NoError(t, err)
-	b := &heldJoinBroker{MemoryBroker: mem, entered: make(chan struct{}), released: make(chan struct{})}
-	node.SetBroker(b)
+	b := &heldJoinBroker{MemoryPresenceManager: mem, entered: make(chan struct{}), released: make(chan struct{})}
+	node.SetPresenceManager(b)
 	require.NoError(t, node.Run())
 	addCleanup(t, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -155,20 +158,23 @@ func TestUnidirectionalCloseDuringConnectNoDeadlock(t *testing.T) {
 	require.Greater(t, disconnectAt, connectAt, "the disconnect comes after the connect push")
 }
 
-// heldLeaveBroker holds PublishLeave of its first call until released.
+// heldLeaveBroker is a presence manager which holds the first removal that may
+// publish a leave until released.
 type heldLeaveBroker struct {
-	*MemoryBroker
+	*MemoryPresenceManager
 	once     sync.Once
 	entered  chan struct{}
 	released chan struct{}
 }
 
-func (b *heldLeaveBroker) PublishLeave(ch string, info *ClientInfo) error {
-	b.once.Do(func() {
-		close(b.entered)
-		<-b.released
-	})
-	return b.MemoryBroker.PublishLeave(ch, info)
+func (b *heldLeaveBroker) RemovePresence(ctx context.Context, ch string, info *ClientInfo, opts RemovePresenceOptions) (RemovePresenceResult, error) {
+	if opts.EmitLeave {
+		b.once.Do(func() {
+			close(b.entered)
+			<-b.released
+		})
+	}
+	return b.MemoryPresenceManager.RemovePresence(ctx, ch, info, opts)
 }
 
 // A close that finds the client already closing returns only once that close
@@ -178,10 +184,10 @@ func TestClientSecondCloseWaitsForFirst(t *testing.T) {
 	t.Parallel()
 	node, err := New(Config{LogLevel: LogLevelNone})
 	require.NoError(t, err)
-	mem, err := NewMemoryBroker(node, MemoryBrokerConfig{})
+	mem, err := NewMemoryPresenceManager(node, MemoryPresenceManagerConfig{})
 	require.NoError(t, err)
-	b := &heldLeaveBroker{MemoryBroker: mem, entered: make(chan struct{}), released: make(chan struct{})}
-	node.SetBroker(b)
+	b := &heldLeaveBroker{MemoryPresenceManager: mem, entered: make(chan struct{}), released: make(chan struct{})}
+	node.SetPresenceManager(b)
 	require.NoError(t, node.Run())
 	defer func() { _ = node.Shutdown(context.Background()) }()
 
