@@ -5241,7 +5241,7 @@ func (c *Client) subscribeCmd(req *protocol.SubscribeRequest, reply SubscribeRep
 		}
 	}
 	c.mu.Unlock()
-	sub := subInfo{client: c, deltaType: deltaTypeNone, useID: useID, subGen: subGen}
+	sub := subInfo{client: c, deltaType: deltaTypeNone, useID: useID, subGen: subGen, pushJoinLeave: reply.Options.PushJoinLeave}
 	if req.Tf != nil {
 		if !reply.Options.AllowTagsFilter {
 			c.node.logger.log(newLogEntry(LogLevelInfo, "tags filter not allowed", map[string]any{"channel": channel, "user": c.user, "client": c.uid}))
