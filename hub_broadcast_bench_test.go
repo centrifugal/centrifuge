@@ -89,6 +89,30 @@ func BenchmarkHubBroadcastOffset_1Sub(b *testing.B)     { benchBroadcast(b, 1, t
 func BenchmarkHubBroadcastOffset_100Subs(b *testing.B)  { benchBroadcast(b, 100, true) }
 func BenchmarkHubBroadcastOffset_1000Subs(b *testing.B) { benchBroadcast(b, 1000, true) }
 
+// BenchmarkHubBroadcastJoin_10kSubs5Receivers broadcasts joins in a channel of
+// 10k subscribers of which 5 receive join/leave pushes, as in a big room with
+// presence where a few clients show joins and leaves.
+func BenchmarkHubBroadcastJoin_10kSubs5Receivers(b *testing.B) {
+	const ch = "bench"
+	n := defaultTestNodeBenchmark(b)
+	defer func() { _ = n.Shutdown(context.Background()) }()
+	clients := benchSubscribedClients(b, n, 10000, ch, allJSON)
+	for _, c := range clients[:5] {
+		enablePushJoinLeave(b, n, c, ch)
+	}
+	info := &ClientInfo{ClientID: "joiner", UserID: "u"}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if err := n.hub.broadcastJoin(ch, info, ChannelBatchConfig{}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	drain(clients[:5])
+	b.StopTimer()
+}
+
 // BenchmarkHubBroadcastManyChannels broadcasts across many channels
 // concurrently — the shape that exposes per-broadcast (rather than
 // per-subscriber) costs such as metric label lookups and prepared-data map

@@ -254,7 +254,7 @@ func (h *Hub) numJoinLeaveSubs(ch string) int {
 	s := h.subShards[index(ch, numHubShards)]
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.joinLeaveSubs[ch]
+	return len(s.joinLeaveSubs[ch])
 }
 
 func (h *Hub) updateServerTagsFilter(ch string, clientID string, subGen uint64, tf *tagsFilter) (bool, bool, bool) {
@@ -289,7 +289,8 @@ func (h *Hub) broadcastPublication(
 		ch, sp, pub, prevPub, localPrevPub, batchConfig)
 }
 
-// broadcastJoin sends message to all clients subscribed on channel.
+// broadcastJoin sends message to the channel's subscribers with join/leave
+// pushes.
 func (h *Hub) broadcastJoin(ch string, info *ClientInfo, batchConfig ChannelBatchConfig) error {
 	return h.subShards[index(ch, numHubShards)].broadcastJoin(ch, &protocol.Join{Info: infoToProto(info)}, batchConfig)
 }
@@ -794,8 +795,10 @@ type subInfo struct {
 	tagsFilter       *tagsFilter
 	serverTagsFilter *tagsFilter
 	isMap            bool // true for map subscriptions.
-	// pushJoinLeave is true if the subscription receives join/leave pushes:
-	// the node subscribes to the channel's join/leave messages while it has one.
+	// pushJoinLeave is true if the subscription receives join/leave pushes
+	// (SubscribeOptions.PushJoinLeave). Join/leave are broadcast to these
+	// subscriptions only, and the node subscribes to the channel's join/leave
+	// messages while it has one, see subShard.joinLeaveSubs.
 	pushJoinLeave bool
 	// protoType and unidirectional mirror the client's transport. Both are fixed
 	// for the connection's lifetime, but reading them goes through two interface
@@ -829,10 +832,12 @@ type subShard struct {
 	chanIDs     map[string]int64
 	lastChanID  atomic.Int64
 	mapChannels map[string]bool // tracks which channels are keyed subscriptions
-	// joinLeaveSubs counts subscriptions with pushJoinLeave per channel (only
-	// channels with some). Its 0->1 and 1->0 transitions subscribe and
-	// unsubscribe the node to the channel's join/leave messages.
-	joinLeaveSubs map[string]int
+	// joinLeaveSubs holds, per channel, the subscriptions of subs with
+	// pushJoinLeave: join/leave go to them only. Usually a few of a channel's
+	// subscribers, so a join in a big channel doesn't visit all of them. A
+	// channel is in it only while it has some: its first and last receivers
+	// subscribe and unsubscribe the node to the channel's join/leave messages.
+	joinLeaveSubs map[string]map[string]subInfo
 }
 
 func newSubShard(logger *logger, metrics *metrics, maxTimeLagMilli int64, shardIndex int) *subShard {
@@ -844,7 +849,7 @@ func newSubShard(logger *logger, metrics *metrics, maxTimeLagMilli int64, shardI
 		shardIndex:      shardIndex,
 		chanIDs:         make(map[string]int64),
 		mapChannels:     make(map[string]bool),
-		joinLeaveSubs:   make(map[string]int),
+		joinLeaveSubs:   make(map[string]map[string]subInfo),
 	}
 }
 
@@ -870,28 +875,6 @@ type removeSubResult struct {
 	lastJoinLeave bool
 }
 
-// changeJoinLeaveSubs moves the channel's join/leave receiver count by delta
-// and reports whether it went from 0 to 1 or from 1 to 0. Lock must be held.
-func (s *subShard) changeJoinLeaveSubs(ch string, delta int) (first, last bool) {
-	if delta == 0 {
-		return false, false
-	}
-	n := s.joinLeaveSubs[ch] + delta
-	if n <= 0 {
-		delete(s.joinLeaveSubs, ch)
-		return false, true
-	}
-	s.joinLeaveSubs[ch] = n
-	return n == 1 && delta > 0, false
-}
-
-func boolDelta(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
 // addSub adds connection into clientHub subscriptions registry.
 func (s *subShard) addSub(ch string, sub subInfo) (addSubResult, error) {
 	// Snapshot the transport's immutable protocol properties so the broadcast
@@ -912,9 +895,8 @@ func (s *subShard) addSub(ch string, sub subInfo) (addSubResult, error) {
 			s.mapChannels[ch] = true
 		}
 	}
-	prev, exists := s.subs[ch][uid]
+	_, exists := s.subs[ch][uid]
 	var res addSubResult
-	res.firstJoinLeave, res.lastJoinLeave = s.changeJoinLeaveSubs(ch, boolDelta(sub.pushJoinLeave)-boolDelta(exists && prev.pushJoinLeave))
 	if !exists {
 		s.numSubs++
 		// Inflight is co-located with numSubs (same condition) so the two stay in
@@ -926,6 +908,8 @@ func (s *subShard) addSub(ch string, sub subInfo) (addSubResult, error) {
 		s.metrics.subscriptionsInflight.WithLabelValues(s.metrics.appendClientLabels(baseLabels, sub.client)...).Inc()
 	}
 	s.subs[ch][uid] = sub
+	// A resubscribe overwrites the entry: its pushJoinLeave may differ.
+	res.firstJoinLeave, res.lastJoinLeave = s.setJoinLeaveSub(ch, uid, sub)
 
 	var chanID int64
 	if sub.useID {
@@ -974,7 +958,44 @@ func (s *subShard) updateServerTagsFilter(ch string, clientID string, subGen uin
 	}
 	sub.serverTagsFilter = tf
 	chSubs[clientID] = sub
+	// Keep a join/leave receiver's copy the same as its entry in subs (its
+	// pushJoinLeave is unchanged: no first or last receiver).
+	s.setJoinLeaveSub(ch, clientID, sub)
 	return true, true, usesDelta
+}
+
+// setJoinLeaveSub puts the subscription in joinLeaveSubs if it receives
+// join/leave, or takes it out. Reports whether the channel got its first
+// receiver or lost its last one. Called with mu held.
+func (s *subShard) setJoinLeaveSub(ch string, uid string, sub subInfo) (first, last bool) {
+	if sub.pushJoinLeave {
+		jl, ok := s.joinLeaveSubs[ch]
+		if !ok {
+			jl = make(map[string]subInfo)
+			s.joinLeaveSubs[ch] = jl
+		}
+		jl[uid] = sub
+		return !ok, false
+	}
+	return false, s.deleteJoinLeaveSub(ch, uid)
+}
+
+// deleteJoinLeaveSub takes the subscription out of joinLeaveSubs. Reports
+// whether the channel lost its last receiver. Called with mu held.
+func (s *subShard) deleteJoinLeaveSub(ch string, uid string) bool {
+	jl, ok := s.joinLeaveSubs[ch]
+	if !ok {
+		return false
+	}
+	if _, ok := jl[uid]; !ok {
+		return false
+	}
+	delete(jl, uid)
+	if len(jl) == 0 {
+		delete(s.joinLeaveSubs, ch)
+		return true
+	}
+	return false
 }
 
 func (s *subShard) removeSubID(ch string) {
@@ -1019,8 +1040,8 @@ func (s *subShard) removeSub(ch string, c *Client, subGen uint64) removeSubResul
 
 	// actually remove subscription from hub.
 	delete(s.subs[ch], uid)
+	lastJoinLeave := s.deleteJoinLeaveSub(ch, uid)
 	s.numSubs--
-	_, lastJoinLeave := s.changeJoinLeaveSubs(ch, -boolDelta(sub.pushJoinLeave))
 	// Mirror of the Inc in addSub — only when a subscription is actually removed
 	// (matched generation), so a stale-generation removeSub does not Dec.
 	baseLabels := []string{c.metricName, s.metrics.getChannelNamespaceLabel(ch)}
@@ -1513,12 +1534,13 @@ func (s *subShard) broadcastPublication(
 	return nil
 }
 
-// broadcastJoin sends message to all clients subscribed on channel.
+// broadcastJoin sends message to the channel's subscribers with join/leave
+// pushes.
 func (s *subShard) broadcastJoin(channel string, join *protocol.Join, batchConfig ChannelBatchConfig) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	channelSubscribers, ok := s.subs[channel]
+	channelSubscribers, ok := s.joinLeaveSubs[channel]
 	if !ok {
 		return nil
 	}
@@ -1638,12 +1660,13 @@ func (s *subShard) broadcastJoin(channel string, join *protocol.Join, batchConfi
 	return nil
 }
 
-// broadcastLeave sends message to all clients subscribed on channel.
+// broadcastLeave sends message to the channel's subscribers with join/leave
+// pushes.
 func (s *subShard) broadcastLeave(channel string, leave *protocol.Leave, batchConfig ChannelBatchConfig) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	channelSubscribers, ok := s.subs[channel]
+	channelSubscribers, ok := s.joinLeaveSubs[channel]
 	if !ok {
 		return nil
 	}

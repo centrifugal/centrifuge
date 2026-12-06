@@ -419,6 +419,42 @@ func TestMapSubscribe_DirectLive(t *testing.T) {
 	require.Contains(t, client.channels, channel)
 }
 
+// A map subscription with PushJoinLeave receives joins and leaves (the hub
+// broadcasts them to its join/leave receivers only).
+func TestMapSubscribe_PushJoinLeave(t *testing.T) {
+	t.Parallel()
+	node, _ := newTestNodeWithMapBroker(t)
+	channel := "test_map_push_join_leave"
+
+	node.OnConnect(func(client *Client) {
+		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
+			cb(SubscribeReply{
+				Options: SubscribeOptions{Type: SubscriptionTypeMap, PushJoinLeave: true},
+			}, nil)
+		})
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	transport := newTestTransport(cancel)
+	transport.sink = make(chan []byte, 100)
+	client := newTestConnectedClientWithTransport(t, ctx, node, transport, "user1")
+	result := subscribeMapClient(t, client, &protocol.SubscribeRequest{
+		Channel: channel,
+		Type:    int32(SubscriptionTypeMap),
+		Phase:   MapPhaseState,
+		Limit:   100,
+	})
+	require.Equal(t, MapPhaseLive, result.Phase)
+
+	require.NoError(t, node.hub.broadcastJoin(channel, &ClientInfo{ClientID: "joiner", UserID: "u2"}, ChannelBatchConfig{}))
+	seen, _ := waitMapSinkContains(t, transport.sink, `"join":`, "", 2*time.Second, 0)
+	require.True(t, seen, "no join push")
+	require.NoError(t, node.hub.broadcastLeave(channel, &ClientInfo{ClientID: "joiner", UserID: "u2"}, ChannelBatchConfig{}))
+	seen, _ = waitMapSinkContains(t, transport.sink, `"leave":`, "", 2*time.Second, 0)
+	require.True(t, seen, "no leave push")
+}
+
 func TestMapSubscribe_FullTwoPhase(t *testing.T) {
 	t.Parallel()
 	// With always-on state-to-live, positioned mode STATE goes directly to LIVE
