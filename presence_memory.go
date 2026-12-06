@@ -120,8 +120,12 @@ func (m *MemoryPresenceManager) RemovePresence(ctx context.Context, ch string, i
 	return RemovePresenceResult{Left: true}, m.eventHandler.HandleLeave(ch, info)
 }
 
+// memoryPresencePageCursorPrefix starts the cursor of an unordered page: the
+// prefix tells it from an ordered one whatever the client IDs look like.
+const memoryPresencePageCursorPrefix = "u:"
+
 // Presence - see PresenceManager interface description. Pages are in client
-// ID order, the cursor is the last client ID of the page.
+// ID order, the cursor is the last client ID of the page (prefixed).
 func (m *MemoryPresenceManager) Presence(ctx context.Context, ch string, opts PresenceOptions) (PresenceResult, error) {
 	if opts.Ordered {
 		if !m.ordered(ch) {
@@ -142,11 +146,18 @@ func (m *MemoryPresenceManager) Presence(ctx context.Context, ch string, opts Pr
 		return PresenceResult{Items: entries, Cursor: cursor}, nil
 	}
 	if opts.Limit > 0 {
-		if strings.HasPrefix(opts.Cursor, presenceOrderedCursorPrefix) {
-			// The cursor of an ordered read.
-			return PresenceResult{}, ErrorBadRequest
+		var after string
+		if opts.Cursor != "" {
+			var ok bool
+			if after, ok = strings.CutPrefix(opts.Cursor, memoryPresencePageCursorPrefix); !ok {
+				// The cursor of an ordered read, or not a cursor of ours.
+				return PresenceResult{}, ErrorBadRequest
+			}
 		}
-		entries, cursor := m.presenceHub.getPage(ch, opts.Cursor, opts.Limit)
+		entries, cursor := m.presenceHub.getPage(ch, after, opts.Limit)
+		if cursor != "" {
+			cursor = memoryPresencePageCursorPrefix + cursor
+		}
 		return PresenceResult{Items: entries, Cursor: cursor}, nil
 	}
 	return PresenceResult{Items: m.presenceHub.get(ch)}, nil

@@ -152,6 +152,7 @@ type SubscribeOptions struct {
 	EmitPresence bool
 	// EmitJoinLeave turns on emitting Join and Leave events from the subscribing client.
 	// See also PushJoinLeave if you want current client to receive join/leave messages.
+	// Join and leave are published by the PresenceManager: without one there are none.
 	EmitJoinLeave bool
 	// PushJoinLeave turns on receiving channel Join and Leave events by the client.
 	// Subscriptions which emit join/leave events should have EmitJoinLeave on.

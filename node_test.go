@@ -2892,7 +2892,7 @@ func TestNodePresenceOptions(t *testing.T) {
 		res, err = node.Presence("ch", PresenceOptions{Limit: 3})
 		require.NoError(t, err)
 		require.Len(t, presenceByClient(res), 3)
-		require.Equal(t, "c2", res.Cursor)
+		require.Equal(t, "u:c2", res.Cursor)
 		res, err = node.Presence("ch", PresenceOptions{Limit: 3, Cursor: res.Cursor})
 		require.NoError(t, err)
 		require.Len(t, presenceByClient(res), 2)
