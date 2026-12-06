@@ -196,8 +196,9 @@ func (m *RedisPresenceManager) runSweep(s *RedisShard, indexKey string, interval
 
 // sweepIndex sweeps the due channels of one index key.
 func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string) {
-	if m.sweepHeld(s) {
-		return
+	channelBatch := presenceSweepChannelBatch
+	if m.config.sweepChannelBatch > 0 {
+		channelBatch = m.config.sweepChannelBatch
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -209,8 +210,14 @@ func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string) {
 		}
 	}()
 	for {
+		// Checked every round: an error in the previous round holds the
+		// sweep, and its failed channels stay due, so another round would
+		// take them again at once.
+		if m.sweepHeld(s) {
+			return
+		}
 		now := m.now().Unix()
-		cmd := s.client.B().Zrangebyscore().Key(indexKey).Min("-inf").Max(strconv.FormatInt(now, 10)).Limit(0, presenceSweepChannelBatch).Build()
+		cmd := s.client.B().Zrangebyscore().Key(indexKey).Min("-inf").Max(strconv.FormatInt(now, 10)).Limit(0, int64(channelBatch)).Build()
 		channels, err := s.client.Do(ctx, cmd).AsStrSlice()
 		if err != nil {
 			if ctx.Err() == nil {
@@ -236,7 +243,7 @@ func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string) {
 			}(ch)
 		}
 		wg.Wait()
-		if len(channels) < presenceSweepChannelBatch || ctx.Err() != nil {
+		if len(channels) < channelBatch || ctx.Err() != nil {
 			return
 		}
 	}

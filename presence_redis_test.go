@@ -1958,6 +1958,38 @@ func TestRedisPresenceSweepHeldAfterError(t *testing.T) {
 	require.Eventually(t, func() bool { return len(h.get()) == 2 }, 5*time.Second, 10*time.Millisecond)
 }
 
+// A sweep round whose calls fail holds the sweep, and the next round of the
+// same index sees it: the failed channels stay due, and taking them again at
+// once would hammer a Redis which refuses the calls.
+func TestRedisPresenceSweepStopsAfterFailedRound(t *testing.T) {
+	t.Parallel()
+	c := redisJoinLeaveCase{name: "zset"}
+	var clock atomic.Int64
+	start := time.Now().Unix()
+	clock.Store(start)
+	pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, &clock)
+	pm.config.sweepChannelBatch = 1
+	for _, ch := range []string{"a", "b"} {
+		_, err := pm.AddPresence(context.Background(), ch, &ClientInfo{ClientID: "c1", UserID: "u1"}, AddPresenceOptions{EmitJoin: true})
+		require.NoError(t, err)
+	}
+	clock.Store(start + 11)
+	pm.sweepScript = rueidis.NewLuaScript(`return redis.error_reply("ERR sweep refused")`)
+
+	s := pm.getShard("a")
+	done := make(chan struct{})
+	go func() {
+		pm.sweepIndex(s, pm.sweepIndexKey(s, "a"))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep kept taking the failed channels")
+	}
+	require.True(t, pm.sweepHeld(s))
+}
+
 // What only the sweep removes (the mark key, the sweep index, marked fields in
 // hash field TTL mode) has a long expiry, set when added and renewed by the
 // sweep's visits, so it does not stay in Redis for good once no node sweeps.

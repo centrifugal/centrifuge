@@ -143,6 +143,9 @@ type RedisPresenceManagerConfig struct {
 	// sweepEntryBatch is the most entries (and, separately, users) one sweep
 	// call removes. Zero means presenceSweepEntryBatch. For tests.
 	sweepEntryBatch int
+	// sweepChannelBatch is the most due channels a sweep round takes from an
+	// index. Zero means presenceSweepChannelBatch. For tests.
+	sweepChannelBatch int
 
 	// OrderedPresence when returns true turns on ordered presence for the
 	// channel: entries get a join time and can be read ordered by it (see
