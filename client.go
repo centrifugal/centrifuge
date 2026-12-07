@@ -587,6 +587,10 @@ func (c *Client) onTimerOp() {
 			c.closeStale()
 		}
 	case timerOpPresence:
+		if c.presenceTickIdle() {
+			// Nothing to do on this tick: re-armed inline, no goroutine.
+			return
+		}
 		// presenceInFlight is only a hint here — updatePresence re-checks it with a
 		// CAS. It avoids spawning a goroutine just to discover a tick is already
 		// running, which is the common case when PresenceManager is slow.
@@ -1360,6 +1364,36 @@ func channelTickDuties(chCtx ChannelContext, positionCheckEnabled, sharedPollEna
 		duties |= dutyPosition
 	}
 	return duties
+}
+
+// presenceTickIdle re-arms the presence tick of a client for which the tick
+// has nothing to do - no subscribed channel with periodic work, no alive
+// handler, not unusable - and reports whether it did. Such a client (a pool of
+// mostly idle connections without presence) would otherwise get a goroutine per
+// tick to find that out.
+func (c *Client) presenceTickIdle() bool {
+	if c.eventHub.aliveHandler != nil {
+		return false
+	}
+	config := c.node.config
+	positionCheckEnabled := config.ClientChannelPositionCheckDelay > 0
+	sharedPollEnabled := config.SharedPoll.GetSharedPollChannelOptions != nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.status == statusClosed {
+		return true
+	}
+	if c.unusable {
+		return false
+	}
+	for _, channelContext := range c.channels {
+		if channelHasFlag(channelContext.flags, flagSubscribed) &&
+			channelTickDuties(channelContext, positionCheckEnabled, sharedPollEnabled) != 0 {
+			return false
+		}
+	}
+	c.addPresenceUpdate(false, true)
+	return true
 }
 
 // updatePresence used for various periodic actions we need to do with client connections.
