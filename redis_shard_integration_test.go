@@ -256,6 +256,27 @@ func TestNewRedisShardStartupWaitTimeoutDoesNotWaitOnRedisError(t *testing.T) {
 	require.Less(t, time.Since(started), 5*time.Second)
 }
 
+// TestRedisShardCloseClosesReplicaClient: Close closes the replica client
+// along with the main one.
+func TestRedisShardCloseClosesReplicaClient(t *testing.T) {
+	shard, err := NewRedisShard(nil, RedisShardConfig{
+		SentinelAddresses:    []string{"127.0.0.1:26379"},
+		SentinelMasterName:   "mymaster",
+		ReplicaClientEnabled: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, shard.replicaClient)
+	ping := func(client rueidis.Client) error {
+		return client.Do(context.Background(), client.B().Ping().Build()).Error()
+	}
+	require.NoError(t, ping(shard.replicaClient))
+
+	shard.Close()
+
+	require.ErrorIs(t, ping(shard.client), rueidis.ErrClosing)
+	require.ErrorIs(t, ping(shard.replicaClient), rueidis.ErrClosing)
+}
+
 // TestNewRedisShardClosesClientOnError: NewRedisShard which fails after it
 // connected leaves no connection behind.
 func TestNewRedisShardClosesClientOnError(t *testing.T) {

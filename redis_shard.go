@@ -755,6 +755,9 @@ func (s *RedisShard) Close() {
 	s.closeOnce.Do(func() {
 		close(s.closeCh)
 		s.client.Close()
+		if s.replicaClient != nil {
+			s.replicaClient.Close()
+		}
 	})
 }
 
