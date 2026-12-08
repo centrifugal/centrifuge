@@ -342,6 +342,9 @@ type Client struct {
 	replyWithoutQueue      bool
 	unusable               bool
 	pendingUnsubscribes    int32 // See addPendingUnsubscribeLocked. Guarded by c.mu.
+	// presenceTickAdding is set while the presence tick's presence adds are in
+	// flight, see handOverLeaveToTickLocked. Guarded by c.mu.
+	presenceTickAdding bool
 	// closeDisconnect is the Disconnect the client was closed with, set together
 	// with statusClosed.
 	closeDisconnect *Disconnect
@@ -864,9 +867,64 @@ func (g *joinGate) leave() bool {
 // finishJoin is called by every subscribe path after the subscription went live
 // and its presence and join were done, see joinGate.
 func (c *Client) finishJoin(channel string, chCtx ChannelContext) {
-	if chCtx.joinGate.join() {
+	if !chCtx.joinGate.join() {
+		return
+	}
+	c.mu.Lock()
+	handedOver := c.handOverLeaveToTickLocked(channel, chCtx)
+	c.mu.Unlock()
+	if !handedOver {
 		c.removePresenceAndLeave(channel, chCtx)
 		c.finishPendingLeave(channel)
+	}
+}
+
+// tickLeave is a presence removal and leave handed over to the presence tick,
+// see handOverLeaveToTickLocked.
+type tickLeave struct {
+	channel string
+	chCtx   ChannelContext
+}
+
+// handOverLeaveToTickLocked hands the presence removal and leave of a removed
+// subscription to the presence tick while the tick's presence adds are in
+// flight, and reports whether it did.
+//
+// The tick checks that a channel is subscribed before its add, which is a
+// network call: an add of a subscription removed meanwhile can land after the
+// removal, put the entry back and, with join/leave, publish a join for a
+// subscription which ended. Done by the tick after its adds returned, the
+// removal comes after them: the add only touches the entry, the removal
+// publishes the leave. The caller registered the pending leave
+// (addPendingLeaveLocked), so a resubscribe to the channel waits for it and its
+// join comes after the leave.
+//
+// A subscription subscribed after the tick's snapshot has no add in flight and
+// is handed over too: its removal only waits for the tick's adds then.
+func (c *Client) handOverLeaveToTickLocked(channel string, chCtx ChannelContext) bool {
+	if !c.presenceTickAdding || !hasTickPresence(chCtx.flags) {
+		return false
+	}
+	t := c.trackingLocked()
+	t.tickLeaves = append(t.tickLeaves, tickLeave{channel: channel, chCtx: chCtx})
+	return true
+}
+
+// finishTickPresenceAdds is called by the presence tick once all its presence
+// adds returned: it does the presence removals and leaves handed over meanwhile,
+// see handOverLeaveToTickLocked.
+func (c *Client) finishTickPresenceAdds() {
+	c.mu.Lock()
+	c.presenceTickAdding = false
+	var leaves []tickLeave
+	if c.tracking != nil {
+		leaves = c.tracking.tickLeaves
+		c.tracking.tickLeaves = nil
+	}
+	c.mu.Unlock()
+	for _, l := range leaves {
+		c.removePresenceAndLeave(l.channel, l.chCtx)
+		c.finishPendingLeave(l.channel)
 	}
 }
 
@@ -981,23 +1039,18 @@ func (c *Client) publishJoinAndPresence(channel string, chCtx ChannelContext, cl
 // updateChannelPresence updates client presence info for channel so it
 // won't expire until client disconnect.
 //
-// attempted reports whether any presence add was issued: once true, an entry
-// may exist even when err is non-nil (the node-level add can succeed before the
-// map presence update fails, and a failed call may still have landed
-// server-side), so the caller must treat the channel as compensation-eligible.
-func (c *Client) updateChannelPresence(ch string, chCtx ChannelContext) (attempted bool, err error) {
-	// Check if any presence is enabled for this channel.
-	hasAnyPresence := channelHasFlag(chCtx.flags, flagEmitPresence) ||
-		channelHasFlag(chCtx.flags, flagMapClientPresence) ||
-		channelHasFlag(chCtx.flags, flagMapUserPresence)
-	if !hasAnyPresence {
-		return false, nil
+// An unsubscribe of the channel while the add is in flight hands its presence
+// removal to the tick, so the removal comes after the add, see
+// handOverLeaveToTickLocked.
+func (c *Client) updateChannelPresence(ch string, chCtx ChannelContext) error {
+	if !hasTickPresence(chCtx.flags) {
+		return nil
 	}
 
 	c.mu.RLock()
 	if _, ok := c.channels[ch]; !ok {
 		c.mu.RUnlock()
-		return false, nil
+		return nil
 	}
 	c.mu.RUnlock()
 
@@ -1013,18 +1066,18 @@ func (c *Client) updateChannelPresence(ch string, chCtx ChannelContext) (attempt
 		// back with a join; a present one is touched silently.
 		err := c.node.addPresence(ch, info, AddPresenceOptions{EmitJoin: channelHasFlag(chCtx.flags, flagEmitJoinLeave)})
 		if err != nil {
-			return true, err
+			return err
 		}
 	}
 
 	if channelHasFlag(chCtx.flags, flagMapClientPresence) || channelHasFlag(chCtx.flags, flagMapUserPresence) {
 		err := c.updateMapPresence(info, chCtx)
 		if err != nil {
-			return true, err
+			return err
 		}
 	}
 
-	return true, nil
+	return nil
 }
 
 // tickDutyParams carries the values a duty needs from Config. It exists so the
@@ -1113,139 +1166,10 @@ func (c *Client) runTickDutySequential(snapshot []channelTickItem, duty tickDuty
 }
 
 func (c *Client) updateChannelPresenceItem(item *channelTickItem) {
-	attempted, err := c.updateChannelPresence(item.channel, item.ctx)
-	if err != nil {
+	if err := c.updateChannelPresence(item.channel, item.ctx); err != nil {
 		c.node.logger.log(newErrorLogEntry(err, "error updating presence for channel", map[string]any{
 			"channel": item.channel, "user": c.user, "client": c.uid, "error": err.Error()}))
 	}
-	// Marked even on error: a partial success (node-level add landed, map
-	// presence update failed) must still be compensated if the channel was
-	// concurrently unsubscribed — removal is idempotent, so over-marking is safe.
-	item.presenceAdded = attempted
-}
-
-// compensateRacedPresence undoes presence entries this tick added for channels
-// that were concurrently unsubscribed.
-//
-// unsubscribe() deletes from c.channels first and removes presence only after
-// that, and — unlike close() — it does not take presenceMu. So an add issued by
-// the tick can land after that removal and leave an entry behind until
-// PresenceTTL (60s by default). The existence check updateChannelPresence makes
-// before adding is not enough: it happens before a network call.
-//
-// The membership re-check is done once for the whole snapshot rather than per
-// channel, so a tick pays a single RLock instead of one per channel for a race
-// that almost never fires.
-func (c *Client) compensateRacedPresence(snapshot []channelTickItem) {
-	var raced bool
-	c.mu.Lock()
-	for i := range snapshot {
-		if !snapshot[i].presenceAdded {
-			continue
-		}
-		current, ok := c.channels[snapshot[i].channel]
-		switch {
-		case ok && current.subGen != snapshot[i].ctx.subGen && !channelHasFlag(current.flags, flagSubscribed) && current.subscribingCh != nil:
-			// A resubscribe in progress, which may have added the same presence
-			// already: decide once it is committed or rolled back.
-			go c.compensateRacedPresenceAfterSubscribe(snapshot[i].channel, snapshot[i].ctx, current.subscribingCh)
-		default:
-			node, mapClient := tickPresenceToRemove(current, ok, snapshot[i].ctx)
-			if node || mapClient {
-				snapshot[i].raced = true
-				snapshot[i].racedNode, snapshot[i].racedMap = node, mapClient
-				raced = true
-				// A subscribe to the channel waits for the removal.
-				c.addPendingLeaveLocked(snapshot[i].channel)
-			}
-		}
-	}
-	c.mu.Unlock()
-	if !raced {
-		return
-	}
-	for i := range snapshot {
-		if snapshot[i].raced {
-			c.removeRacedPresence(snapshot[i].channel, snapshot[i].ctx, snapshot[i].racedNode, snapshot[i].racedMap)
-			c.finishPendingLeave(snapshot[i].channel)
-		}
-	}
-}
-
-// tickPresenceToRemove reports which presence a tick added for item nothing
-// would remove: none for the subscription it was added for, otherwise each kind
-// the current live subscription (if any) does not have itself. A live
-// resubscribe with the same kind of presence owns that entry now (same key).
-func tickPresenceToRemove(current ChannelContext, ok bool, item ChannelContext) (node, mapClient bool) {
-	if ok && current.subGen == item.subGen {
-		return false, false
-	}
-	live := ok && channelHasFlag(current.flags, flagSubscribed)
-	node = channelHasFlag(item.flags, flagEmitPresence) && (!live || !channelHasFlag(current.flags, flagEmitPresence))
-	mapClient = item.mapClientPresenceChannel != "" && (!live || current.mapClientPresenceChannel != item.mapClientPresenceChannel)
-	return node, mapClient
-}
-
-// compensateRacedPresenceAfterSubscribe is compensateRacedPresence for a channel
-// with a subscribe in progress: it waits (bounded) until the subscribe is
-// committed or rolled back.
-func (c *Client) compensateRacedPresenceAfterSubscribe(ch string, item ChannelContext, subscribingCh chan struct{}) {
-	tm := timers.AcquireTimer(subscribeInProgressTimeout.get())
-	defer timers.ReleaseTimer(tm)
-	var current ChannelContext
-	var ok bool
-	for {
-		timedOut := false
-		select {
-		case <-subscribingCh:
-		case <-tm.C:
-			timedOut = true
-		}
-		c.mu.Lock()
-		current, ok = c.channels[ch]
-		if timedOut || !ok || current.subscribingCh == nil || current.subscribingCh == subscribingCh {
-			break
-		}
-		// The subscribe failed and another one is in progress: it may already
-		// have added presence, under the same key. Decide once it is done.
-		subscribingCh = current.subscribingCh
-		c.mu.Unlock()
-	}
-	node, mapClient := tickPresenceToRemove(current, ok, item)
-	if node || mapClient {
-		// A subscribe to the channel waits for the removal.
-		c.addPendingLeaveLocked(ch)
-	}
-	c.mu.Unlock()
-	if node || mapClient {
-		c.removeRacedPresence(ch, item, node, mapClient)
-		c.finishPendingLeave(ch)
-	}
-}
-
-// removeRacedPresence undoes presence entries added by a presence tick for a
-// channel that was concurrently unsubscribed. It mirrors exactly what
-// updateChannelPresence adds — no more — so it stays symmetric with
-// removeMapPresence.
-//
-// Removing twice (here and in unsubscribe) is harmless: removal is idempotent.
-// Callers register the removal with addPendingLeaveLocked, so a resubscribe to
-// the channel can't add presence before it.
-func (c *Client) removeRacedPresence(ch string, chCtx ChannelContext, node, mapClient bool) {
-	if node {
-		// The tick's add may have published a join (the unsubscribe had
-		// removed the entry already): the removal publishes the matching
-		// leave, only if the entry is there.
-		c.removeNodePresence(ch, chCtx.flags, chCtx.info, true)
-	}
-	if mapClient {
-		if _, err := c.node.MapRemove(context.Background(), chCtx.mapClientPresenceChannel, c.uid, MapRemoveOptions{}); err != nil {
-			c.node.logger.log(newErrorLogEntry(err, "error removing raced map client presence", map[string]any{
-				"channel": ch, "user": c.user, "client": c.uid, "error": err.Error()}))
-		}
-	}
-	// User presence is intentionally not removed: unsubscribe does not remove it
-	// either — it expires via TTL as a debounce for quick reconnects.
 }
 
 // Context returns client Context. This context will be canceled
@@ -1340,12 +1264,6 @@ type channelTickItem struct {
 	channel string
 	ctx     ChannelContext
 	duties  tickDuty
-	// presenceAdded records that this tick issued a presence add for the channel,
-	// so a racing unsubscribe can be compensated for. See compensateRacedPresence.
-	presenceAdded bool
-	raced         bool
-	racedNode     bool // Raced: remove the channel presence.
-	racedMap      bool // Raced: remove the map client presence.
 	// positionInvalid records the outcome of the stream position check. The check
 	// itself may run concurrently; acting on the result (unsubscribe or
 	// disconnect) is left to the sequential pass.
@@ -1357,6 +1275,12 @@ var presenceSnapshotPool = sync.Pool{
 		s := make([]channelTickItem, 0, 16)
 		return &s
 	},
+}
+
+// hasTickPresence reports whether the presence tick updates presence of a
+// subscription with these flags.
+func hasTickPresence(flags uint16) bool {
+	return channelHasFlag(flags, flagEmitPresence|flagMapClientPresence|flagMapUserPresence)
 }
 
 // channelTickDuties is the single source of truth for what the periodic tick
@@ -1371,7 +1295,7 @@ var presenceSnapshotPool = sync.Pool{
 // channel.
 func channelTickDuties(chCtx ChannelContext, positionCheckEnabled, sharedPollEnabled bool) tickDuty {
 	var duties tickDuty
-	if channelHasFlag(chCtx.flags, flagEmitPresence|flagMapClientPresence|flagMapUserPresence) {
+	if hasTickPresence(chCtx.flags) {
 		duties |= dutyPresence
 	}
 	if chCtx.expireAt > 0 {
@@ -1458,6 +1382,7 @@ func (c *Client) updatePresence() {
 	sharedPollEnabled := config.SharedPoll.GetSharedPollChannelOptions != nil
 	snapshotPtr := presenceSnapshotPool.Get().(*[]channelTickItem)
 	snapshot := (*snapshotPtr)[:0]
+	addsPresence := false
 	for channel, channelContext := range c.channels {
 		if !channelHasFlag(channelContext.flags, flagSubscribed) {
 			continue
@@ -1466,8 +1391,15 @@ func (c *Client) updatePresence() {
 		if duties == 0 {
 			continue
 		}
+		addsPresence = addsPresence || duties&dutyPresence != 0
 		snapshot = append(snapshot, channelTickItem{channel: channel, ctx: channelContext, duties: duties})
 	}
+	// From the snapshot until finishTickPresenceAdds, an unsubscribe of a
+	// channel with presence hands its removal to the tick, see
+	// handOverLeaveToTickLocked. Set in the snapshot's critical section: a
+	// subscription removed before it is not in the snapshot.
+	addsPresence = addsPresence && !unusable
+	c.presenceTickAdding = addsPresence
 	c.mu.Unlock()
 	defer func() {
 		// Clear before pooling so the retained backing array does not keep
@@ -1476,18 +1408,10 @@ func (c *Client) updatePresence() {
 		*snapshotPtr = snapshot[:0]
 		presenceSnapshotPool.Put(snapshotPtr)
 	}()
-	// Runs even when the loop below bails early (client closing), otherwise a
-	// presence entry resurrected by a racing unsubscribe would survive: close()
-	// only removes presence for channels still in c.channels.
-	defer c.compensateRacedPresence(snapshot)
 
 	if unusable {
 		go c.closeStale()
 		return
-	}
-
-	if c.eventHub.aliveHandler != nil {
-		c.eventHub.aliveHandler()
 	}
 
 	// Presence updates and stream position checks are independent per channel and
@@ -1499,6 +1423,17 @@ func (c *Client) updatePresence() {
 	// application callbacks.
 	dutyParams := tickDutyParams{positionCheckDelay: config.ClientChannelPositionCheckDelay}
 	c.runTickDuty(snapshot, dutyPresence, config.clientPresenceUpdateConcurrency, dutyParams)
+	if addsPresence {
+		// Also when the duty bailed early (client closing): close() only removes
+		// presence of channels still in c.channels.
+		c.finishTickPresenceAdds()
+	}
+	// Called after the presence adds: an unsubscribe in AliveHandler is not
+	// handed over to this goroutine, so a subscribe to the channel after it in
+	// AliveHandler does not wait for this goroutine either.
+	if c.eventHub.aliveHandler != nil {
+		c.eventHub.aliveHandler()
+	}
 	c.runTickDuty(snapshot, dutyPosition, config.clientPositionCheckConcurrency, dutyParams)
 
 	for i := range snapshot {
@@ -2747,6 +2682,9 @@ type subscribeTracking struct {
 	// channelLeaves counts per channel the presence removals and leaves of
 	// removed subscriptions still to be done, see addPendingLeaveLocked.
 	channelLeaves channelCounts
+	// tickLeaves holds the presence removals and leaves handed over to the
+	// presence tick, see handOverLeaveToTickLocked. Each is in channelLeaves too.
+	tickLeaves []tickLeave
 	// unsubscribesAfterConnect holds Client.Unsubscribe calls made before
 	// ConnectHandler returned, see Unsubscribe.
 	unsubscribesAfterConnect []pendingUnsubscribe
@@ -5094,10 +5032,10 @@ func (c *Client) commitSubscription(channel string, ctx ChannelContext, kind res
 	c.mu.Lock()
 	if kind == reservationMap {
 		// A map subscribe can pass its pending leave check in SubscribeHandler
-		// while loading, and a presence removal or key cleanup of an earlier
-		// subscription (see compensateRacedPresence, cleanupMapKeyIfUnsubscribed)
-		// can be decided after that: what it removes the subscription adds again
-		// once live, after the commit. Wait for it here.
+		// while loading, and a key cleanup of an earlier subscription (see
+		// cleanupMapKeyIfUnsubscribed) can be decided after that: what it
+		// removes the subscription adds again once live, after the commit. Wait
+		// for it here.
 		var waitDeadline time.Time
 		for c.status != statusClosed && c.mustWaitPendingLeaveLocked(channel, &waitDeadline) {
 			c.mu.Unlock()
@@ -6501,8 +6439,9 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 		c.perChannelWriter.delWriter(channel, false)
 	}
 	// Remove presence, run map cleanup and publish leave below, unless the
-	// subscribe still has to add presence and publish join: it does this after
-	// them then, see joinGate.
+	// subscribe still has to add presence and publish join (it does this after
+	// them then, see joinGate) or the presence tick may still add presence (it
+	// does this after its adds, see handOverLeaveToTickLocked).
 	leaveNow := false
 	if removedNow {
 		// For the UnsubscribeHandler call below, or for endSubscribeAttempt. A
@@ -6518,9 +6457,12 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 		if channelHasFlag(chCtx.flags, flagSubscribed) {
 			leaveNow = chCtx.joinGate.leave()
 			if !leaveNow || hasPresenceOrLeave(chCtx.flags) {
-				// Done here or by the subscribe, a new subscribe to the channel
-				// must not go live before them.
+				// Done here, by the subscribe or by the presence tick, a new
+				// subscribe to the channel must not go live before them.
 				c.addPendingLeaveLocked(channel)
+			}
+			if leaveNow && c.handOverLeaveToTickLocked(channel, chCtx) {
+				leaveNow = false
 			}
 		}
 		if push {

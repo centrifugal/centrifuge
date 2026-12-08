@@ -1116,11 +1116,9 @@ type stressOpts struct {
 	concurrency int
 	positioning bool
 	// explicitUnsub races an explicit unsubscribe() against an in-flight presence
-	// tick. Unlike close(), unsubscribe() does not take presenceMu, so a tick
-	// that already passed its c.channels[ch] check can re-add presence after
-	// unsubscribe removed it. That resurrection race is PRE-EXISTING on master
-	// (verified by A/B) and is not what these tests are guarding, so it is off by
-	// default. See TestPresenceStress_KnownUnsubscribeRace.
+	// tick. Unlike close(), unsubscribe() does not take presenceMu: it hands its
+	// presence removal to the tick instead (see handOverLeaveToTickLocked). Off
+	// by default, see TestPresenceStress_UnsubscribeRace.
 	explicitUnsub bool
 }
 
@@ -1259,8 +1257,8 @@ func TestPresenceStress_Runtime_FastPM(t *testing.T) {
 // removed the entry, leaving it to linger until PresenceTTL (60s by default).
 //
 // This race pre-dates the presence tick changes — A/B against master leaked
-// 78/55 entries here — and is fixed by the post-add re-check in
-// updateChannelPresence (see removeRacedPresence).
+// 78/55 entries here — and is fixed by handing the unsubscribe's presence
+// removal to the tick (see handOverLeaveToTickLocked).
 func TestPresenceStress_UnsubscribeRace(t *testing.T) {
 	runPresenceStress(t, stressOpts{
 		useWheel: false, rtt: 2 * time.Millisecond, explicitUnsub: true,
@@ -1276,8 +1274,8 @@ func TestPresenceStress_UnsubscribeRace_Scheduler(t *testing.T) {
 }
 
 // Concurrent presence updates: several updates per connection are in flight at
-// once, so the unsubscribe race, the closing bail and the compensation all run
-// against parallel workers touching the same snapshot.
+// once, so the unsubscribe race, the closing bail and the handed-over leaves all
+// run against parallel workers touching the same snapshot.
 func TestPresenceStress_Concurrent(t *testing.T) {
 	runPresenceStress(t, stressOpts{
 		useWheel: false, rtt: 2 * time.Millisecond, concurrency: 8,
@@ -1303,7 +1301,7 @@ func TestPresenceStress_Concurrent_Scheduler(t *testing.T) {
 // (offloaded ticks), presence + position concurrency, and an explicit
 // unsubscribe race, under churn. It is the broadest -race exercise of the tick
 // machinery: presence workers, position workers, the closing bail, and
-// compensation all run concurrently against connect/subscribe/unsubscribe/close.
+// handed-over leaves all run concurrently against connect/subscribe/unsubscribe/close.
 func TestPresenceStress_KitchenSink(t *testing.T) {
 	runPresenceStress(t, stressOpts{
 		useWheel: true, rtt: time.Millisecond, concurrency: 8,
@@ -1434,7 +1432,7 @@ func TestPresenceTick_KeepsRefreshingPresence(t *testing.T) {
 // knobs must not add allocations when they are off, which is the default.
 //
 // A channel with no tick duties is used, so the only thing measured is the tick
-// machinery itself — snapshot, duty dispatch and compensation.
+// machinery itself — snapshot and duty dispatch.
 func TestPresenceTickDefaultIsAllocationFree(t *testing.T) {
 	node, err := New(Config{
 		LogLevel:           LogLevelError,
@@ -4270,15 +4268,11 @@ func (m *partialFailPresenceManager) AddPresence(ctx context.Context, ch string,
 	return AddPresenceResult{}, nil
 }
 
-// TestPresenceTick_CompensatesAfterPartialFailure pins the `attempted` return of
-// updateChannelPresence. A presence add issued by the tick can land after a
-// concurrent unsubscribe already removed the entry, resurrecting it; that is
-// what compensateRacedPresence exists to undo. The add may also report an error
-// while still having landed server-side (partial multi-step update). Marking the
-// channel compensation-eligible only on a nil error therefore leaked exactly the
-// entry the compensation was added to remove — it must be marked whenever an add
-// was issued.
-func TestPresenceTick_CompensatesAfterPartialFailure(t *testing.T) {
+// TestPresenceTick_UnsubscribeDuringFailedAdd: an unsubscribe while the tick's
+// presence add is in flight hands its presence removal to the tick, which does
+// it after the add returned, also when the add reports an error but its write
+// landed (partial multi-step update): the entry is not left until PresenceTTL.
+func TestPresenceTick_UnsubscribeDuringFailedAdd(t *testing.T) {
 	pm := &partialFailPresenceManager{
 		trackingPresenceManager: trackingPresenceManager{entries: map[string]map[string]struct{}{}},
 		entered:                 make(chan struct{}),
@@ -4303,36 +4297,19 @@ func TestPresenceTick_CompensatesAfterPartialFailure(t *testing.T) {
 
 	// From here every add suspends once, then records the entry and reports an error.
 	pm.failing.Store(true)
-
-	client.mu.RLock()
-	chCtx := client.channels[ch]
-	client.mu.RUnlock()
-	snapshot := []channelTickItem{{channel: ch, ctx: chCtx, duties: dutyPresence}}
-
-	var tickDone sync.WaitGroup
-	tickDone.Add(1)
+	tickDone := make(chan struct{})
 	go func() {
-		defer tickDone.Done()
-		client.updateChannelPresenceItem(&snapshot[0])
+		defer close(tickDone)
+		client.updatePresence()
 	}()
+	<-pm.entered // The tick passed its channel check and is inside the add.
 
-	<-pm.entered // the tick passed its channel-existence check and is inside the add
-
-	// The unsubscribe removes the channel and its presence entry while the tick's
-	// add is still in flight.
-	_ = client.unsubscribe(ch, unsubscribeClient, nil)
-	require.Equal(t, 0, pm.liveEntries(), "precondition: unsubscribe removed the entry")
+	require.NoError(t, client.unsubscribe(ch, unsubscribeClient, nil))
+	require.Equal(t, 1, pm.liveEntries(), "the removal is handed to the tick")
 
 	close(pm.release)
-	tickDone.Wait()
-
-	require.True(t, snapshot[0].presenceAdded,
-		"a presence add that errored must still be marked — the entry may exist server-side")
-	require.Equal(t, 1, pm.liveEntries(), "precondition: the raced tick add resurrected the entry")
-
-	client.compensateRacedPresence(snapshot)
-	require.Equal(t, 0, pm.liveEntries(),
-		"presence resurrected by a partially-failed tick add was not compensated — leaks until PresenceTTL")
+	<-tickDone
+	require.Equal(t, 0, pm.liveEntries(), "presence added back by the tick's add left behind")
 }
 
 // TestMapLivePhase_TakesPaginationLock pins the serialization of the direct

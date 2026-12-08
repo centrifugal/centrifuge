@@ -1950,7 +1950,7 @@ func (c *Client) mapPresenceTTL() time.Duration {
 // presenceContext is the context of map presence writes: not canceled when the
 // client closes. A canceled call can still be applied by the broker after it
 // returned, so after the presence removal which follows it (see joinGate,
-// compensateRacedPresence), and the entry would stay until its TTL.
+// handOverLeaveToTickLocked), and the entry would stay until its TTL.
 func presenceContext(ctx context.Context) context.Context {
 	return context.WithoutCancel(ctx)
 }

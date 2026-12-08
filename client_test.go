@@ -3767,9 +3767,7 @@ func TestClientPresenceUpdate(t *testing.T) {
 	client.mu.RUnlock()
 	require.True(t, ok)
 
-	attempted, err := client.updateChannelPresence("test", chCtx)
-	require.NoError(t, err)
-	require.True(t, attempted)
+	require.NoError(t, client.updateChannelPresence("test", chCtx))
 }
 
 func TestClientSubExpired(t *testing.T) {
@@ -9869,49 +9867,90 @@ func (p *holdAddPresenceManager) AddPresence(ctx context.Context, ch string, inf
 	return p.PresenceManager.AddPresence(ctx, ch, info, opts)
 }
 
-// A presence tick add which lands after the subscription it was for was
-// replaced by one without presence is undone.
-func TestJoinLeaveOrder_PresenceTickAfterResubscribeWithoutPresence(t *testing.T) {
+// joinLeaveEventsManager is a memory presence manager which records the order
+// of joins and leaves.
+type joinLeaveEventsManager struct {
+	*MemoryPresenceManager
+	mu     sync.Mutex
+	events []string
+}
+
+func (m *joinLeaveEventsManager) RegisterEventHandler(h PresenceEventHandler) error {
+	return m.MemoryPresenceManager.RegisterEventHandler(&eventRecorder{h: h, mu: &m.mu, events: &m.events})
+}
+
+func (m *joinLeaveEventsManager) recorded() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.events...)
+}
+
+// An unsubscribe while a presence tick's add is in flight hands its presence
+// removal and leave to the tick, which does them after the add: the add only
+// touches the entry, it does not add it back with a join for the ended
+// subscription. A resubscribe meanwhile waits for them, whatever its options.
+func TestJoinLeaveOrder_UnsubscribeDuringPresenceTickAdd(t *testing.T) {
 	t.Parallel()
-	node, err := New(Config{LogLevel: LogLevelError, LogHandler: func(entry LogEntry) {}})
-	require.NoError(t, err)
-	memPresence, err := NewMemoryPresenceManager(node, MemoryPresenceManagerConfig{})
-	require.NoError(t, err)
-	presenceManager := &holdAddPresenceManager{PresenceManager: memPresence, entered: make(chan struct{}), release: make(chan struct{})}
-	node.SetPresenceManager(presenceManager)
-	var withPresence atomic.Bool
-	withPresence.Store(true)
-	node.OnConnect(func(client *Client) {
-		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
-			cb(SubscribeReply{Options: SubscribeOptions{EmitPresence: withPresence.Load()}}, nil)
+	tests := []struct {
+		name         string
+		resubscribe  []SubscribeOption // nil: no resubscribe.
+		wantEvents   []string
+		wantPresence bool
+	}{
+		{"no resubscribe", nil, []string{"join", "leave"}, false},
+		{"presence and join/leave", []SubscribeOption{WithEmitPresence(true), WithEmitJoinLeave(true)}, []string{"join", "leave", "join"}, true},
+		{"join/leave only", []SubscribeOption{WithEmitJoinLeave(true)}, []string{"join", "leave", "join"}, false},
+		{"presence only", []SubscribeOption{WithEmitPresence(true)}, []string{"join", "leave"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			node, err := New(Config{LogLevel: LogLevelError, LogHandler: func(entry LogEntry) {}})
+			require.NoError(t, err)
+			memPresence, err := NewMemoryPresenceManager(node, MemoryPresenceManagerConfig{})
+			require.NoError(t, err)
+			events := &joinLeaveEventsManager{MemoryPresenceManager: memPresence}
+			presenceManager := &holdAddPresenceManager{PresenceManager: events, entered: make(chan struct{}), release: make(chan struct{})}
+			node.SetPresenceManager(presenceManager)
+			node.OnConnect(func(client *Client) {})
+			require.NoError(t, node.Run())
+			addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
+
+			client := newTestConnectedClientV2(t, node, "user1")
+			require.NoError(t, client.Subscribe("ch", WithEmitPresence(true), WithEmitJoinLeave(true)))
+
+			presenceManager.armed.Store(true)
+			tickDone := make(chan struct{})
+			go func() {
+				defer close(tickDone)
+				client.updatePresence()
+			}()
+			<-presenceManager.entered // The tick's add is in flight.
+			client.Unsubscribe("ch")
+
+			var resubscribed chan error
+			if tt.resubscribe != nil {
+				resubscribed = make(chan error, 1)
+				go func() { resubscribed <- client.Subscribe("ch", tt.resubscribe...) }()
+				select {
+				case <-resubscribed:
+					require.Fail(t, "resubscribe did not wait for the tick's presence removal")
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+			close(presenceManager.release)
+			<-tickDone
+			if resubscribed != nil {
+				require.NoError(t, <-resubscribed)
+			}
+
+			require.Equal(t, tt.wantEvents, events.recorded())
+			presence, err := node.Presence("ch", PresenceOptions{})
+			require.NoError(t, err)
+			_, present := presenceByClient(presence)[client.ID()]
+			require.Equal(t, tt.wantPresence, present)
 		})
-	})
-	require.NoError(t, node.Run())
-	addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
-
-	client := newTestConnectedClientV2(t, node, "user1")
-	subscribeClientV2(t, client, "ch")
-	client.mu.RLock()
-	snapshot := []channelTickItem{{channel: "ch", ctx: client.channels["ch"], duties: dutyPresence}}
-	client.mu.RUnlock()
-
-	presenceManager.armed.Store(true)
-	tickDone := make(chan struct{})
-	go func() {
-		defer close(tickDone)
-		client.updateChannelPresenceItem(&snapshot[0])
-		client.compensateRacedPresence(snapshot)
-	}()
-	<-presenceManager.entered
-	client.Unsubscribe("ch")
-	withPresence.Store(false)
-	subscribeClientV2(t, client, "ch")
-	close(presenceManager.release)
-	<-tickDone
-
-	presence, err := node.Presence("ch", PresenceOptions{})
-	require.NoError(t, err)
-	require.Empty(t, presenceByClient(presence))
+	}
 }
 
 // slowPresenceMapBroker delays MapPublish to map client presence channels.
@@ -10076,95 +10115,6 @@ func TestJoinLeaveOrder_CloseDuringMapClientPresenceAdd(t *testing.T) {
 	require.Empty(t, clients.Publications, "map client presence left behind")
 }
 
-type holdHistoryBroker struct {
-	*MemoryBroker
-	armed   atomic.Bool
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (b *holdHistoryBroker) History(ctx context.Context, ch string, opts HistoryOptions) ([]*Publication, StreamPosition, error) {
-	if b.armed.CompareAndSwap(true, false) {
-		close(b.entered)
-		<-b.release
-	}
-	return b.MemoryBroker.History(ctx, ch, opts)
-}
-
-// A presence tick add which lands while a resubscribe holds its reservation
-// (before the commit) is kept if the resubscribe goes live with the same
-// presence, and undone if it goes live without presence.
-func TestJoinLeaveOrder_PresenceTickDuringResubscribe(t *testing.T) {
-	t.Parallel()
-	for _, withPresence := range []bool{true, false} {
-		t.Run(strconv.FormatBool(withPresence), func(t *testing.T) {
-			t.Parallel()
-			node, err := New(Config{LogLevel: LogLevelError, LogHandler: func(entry LogEntry) {}})
-			require.NoError(t, err)
-			memPresence, err := NewMemoryPresenceManager(node, MemoryPresenceManagerConfig{})
-			require.NoError(t, err)
-			presenceManager := &holdAddPresenceManager{PresenceManager: memPresence, entered: make(chan struct{}), release: make(chan struct{})}
-			node.SetPresenceManager(presenceManager)
-			memBroker, err := NewMemoryBroker(node, MemoryBrokerConfig{})
-			require.NoError(t, err)
-			broker := &holdHistoryBroker{MemoryBroker: memBroker, entered: make(chan struct{}), release: make(chan struct{})}
-			node.SetBroker(broker)
-			var subscribes atomic.Int32
-			node.OnConnect(func(client *Client) {
-				client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
-					emitPresence := subscribes.Add(1) == 1 || withPresence
-					cb(SubscribeReply{Options: SubscribeOptions{EmitPresence: emitPresence, EnableRecovery: true}}, nil)
-				})
-			})
-			require.NoError(t, node.Run())
-			addCleanup(t, func() { _ = node.Shutdown(context.Background()) })
-
-			client := newTestConnectedClientV2(t, node, "user1")
-			subscribeClientV2(t, client, "ch")
-			client.mu.RLock()
-			snapshot := []channelTickItem{{channel: "ch", ctx: client.channels["ch"], duties: dutyPresence}}
-			client.mu.RUnlock()
-
-			presenceManager.armed.Store(true)
-			tickDone := make(chan struct{})
-			go func() {
-				defer close(tickDone)
-				client.updateChannelPresenceItem(&snapshot[0])
-				<-broker.entered // The resubscribe holds its reservation.
-				client.compensateRacedPresence(snapshot)
-			}()
-			<-presenceManager.entered
-			client.Unsubscribe("ch")
-
-			broker.armed.Store(true)
-			subscribed := make(chan struct{})
-			go func() {
-				defer close(subscribed)
-				rwWrapper := testReplyWriterWrapper()
-				_ = client.handleSubscribe(&protocol.SubscribeRequest{Channel: "ch"}, &protocol.Command{Id: 2}, time.Now(), rwWrapper.rw)
-			}()
-			<-broker.entered
-			close(presenceManager.release)
-			<-tickDone
-			close(broker.release)
-			<-subscribed
-			require.True(t, client.IsSubscribed("ch"))
-
-			hasPresence := func() bool {
-				presence, err := node.Presence("ch", PresenceOptions{})
-				require.NoError(t, err)
-				_, ok := presenceByClient(presence)[client.ID()]
-				return ok
-			}
-			if withPresence {
-				require.Never(t, func() bool { return !hasPresence() }, 200*time.Millisecond, 10*time.Millisecond)
-			} else {
-				require.Eventually(t, func() bool { return !hasPresence() }, 2*time.Second, 10*time.Millisecond)
-			}
-		})
-	}
-}
-
 // holdPresenceManager holds the next AddPresence or RemovePresence, once armed,
 // until released.
 type holdPresenceManager struct {
@@ -10190,9 +10140,9 @@ func (p *holdPresenceManager) RemovePresence(ctx context.Context, ch string, inf
 	return p.PresenceManager.RemovePresence(ctx, ch, info, opts)
 }
 
-// A presence tick add which raced an unsubscribe is undone by the tick. A
-// resubscribe to the channel meanwhile waits for that removal, so it does not
-// remove the new subscription's presence.
+// An unsubscribe while a presence tick's add is in flight hands its presence
+// removal to the tick. A resubscribe to the channel meanwhile waits for that
+// removal, so it does not remove the new subscription's presence.
 func TestJoinLeaveOrder_ResubscribeWaitsForTickPresenceRemoval(t *testing.T) {
 	t.Parallel()
 	node, err := New(Config{LogLevel: LogLevelError, LogHandler: func(LogEntry) {}})
@@ -10220,7 +10170,7 @@ func TestJoinLeaveOrder_ResubscribeWaitsForTickPresenceRemoval(t *testing.T) {
 
 	presenceManager.holdRemove.Store(true)
 	presenceManager.release <- struct{}{}
-	require.Equal(t, "remove", <-presenceManager.entered) // The tick undoes its add.
+	require.Equal(t, "remove", <-presenceManager.entered) // The tick does the unsubscribe's removal.
 
 	resubscribed := make(chan error, 1)
 	go func() { resubscribed <- client.Subscribe("ch", WithEmitPresence(true)) }()
@@ -10421,10 +10371,11 @@ func (b *holdMapPresenceBroker) Publish(ctx context.Context, ch string, key stri
 
 // A presence tick adds presence for a subscription with EmitPresence and map
 // client presence. While its map presence add is in flight the subscription is
-// unsubscribed and the channel subscribed again with EmitPresence only. The
-// tick's compensation removes only the map client presence: the channel presence
-// belongs to the new subscription.
-func TestOrderTickCompensationRemovesLivePresence(t *testing.T) {
+// unsubscribed, which hands its presence removal to the tick, and the channel
+// is subscribed again with EmitPresence only. The resubscribe waits for that
+// removal, so it removes the map client presence and not the channel presence
+// of the new subscription.
+func TestOrderTickPresenceRemovalBeforeResubscribe(t *testing.T) {
 	node, err := New(Config{
 		LogLevel:   LogLevelError,
 		LogHandler: func(LogEntry) {},
@@ -10448,7 +10399,7 @@ func TestOrderTickCompensationRemovesLivePresence(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, client.HandleCommand(&protocol.Command{Id: 1, Connect: &protocol.ConnectRequest{}}, 0))
 
-	const ch = "tick_compensation"
+	const ch = "tick_presence_removal"
 	withMapPresence := func(o *SubscribeOptions) { o.MapClientPresenceChannel = "cp:" + ch }
 	require.NoError(t, client.Subscribe(ch, WithEmitPresence(true), withMapPresence))
 
@@ -10461,16 +10412,23 @@ func TestOrderTickCompensationRemovesLivePresence(t *testing.T) {
 	<-hb.entered // The tick added channel presence, its map presence add is in flight.
 
 	client.Unsubscribe(ch)
-	require.NoError(t, client.Subscribe(ch, WithEmitPresence(true)))
-	presence, err := node.Presence(ch, PresenceOptions{})
-	require.NoError(t, err)
-	require.Contains(t, presenceByClient(presence), client.ID(), "the new subscription added its presence")
+	resubscribed := make(chan error, 1)
+	go func() { resubscribed <- client.Subscribe(ch, WithEmitPresence(true)) }()
+	select {
+	case <-resubscribed:
+		require.Fail(t, "resubscribe did not wait for the tick's presence removal")
+	case <-time.After(100 * time.Millisecond):
+	}
 
 	close(hb.release)
 	<-tickDone
-	presence, err = node.Presence(ch, PresenceOptions{})
+	require.NoError(t, <-resubscribed)
+	presence, err := node.Presence(ch, PresenceOptions{})
 	require.NoError(t, err)
-	require.Contains(t, presenceByClient(presence), client.ID(), "presence of the live subscription removed by the tick's compensation")
+	require.Contains(t, presenceByClient(presence), client.ID(), "presence of the new subscription removed")
+	clients, err := node.MapStateRead(context.Background(), "cp:"+ch, MapReadStateOptions{Limit: -1})
+	require.NoError(t, err)
+	require.Empty(t, clients.Publications, "map client presence of the ended subscription left behind")
 }
 
 type blockingAddPresenceManager struct {
@@ -10586,58 +10544,6 @@ func TestClientDisconnectPushIsLastFrame(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"publication", "disconnect"}, frames)
-}
-
-// A presence tick raced with an unsubscribe and waits for the resubscribe in
-// progress (attempt 2) to decide whether to remove the presence it added. Attempt
-// 2 fails and attempt 3 adds presence before it is committed: the compensation
-// waits for attempt 3 too, and leaves its presence alone.
-func TestTickCompensationWaitsForNextResubscribe(t *testing.T) {
-	node := defaultTestNode()
-	defer func() { _ = node.Shutdown(context.Background()) }()
-	client := newTestConnectedClientV2(t, node, "u")
-	const ch = "tick_compensation_resubscribe"
-	require.NoError(t, client.Subscribe(ch, WithEmitPresence(true)))
-
-	client.mu.Lock()
-	item := client.channels[ch] // The subscription the tick added presence for.
-	attempt2 := make(chan struct{})
-	client.channels[ch] = ChannelContext{subGen: item.subGen + 1, subscribingCh: attempt2}
-	client.mu.Unlock()
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		client.compensateRacedPresenceAfterSubscribe(ch, item, attempt2)
-	}()
-
-	attempt3 := make(chan struct{})
-	client.mu.Lock()
-	close(attempt2)
-	client.channels[ch] = ChannelContext{subGen: item.subGen + 2, subscribingCh: attempt3}
-	require.NoError(t, node.addPresence(ch, &ClientInfo{ClientID: client.uid, UserID: client.user}, AddPresenceOptions{}))
-	client.mu.Unlock()
-	time.Sleep(20 * time.Millisecond)
-
-	client.mu.Lock()
-	live := item
-	live.subGen = item.subGen + 2
-	client.channels[ch] = live
-	close(attempt3)
-	client.mu.Unlock()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		require.Fail(t, "compensation did not finish")
-	}
-
-	presence, err := node.Presence(ch, PresenceOptions{})
-	require.NoError(t, err)
-	require.Contains(t, presenceByClient(presence), client.ID(), "presence of attempt 3 removed")
-
-	client.mu.Lock()
-	client.channels[ch] = item
-	client.mu.Unlock()
 }
 
 // A client still buffering when its test ends stays in testClients for the
