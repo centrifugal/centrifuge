@@ -263,8 +263,12 @@ func TestRedisShardCloseClosesReplicaClient(t *testing.T) {
 		SentinelAddresses:    []string{"127.0.0.1:26379"},
 		SentinelMasterName:   "mymaster",
 		ReplicaClientEnabled: true,
+		// Sentinel learns about replicas from the master some time after it
+		// starts: wait for them instead of failing right away.
+		StartupWaitTimeout: 10 * time.Second,
 	})
 	require.NoError(t, err)
+	addCleanup(t, shard.Close)
 	require.NotNil(t, shard.replicaClient)
 	ping := func(client rueidis.Client) error {
 		return client.Do(context.Background(), client.B().Ping().Build()).Error()
