@@ -3267,14 +3267,12 @@ func TestClientPresenceTouchJoinDedup(t *testing.T) {
 	c.mu.RLock()
 	chCtx := c.channels["ch"]
 	c.mu.RUnlock()
-	_, err = c.updateChannelPresence("ch", chCtx)
-	require.NoError(t, err)
+	require.NoError(t, c.updateChannelPresence("ch", chCtx))
 	require.Equal(t, []string{"join:" + c.uid}, rec.events(), "a touch publishes nothing")
 
 	// The entry vanished (as on eviction): the touch adds it back with a join.
 	m.presenceHub.remove("ch", c.uid)
-	_, err = c.updateChannelPresence("ch", chCtx)
-	require.NoError(t, err)
+	require.NoError(t, c.updateChannelPresence("ch", chCtx))
 	require.Equal(t, []string{"join:" + c.uid, "join:" + c.uid}, rec.events())
 
 	c.Unsubscribe("ch")
