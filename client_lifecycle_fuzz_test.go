@@ -1575,12 +1575,18 @@ func (w *fzWorld) checkFinal() {
 		if c.pendingUnsubscribes != 0 {
 			leaks = append(leaks, "pendingUnsubscribes")
 		}
+		if c.presenceTickAdding {
+			leaks = append(leaks, "presenceTickAdding")
+		}
 		if t := c.tracking; t != nil {
 			if t.attemptEnds != 0 || len(t.channelAttemptEnds) != 0 {
 				leaks = append(leaks, "tracking.attemptEnds")
 			}
 			if len(t.channelLeaves) != 0 {
 				leaks = append(leaks, "tracking.channelLeaves")
+			}
+			if len(t.tickLeaves) != 0 {
+				leaks = append(leaks, "tracking.tickLeaves")
 			}
 			if len(t.mapSubscribePending) != 0 {
 				leaks = append(leaks, "tracking.mapSubscribePending")
