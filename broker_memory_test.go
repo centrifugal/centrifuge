@@ -189,6 +189,36 @@ func TestMemoryBrokerPublishIdempotent(t *testing.T) {
 	require.Equal(t, 1, numPubs)
 }
 
+func TestMemoryBrokerPublishIdempotentDifferentChannels(t *testing.T) {
+	t.Parallel()
+	e := testMemoryBroker()
+	defer func() { _ = e.node.Shutdown(context.Background()) }()
+
+	numPubs := 0
+
+	e.eventHandler = &testBrokerEventHandler{
+		HandlePublicationFunc: func(ch string, pub *Publication, sp StreamPosition, delta bool, prevPub *Publication) error {
+			numPubs++
+			return nil
+		},
+	}
+
+	// Channel "news" with key "sport_1" and channel "news_sport" with key "1"
+	// are different publications, though both join to "news_sport_1".
+	_, err := e.Publish(context.Background(), "news", testPublicationData(), PublishOptions{
+		IdempotencyKey: "sport_1",
+	})
+	require.NoError(t, err)
+
+	res, err := e.Publish(context.Background(), "news_sport", testPublicationData(), PublishOptions{
+		IdempotencyKey: "1",
+	})
+	require.NoError(t, err)
+	require.False(t, res.Suppressed)
+
+	require.Equal(t, 2, numPubs)
+}
+
 func TestMemoryBrokerPublishIdempotentWithHistory(t *testing.T) {
 	t.Parallel()
 	e := testMemoryBroker()

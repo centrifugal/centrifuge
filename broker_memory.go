@@ -148,10 +148,17 @@ func (b *MemoryBroker) Publish(ctx context.Context, ch string, data []byte, opts
 	return PublishResult{StreamPosition: streamPosition}, b.eventHandler.HandlePublication(ch, pub, StreamPosition{}, opts.UseDelta, prevPub)
 }
 
+// memoryResultCacheKey joins channel and idempotency key with a NUL byte (the separator
+// MemoryMapBroker uses for its result expiry keys), so that pairs such as ("a", "b_c") and
+// ("a_b", "c") do not share a key.
+func memoryResultCacheKey(ch string, key string) string {
+	return ch + "\x00" + key
+}
+
 func (b *MemoryBroker) getResultFromCache(ch string, key string) (StreamPosition, bool) {
 	b.resultCacheMu.RLock()
 	defer b.resultCacheMu.RUnlock()
-	res, ok := b.resultCache[ch+"_"+key]
+	res, ok := b.resultCache[memoryResultCacheKey(ch, key)]
 	if !ok || res.ExpireAt <= time.Now().UnixMilli() {
 		return StreamPosition{}, false
 	}
@@ -161,7 +168,7 @@ func (b *MemoryBroker) getResultFromCache(ch string, key string) (StreamPosition
 func (b *MemoryBroker) saveResultToCache(ch string, key string, sp StreamPosition, resultExpireSeconds int64) {
 	b.resultCacheMu.Lock()
 	defer b.resultCacheMu.Unlock()
-	cacheKey := ch + "_" + key
+	cacheKey := memoryResultCacheKey(ch, key)
 	expireAt := time.Now().UnixMilli() + resultExpireSeconds*1000
 	b.resultCache[cacheKey] = resultCacheEntry{Position: sp, ExpireAt: expireAt}
 	heap.Push(&b.resultExpireQueue, &priority.Item{Value: cacheKey, Priority: expireAt})
