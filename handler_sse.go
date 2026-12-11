@@ -72,11 +72,7 @@ func (h *SSEHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		requestData, err = io.ReadAll(r.Body)
 		if err != nil {
 			h.node.logger.log(newLogEntry(LogLevelInfo, "error reading sse request body", map[string]any{"error": err.Error()}))
-			if len(requestData) >= messageSizeLimit {
-				w.WriteHeader(http.StatusRequestEntityTooLarge)
-				return
-			}
-			w.WriteHeader(statusCodeClientConnectionClosed)
+			w.WriteHeader(requestBodyReadErrorStatus(err))
 			return
 		}
 	} else {

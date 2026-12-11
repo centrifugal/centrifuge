@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/centrifugal/protocol"
@@ -441,5 +442,30 @@ func TestStreamingHandlers_WrappedResponseWriterValidation(t *testing.T) {
 				require.False(t, recorder.Flushed)
 			})
 		}
+	}
+}
+
+func TestRequestBodyReadErrorAtLimit(t *testing.T) {
+	t.Parallel()
+	n, err := New(Config{})
+	require.NoError(t, err)
+	const limit = 2
+	for _, tt := range []struct {
+		name    string
+		handler http.Handler
+	}{
+		{"sse", NewSSEHandler(n, SSEConfig{MaxRequestBodySize: limit})},
+		{"http_stream", NewHTTPStreamHandler(n, HTTPStreamConfig{MaxRequestBodySize: limit})},
+		{"emulation", NewEmulationHandler(n, EmulationConfig{MaxRequestBodySize: limit})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// The client sent exactly the limit, then disconnected before the declared end.
+			body := io.MultiReader(strings.NewReader("{}"), iotest.ErrReader(io.ErrUnexpectedEOF))
+			req := httptest.NewRequest(http.MethodPost, "/", body)
+			req.ContentLength = limit + 1
+			rec := httptest.NewRecorder()
+			tt.handler.ServeHTTP(rec, req)
+			require.Equal(t, statusCodeClientConnectionClosed, rec.Code)
+		})
 	}
 }
