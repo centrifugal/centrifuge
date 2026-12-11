@@ -42,6 +42,15 @@ const (
 	statusCodeClientConnectionClosed = 499
 )
 
+func requestBodyReadErrorStatus(err error) int {
+	// A client can disconnect exactly at the limit without sending an extra byte.
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return http.StatusRequestEntityTooLarge
+	}
+	return statusCodeClientConnectionClosed
+}
+
 func supportsFlushing(w http.ResponseWriter) bool {
 	for {
 		switch t := w.(type) {
@@ -88,11 +97,7 @@ func (h *HTTPStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		requestData, err = io.ReadAll(r.Body)
 		if err != nil {
 			h.node.logger.log(newLogEntry(LogLevelInfo, "error reading http stream request body", map[string]any{"error": err.Error()}))
-			if len(requestData) >= messageSizeLimit {
-				w.WriteHeader(http.StatusRequestEntityTooLarge)
-				return
-			}
-			w.WriteHeader(statusCodeClientConnectionClosed)
+			w.WriteHeader(requestBodyReadErrorStatus(err))
 			return
 		}
 	} else {

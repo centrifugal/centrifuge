@@ -60,11 +60,7 @@ func (s *EmulationHandler) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		s.node.logger.log(newLogEntry(LogLevelInfo, "error reading emulation request body", map[string]any{"error": err.Error()}))
-		if len(data) >= maxBytesSize {
-			rw.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		}
-		rw.WriteHeader(statusCodeClientConnectionClosed)
+		rw.WriteHeader(requestBodyReadErrorStatus(err))
 		return
 	}
 
