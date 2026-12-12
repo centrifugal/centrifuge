@@ -100,7 +100,12 @@ func (m *MemoryPresenceManager) AddPresence(ctx context.Context, ch string, info
 	if !opts.EmitJoin || !isNew || m.eventHandler == nil {
 		return AddPresenceResult{JoinedAt: joinedAt}, nil
 	}
-	return AddPresenceResult{Joined: true, JoinedAt: joinedAt}, m.eventHandler.HandleJoin(ch, info)
+	// Joined only when the handler delivered it (one publishing it elsewhere
+	// may fail), as a Redis manager reports a published join.
+	if err := m.eventHandler.HandleJoin(ch, info); err != nil {
+		return AddPresenceResult{JoinedAt: joinedAt}, err
+	}
+	return AddPresenceResult{Joined: true, JoinedAt: joinedAt}, nil
 }
 
 // RemovePresence - see PresenceManager interface description.
@@ -117,11 +122,18 @@ func (m *MemoryPresenceManager) RemovePresence(ctx context.Context, ch string, i
 	if !opts.EmitLeave || !existed || m.eventHandler == nil {
 		return RemovePresenceResult{}, nil
 	}
-	return RemovePresenceResult{Left: true}, m.eventHandler.HandleLeave(ch, info)
+	if err := m.eventHandler.HandleLeave(ch, info); err != nil {
+		return RemovePresenceResult{}, err
+	}
+	return RemovePresenceResult{Left: true}, nil
 }
 
+// memoryPresencePageCursorPrefix starts the cursor of an unordered page: the
+// prefix tells it from an ordered one whatever the client IDs look like.
+const memoryPresencePageCursorPrefix = "u:"
+
 // Presence - see PresenceManager interface description. Pages are in client
-// ID order, the cursor is the last client ID of the page.
+// ID order, the cursor is the last client ID of the page (prefixed).
 func (m *MemoryPresenceManager) Presence(ctx context.Context, ch string, opts PresenceOptions) (PresenceResult, error) {
 	if opts.Ordered {
 		if !m.ordered(ch) {
@@ -142,11 +154,18 @@ func (m *MemoryPresenceManager) Presence(ctx context.Context, ch string, opts Pr
 		return PresenceResult{Items: entries, Cursor: cursor}, nil
 	}
 	if opts.Limit > 0 {
-		if strings.HasPrefix(opts.Cursor, presenceOrderedCursorPrefix) {
-			// The cursor of an ordered read.
-			return PresenceResult{}, ErrorBadRequest
+		var after string
+		if opts.Cursor != "" {
+			var ok bool
+			if after, ok = strings.CutPrefix(opts.Cursor, memoryPresencePageCursorPrefix); !ok {
+				// The cursor of an ordered read, or not a cursor of ours.
+				return PresenceResult{}, ErrorBadRequest
+			}
 		}
-		entries, cursor := m.presenceHub.getPage(ch, opts.Cursor, opts.Limit)
+		entries, cursor := m.presenceHub.getPage(ch, after, opts.Limit)
+		if cursor != "" {
+			cursor = memoryPresencePageCursorPrefix + cursor
+		}
 		return PresenceResult{Items: entries, Cursor: cursor}, nil
 	}
 	return PresenceResult{Items: m.presenceHub.get(ch)}, nil

@@ -1732,6 +1732,7 @@ func newRedisSweepManager(t *testing.T, c redisJoinLeaveCase, prefix string, h P
 		UsePrecomputedPartitionTags: c.precomputed,
 		sweepInterval:               sweepInterval,
 		OrderedPresence:             c.ordered,
+		sweepIdleWaitMax:            fastSweepIdleWait(sweepInterval),
 	})
 	require.NoError(t, err)
 	if clock != nil {
@@ -1743,6 +1744,15 @@ func newRedisSweepManager(t *testing.T, c redisJoinLeaveCase, prefix string, h P
 		s.Close()
 	})
 	return pm
+}
+
+// fastSweepIdleWait caps the idle wait of a test running the sweep loop: the
+// test moves the clock, not time, so the loop must not wait a presence TTL.
+func fastSweepIdleWait(sweepInterval time.Duration) time.Duration {
+	if sweepInterval < time.Second {
+		return sweepInterval
+	}
+	return 0
 }
 
 var redisSweepCases = []redisJoinLeaveCase{
@@ -1939,7 +1949,7 @@ func TestRedisPresenceSweepHeldAfterError(t *testing.T) {
 	clock.Store(start + 11)
 	pm.holdSweep(s, errors.New("redis unavailable"))
 	require.True(t, pm.sweepHeld(s))
-	pm.sweepIndex(s, pm.sweepIndexKey(s, ch))
+	pm.sweepIndex(s, pm.sweepIndexKey(s, ch), time.Second)
 	p, err := presenceAll(pm, ch)
 	require.NoError(t, err)
 	require.Empty(t, p, "expired entries are left out of reads meanwhile")
@@ -1954,8 +1964,80 @@ func TestRedisPresenceSweepHeldAfterError(t *testing.T) {
 	require.Equal(t, 25*time.Second+time.Hour, hold, "an update interval and a sweep interval (an hour here)")
 	clock.Store(start + 11 + int64(hold.Seconds()) + 1)
 	require.False(t, pm.sweepHeld(s))
-	pm.sweepIndex(s, pm.sweepIndexKey(s, ch))
+	pm.sweepIndex(s, pm.sweepIndexKey(s, ch), time.Second)
 	require.Eventually(t, func() bool { return len(h.get()) == 2 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// A sweep round whose calls fail holds the sweep, and the next round of the
+// same index sees it: the failed channels stay due, and taking them again at
+// once would hammer a Redis which refuses the calls.
+func TestRedisPresenceSweepStopsAfterFailedRound(t *testing.T) {
+	t.Parallel()
+	c := redisJoinLeaveCase{name: "zset"}
+	var clock atomic.Int64
+	start := time.Now().Unix()
+	clock.Store(start)
+	pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, &clock)
+	pm.config.sweepChannelBatch = 1
+	for _, ch := range []string{"a", "b"} {
+		_, err := pm.AddPresence(context.Background(), ch, &ClientInfo{ClientID: "c1", UserID: "u1"}, AddPresenceOptions{EmitJoin: true})
+		require.NoError(t, err)
+	}
+	clock.Store(start + 11)
+	pm.sweepScript = rueidis.NewLuaScript(`return redis.error_reply("ERR sweep refused")`)
+
+	s := pm.getShard("a")
+	done := make(chan struct{})
+	go func() {
+		pm.sweepIndex(s, pm.sweepIndexKey(s, "a"), time.Second)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep kept taking the failed channels")
+	}
+	require.True(t, pm.sweepHeld(s))
+}
+
+// A failed remove holds the sweep, as a failed add does.
+func TestRedisPresenceRemoveErrorHoldsSweep(t *testing.T) {
+	t.Parallel()
+	pm := newRedisSweepManager(t, redisJoinLeaveCase{name: "zset"}, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, nil)
+	s := pm.getShard("a")
+	require.False(t, pm.sweepHeld(s))
+	pm.remPresenceScript = rueidis.NewLuaScript(`return redis.error_reply("ERR remove refused")`)
+	_, err := pm.RemovePresence(context.Background(), "a", &ClientInfo{ClientID: "c1", UserID: "u1"}, RemovePresenceOptions{EmitLeave: true})
+	require.Error(t, err)
+	require.True(t, pm.sweepHeld(s))
+}
+
+// A sweep loop waits for the earliest channel of its index, at most a presence
+// TTL: a channel indexed meanwhile is due no earlier.
+func TestRedisPresenceSweepWaitsForEarliestChannel(t *testing.T) {
+	t.Parallel()
+	var clock atomic.Int64
+	start := time.Now().Unix()
+	clock.Store(start)
+	h := &recordingInfoHandler{}
+	pm := newRedisSweepManager(t, redisJoinLeaveCase{name: "zset"}, getUniquePrefix(), h, time.Hour, &clock)
+	require.NoError(t, pm.Subscribe("room"))
+	s := pm.getShard("room")
+	key := pm.sweepIndexKey(s, "room")
+
+	require.Equal(t, 10*time.Second, pm.sweepIndex(s, key, time.Second), "an empty index: a presence TTL")
+	_, err := pm.AddPresence(context.Background(), "room", &ClientInfo{ClientID: "c1", UserID: "u1"}, AddPresenceOptions{EmitJoin: true})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(h.get()) == 1 }, 5*time.Second, 10*time.Millisecond)
+
+	clock.Store(start + 3)
+	require.Equal(t, 7*time.Second, pm.sweepIndex(s, key, time.Second), "until the entry expires")
+	clock.Store(start + 9)
+	require.Equal(t, 2*time.Second, pm.sweepIndex(s, key, 2*time.Second), "not less than the interval")
+	clock.Store(start + 10)
+	require.Equal(t, time.Second, pm.sweepIndex(s, key, time.Second), "a swept round: the interval")
+	require.Eventually(t, func() bool { return len(h.get()) == 2 }, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, 10*time.Second, pm.sweepIndex(s, key, time.Second))
 }
 
 // What only the sweep removes (the mark key, the sweep index, marked fields in

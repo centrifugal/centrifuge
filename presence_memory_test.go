@@ -2,6 +2,7 @@ package centrifuge
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"sync"
@@ -63,6 +64,32 @@ func (h *recordingPresenceHandler) get() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]string(nil), h.events...)
+}
+
+// failingPresenceHandler fails every delivery, as a handler publishing join and
+// leave elsewhere may.
+type failingPresenceHandler struct{}
+
+func (failingPresenceHandler) HandleJoin(string, *ClientInfo) error  { return errors.New("boom") }
+func (failingPresenceHandler) HandleLeave(string, *ClientInfo) error { return errors.New("boom") }
+
+// A join or leave the handler failed to deliver is not reported as published,
+// but the presence change stays.
+func TestMemoryPresenceManager_JoinLeaveHandlerError(t *testing.T) {
+	t.Parallel()
+	m := testMemoryPresenceManager(t)
+	defer func() { _ = m.node.Shutdown(context.Background()) }()
+	require.NoError(t, m.RegisterEventHandler(failingPresenceHandler{}))
+	info := &ClientInfo{ClientID: "c1"}
+	res, err := m.AddPresence(context.Background(), "ch", info, AddPresenceOptions{EmitJoin: true})
+	require.Error(t, err)
+	require.False(t, res.Joined)
+	p, err := presenceAll(m, "ch")
+	require.NoError(t, err)
+	require.Len(t, p, 1)
+	rres, err := m.RemovePresence(context.Background(), "ch", info, RemovePresenceOptions{EmitLeave: true})
+	require.Error(t, err)
+	require.False(t, rres.Left)
 }
 
 func TestMemoryPresenceManager_JoinLeave(t *testing.T) {
@@ -239,7 +266,7 @@ func memoryPresencePages(t *testing.T, m *MemoryPresenceManager, ch string, limi
 		if res.Cursor == "" {
 			return order, all
 		}
-		require.Equal(t, page[len(page)-1], res.Cursor)
+		require.Equal(t, memoryPresencePageCursorPrefix+page[len(page)-1], res.Cursor)
 		cursor = res.Cursor
 		if onPage != nil {
 			onPage()
@@ -381,6 +408,13 @@ func TestMemoryPresenceOrdered(t *testing.T) {
 	}
 	_, err = m.Presence(context.Background(), ch, PresenceOptions{Limit: 1, Cursor: "o:1:a0"})
 	require.ErrorIs(t, err, ErrorBadRequest, "an ordered cursor in an unordered read")
+	_, err = m.Presence(context.Background(), ch, PresenceOptions{Limit: 1, Cursor: "c1"})
+	require.ErrorIs(t, err, ErrorBadRequest, "not a cursor of an unordered read")
+	unordered, err := m.Presence(context.Background(), ch, PresenceOptions{Limit: 1})
+	require.NoError(t, err)
+	require.NotEmpty(t, unordered.Cursor)
+	_, err = m.Presence(context.Background(), ch, PresenceOptions{Ordered: true, Limit: 1, Cursor: unordered.Cursor})
+	require.ErrorIs(t, err, ErrorBadRequest, "an unordered cursor in an ordered read")
 	res2, err := m.Presence(context.Background(), "empty", PresenceOptions{Ordered: true, Limit: 2})
 	require.NoError(t, err)
 	require.Empty(t, res2.Items)

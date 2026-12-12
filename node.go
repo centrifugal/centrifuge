@@ -314,7 +314,9 @@ func (n *Node) SetBroker(b Broker) {
 	}
 }
 
-// SetPresenceManager allows setting PresenceManager to use.
+// SetPresenceManager allows setting PresenceManager to use. The PresenceManager
+// also publishes and delivers join/leave messages: with none set (nil), there
+// is no presence and no join/leave.
 func (n *Node) SetPresenceManager(m PresenceManager) {
 	n.presenceManager = m
 }
