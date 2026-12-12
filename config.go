@@ -460,6 +460,14 @@ type MetricsConfig struct {
 	// EnableRecoveredPublicationsHistogram enables histogram tracking of number of publications
 	// recovered during subscription successful recovery operations.
 	EnableRecoveredPublicationsHistogram bool
+	// EnablePublicationWriteLagHistogram enables the transport_publication_write_lag_seconds
+	// histogram: the time from Publication.Time, set when the publication is published to the
+	// Broker, to the end of writing it to a client's transport (handing it to the connection,
+	// not its delivery to the client). It is observed for every publication broadcast through
+	// the hub and written to every connection, so it costs per message per connection. Recovered
+	// publications and keyed (shared poll) channels are not observed. Publication.Time is set by
+	// the node which published, so the lag includes the clock difference between nodes.
+	EnablePublicationWriteLagHistogram bool
 	// ExposeTransportAcceptProtocol enables exposing in labels the accept protocol used by client's transport.
 	// If not enabled - empty string will be used as a label value.
 	ExposeTransportAcceptProtocol bool

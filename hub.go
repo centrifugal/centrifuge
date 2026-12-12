@@ -1084,6 +1084,9 @@ type preparedData struct {
 	keyedDeltaIsReal      bool   // true when the patch is a real delta (smaller than full)
 	keyedDeltaJSONSafe    bool   // true when JSON clients can apply the patch, see createFossilDelta
 	keyedDeltaPrevVersion uint64 // version corresponding to the delta's base data (entry.version BEFORE the publish)
+	// pubTime is Publication.Time of a broadcast publication, for the publication
+	// write lag metric.
+	pubTime int64
 }
 
 // createFossilDelta creates a fossil delta from prevData to data, or returns nil
@@ -1477,6 +1480,7 @@ func (s *subShard) broadcastPublication(
 				localDeltaData:  localDeltaData,
 				deltaSub:        key.DeltaType != deltaTypeNone,
 				wasFiltered:     wasFiltered,
+				pubTime:         pubTime,
 			}
 			if wasFiltered {
 				// One marker per publication is enough (same offset for all filtered
