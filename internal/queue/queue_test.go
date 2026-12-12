@@ -165,6 +165,23 @@ func TestQueueAddConsume(t *testing.T) {
 	require.Equal(t, 0, q.Len())
 }
 
+// Remove must not keep a removed item in its slot: it would stay
+// referenced until the slot is reused or the queue resized, as
+// RemoveMany and RemoveManyInto already prevent.
+func TestQueueRemoveClearsSlot(t *testing.T) {
+	q := New(initialCapacity)
+	q.Add(Item{Channel: "a", Data: []byte("1")})
+	q.Add(Item{Channel: "b", Data: []byte("2")})
+	for range 2 {
+		_, ok := q.Remove()
+		require.True(t, ok)
+	}
+	require.Equal(t, initialCapacity, len(q.nodes))
+	for i, item := range q.nodes {
+		require.Equal(t, Item{}, item, "slot %d still holds a removed item", i)
+	}
+}
+
 func TestQueueAddConsumeInBatch(t *testing.T) {
 	// Add many items to queue and then consume.
 	// Make sure item data is expected.
