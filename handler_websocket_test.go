@@ -2706,6 +2706,8 @@ func TestWebsocketHandlerPingFloodClosed(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close(); _ = conn.Close() }()
 
+	pongs := make(chan struct{}, 1)
+	conn.SetPongHandler(func([]byte) error { pongs <- struct{}{}; return nil })
 	closeErr := make(chan error, 1)
 	go func() {
 		for {
@@ -2715,17 +2717,21 @@ func TestWebsocketHandlerPingFloodClosed(t *testing.T) {
 			}
 		}
 	}()
+	// Each ping waits for its pong, so the server has read every ping when it
+	// closes: closing with unread pings would reset the connection on Linux and
+	// could drop the close frame.
 	for i := 0; i < 100; i++ {
-		if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)) != nil {
-			break
+		require.NoError(t, conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)))
+		select {
+		case <-pongs:
+		case err := <-closeErr:
+			require.True(t, websocket.IsCloseError(err, websocket.ClosePolicyViolation), "got %v", err)
+			return
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "ping not answered")
 		}
 	}
-	select {
-	case err := <-closeErr:
-		require.True(t, websocket.IsCloseError(err, websocket.ClosePolicyViolation), "got %v", err)
-	case <-time.After(5 * time.Second):
-		require.Fail(t, "ping flood not closed")
-	}
+	require.Fail(t, "ping flood not closed")
 }
 
 // newDrainTestServer returns the websocket URL of a server whose connect is

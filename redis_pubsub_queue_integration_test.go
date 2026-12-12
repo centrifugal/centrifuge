@@ -51,14 +51,27 @@ func TestRedisBrokerPubSubQueueMaxSize(t *testing.T) {
 	data := []byte(strings.Repeat("x", 1024))
 	used := func() int64 { return b.pubSubBudget.used.Load() }
 
+	dropped := b.node.metrics.brokerPubSub.dropped.WithLabelValues(b.config.Name, "client")
+	droppedBefore := counterValue(t, dropped)
+
 	// The handler is stuck: the connection keeps reading, the budget fills
-	// up and the rest is dropped.
-	for range 200 {
+	// up and the rest is dropped. The first message, held by the handler,
+	// gives the size each message takes from the budget.
+	_, err = b.Publish(context.Background(), "queue", data, PublishOptions{})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return used() > 0 }, 10*time.Second, 10*time.Millisecond)
+	itemSize := used()
+	for range 199 {
 		_, err := b.Publish(context.Background(), "queue", data, PublishOptions{})
 		require.NoError(t, err)
 	}
-	require.Eventually(t, func() bool { return used() > limit-2*1024 }, 10*time.Second, 10*time.Millisecond)
-	require.LessOrEqual(t, used(), int64(limit))
+	// Wait for the read loop to take all 200 messages: a message over the
+	// budget is counted in used for a moment before it is dropped.
+	fit := int64(limit) / itemSize
+	require.Eventually(t, func() bool {
+		return counterValue(t, dropped)-droppedBefore == float64(200-fit)
+	}, 10*time.Second, 10*time.Millisecond)
+	require.Equal(t, fit*itemSize, used())
 
 	// The handler goes on: everything queued is delivered and the budget is
 	// empty again.
