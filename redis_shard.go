@@ -643,7 +643,7 @@ type RedisShardConfig struct {
 	// - rediss://[[[user]:password]@]host:port[/db][?option1=value1&optionN=valueN]
 	// - unix://[[[user]:password]@]path[?option1=value1&optionN=valueN]
 	// It's also possible to use Address with redis+sentinel:// scheme to connect to Redis Sentinel:
-	// - redis+sentinel://[[[user]:password]@]host:port?sentinel_master_name=mymaster?addr=host2:port2&addr=host3:port3
+	// - redis+sentinel://[[[user]:password]@]host:port?sentinel_master_name=mymaster&addr=host2:port2&addr=host3:port3
 	// In case of using redis+sentinel://, sentinel_master_name is required and host:port points to Sentinel instance.
 	// It's also possible to connect to Redis Cluster by providing ClusterAddresses instead of Address.
 	// It's also possible to connect to Redis Sentinel by providing SentinelAddresses instead of Address.
