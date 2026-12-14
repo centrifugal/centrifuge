@@ -18,11 +18,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestRedisPresenceManager(tb testing.TB, n *Node, useCluster bool, userMapping, hashFieldTTL bool, port int) *RedisPresenceManager {
+// newTestRedisPresenceManager runs the node, which starts the sweep: set the
+// config with opts, never on pm.config after this.
+func newTestRedisPresenceManager(tb testing.TB, n *Node, useCluster bool, userMapping, hashFieldTTL bool, port int, opts ...func(*RedisPresenceManagerConfig)) *RedisPresenceManager {
 	if useCluster {
-		return NewTestRedisPresenceManagerClusterWithPrefix(tb, n, getUniquePrefix(), userMapping, port)
+		return NewTestRedisPresenceManagerClusterWithPrefix(tb, n, getUniquePrefix(), userMapping, port, opts...)
 	}
-	return NewTestRedisPresenceManagerWithPrefix(tb, n, getUniquePrefix(), userMapping, hashFieldTTL, port)
+	return NewTestRedisPresenceManagerWithPrefix(tb, n, getUniquePrefix(), userMapping, hashFieldTTL, port, opts...)
+}
+
+func presenceTTL(ttl time.Duration) func(*RedisPresenceManagerConfig) {
+	return func(c *RedisPresenceManagerConfig) { c.PresenceTTL = ttl }
 }
 
 func stopRedisPresenceManager(pm *RedisPresenceManager) {
@@ -31,18 +37,22 @@ func stopRedisPresenceManager(pm *RedisPresenceManager) {
 	}
 }
 
-func NewTestRedisPresenceManagerWithPrefix(tb testing.TB, n *Node, prefix string, userMapping, hashFieldTTL bool, port int) *RedisPresenceManager {
+func NewTestRedisPresenceManagerWithPrefix(tb testing.TB, n *Node, prefix string, userMapping, hashFieldTTL bool, port int, opts ...func(*RedisPresenceManagerConfig)) *RedisPresenceManager {
 	redisConf := testSingleRedisConf(port)
 	s, err := NewRedisShard(n, redisConf)
 	require.NoError(tb, err)
-	pm, err := NewRedisPresenceManager(n, RedisPresenceManagerConfig{
+	conf := RedisPresenceManagerConfig{
 		Prefix: prefix,
 		Shards: []*RedisShard{s},
 		EnableUserMapping: func(_ string) bool {
 			return userMapping
 		},
 		UseHashFieldTTL: hashFieldTTL,
-	})
+	}
+	for _, opt := range opts {
+		opt(&conf)
+	}
+	pm, err := NewRedisPresenceManager(n, conf)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -54,20 +64,24 @@ func NewTestRedisPresenceManagerWithPrefix(tb testing.TB, n *Node, prefix string
 	return pm
 }
 
-func NewTestRedisPresenceManagerClusterWithPrefix(tb testing.TB, n *Node, prefix string, userMapping bool, port int) *RedisPresenceManager {
+func NewTestRedisPresenceManagerClusterWithPrefix(tb testing.TB, n *Node, prefix string, userMapping bool, port int, opts ...func(*RedisPresenceManagerConfig)) *RedisPresenceManager {
 	redisConf := RedisShardConfig{
 		ClusterAddresses: []string{"localhost:" + strconv.Itoa(port), "localhost:" + strconv.Itoa(port+1), "localhost:" + strconv.Itoa(port+2)},
 		IOTimeout:        10 * time.Second,
 	}
 	s, err := NewRedisShard(n, redisConf)
 	require.NoError(tb, err)
-	pm, err := NewRedisPresenceManager(n, RedisPresenceManagerConfig{
+	conf := RedisPresenceManagerConfig{
 		Prefix: prefix,
 		Shards: []*RedisShard{s},
 		EnableUserMapping: func(_ string) bool {
 			return userMapping
 		},
-	})
+	}
+	for _, opt := range opts {
+		opt(&conf)
+	}
+	pm, err := NewRedisPresenceManager(n, conf)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -320,8 +334,7 @@ func TestRedisPresenceManagerWithUserMappingExpire(t *testing.T) {
 		t.Run(tt.Name, func(t *testing.T) {
 			t.Parallel()
 			node := testNode(t)
-			pm := newTestRedisPresenceManager(t, node, tt.UseCluster, true, false, tt.Port)
-			pm.config.PresenceTTL = 2 * time.Second
+			pm := newTestRedisPresenceManager(t, node, tt.UseCluster, true, false, tt.Port, presenceTTL(2*time.Second))
 			defer func() { _ = node.Shutdown(context.Background()) }()
 			defer stopRedisPresenceManager(pm)
 
@@ -399,8 +412,7 @@ func TestRedisPresenceManagerWithHashFieldTTLExpire(t *testing.T) {
 				t.Skip("hash field TTL (HEXPIRE) not supported by this server, skipping test")
 			}
 			node := testNode(t)
-			pm := newTestRedisPresenceManager(t, node, tt.UseCluster, true, true, tt.Port)
-			pm.config.PresenceTTL = 2 * time.Second
+			pm := newTestRedisPresenceManager(t, node, tt.UseCluster, true, true, tt.Port, presenceTTL(2*time.Second))
 			defer func() { _ = node.Shutdown(context.Background()) }()
 			defer stopRedisPresenceManager(pm)
 
