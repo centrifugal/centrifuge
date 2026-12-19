@@ -16,7 +16,11 @@ type PresenceOptions struct {
 	// Cursor of its PresenceResult). Empty string starts from the beginning.
 	// Ignored when Limit <= 0. A cursor is opaque: pass it as received, never
 	// build or change one; its format belongs to the PresenceManager and may
-	// change.
+	// change. Pass it only to a read with the same Ordered and Reverse as the
+	// read which returned it: a PresenceManager may not detect another use,
+	// and its result is then undefined. A cursor the PresenceManager can't
+	// parse (malformed, or of an unordered read passed to an ordered one, or
+	// the other way round) is ErrorBadRequest.
 	Cursor string
 	// Limit controls how many entries a page returns:
 	//   - <= 0: all entries in one result, without pagination;
@@ -40,9 +44,9 @@ type PresenceOptions struct {
 	// stable while members join and leave: a member present during the whole
 	// pagination is returned exactly once. Members join at the end. The
 	// cursor of an ordered read only continues an ordered read in the same
-	// direction.
+	// direction (see Cursor).
 	Ordered bool
-	// Reverse with Ordered: newest first.
+	// Reverse with Ordered: newest first. Ignored without Ordered.
 	Reverse bool
 }
 
