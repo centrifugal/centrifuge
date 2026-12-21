@@ -1996,11 +1996,14 @@ func TestRedisPresencePubSubLossHoldsSweep(t *testing.T) {
 	require.Eventually(t, func() bool { return pm.sweepHeld(s) }, 10*time.Second, 10*time.Millisecond,
 		"a lost presence PUB/SUB connection must hold the sweep")
 
-	// Close ends the loops without holding the sweep.
+	// Shutdown (the presence manager closed, then its shard, which ends the
+	// loops) holds nothing.
 	pm2 := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, nil)
 	s2 := pm2.getShard("room")
 	require.NoError(t, pm2.Close(context.Background()))
-	require.False(t, pm2.sweepHeld(s2))
+	s2.Close()
+	require.Never(t, func() bool { return pm2.sweepHeld(s2) }, 500*time.Millisecond, 10*time.Millisecond,
+		"loops ended by shutdown must not hold the sweep")
 }
 
 // A sweep round whose calls fail holds the sweep, and the next round of the
