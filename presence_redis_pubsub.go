@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/centrifugal/centrifuge/internal/redispartition"
@@ -226,8 +227,10 @@ func (r *defaultPresencePubSubRunner) run(s *presencePubSubShard, h PresenceEven
 				logFields[k] = v
 			}
 			logFields["pub_sub_shard"] = psShardIndex
-			// Allocated outside runForever: probe state must survive loop restarts.
+			// Allocated outside runForever: probe state and the sweep hold
+			// must survive loop restarts.
 			probeState := &pubSubProbeState{}
+			hold := m.newPubSubLoopHold(s.shard)
 			go m.runForever(func() {
 				select {
 				case <-m.closeCh:
@@ -235,10 +238,12 @@ func (r *defaultPresencePubSubRunner) run(s *presencePubSubShard, h PresenceEven
 				default:
 				}
 				m.runPubSub(s, h, logFields, partition, psShardIndex, m.useShardedPubSub(s.shard), probeState, func(err error) {
+					hold.started(err)
 					s.pubSubStartChannels[partition][psShardIndex].once.Do(func() {
 						s.pubSubStartChannels[partition][psShardIndex].errCh <- err
 					})
 				})
+				hold.ended()
 			})
 		}
 	}
@@ -339,6 +344,64 @@ func (m *RedisPresenceManager) runPubSub(s *presencePubSubShard, h PresenceEvent
 		useShardedPubSub,
 		startOnce,
 	)
+}
+
+// errPresencePubSubLost holds the sweep when a presence PUB/SUB loop ends.
+var errPresencePubSubLost = errors.New("presence PUB/SUB connection lost")
+
+// pubSubLoopHold holds the sweep of a shard for one presence PUB/SUB loop,
+// across its restarts. Every node keeps this connection, with clients or
+// without, so every node notices an outage of the shard, not only one whose
+// presence calls failed (see holdSweep).
+//
+// The loop ending holds the sweep: its connection was lost (an error, or the
+// connection's keepalive timing out when Redis is unreachable) or could not
+// be set up, as when Redis is unavailable. The loop starting again after an
+// end holds it once more: Redis is back then, and the hold counts from there.
+// A hold from the last end alone may run out early, as that end comes a
+// restart attempt before Redis is back, and an attempt takes up to the
+// connect timeout, or the IO timeout with Redis accepting connections but
+// not replying. A loop restarted with Redis available (a slot moved, a
+// resubscribe error) holds the sweep too, which only puts off leaves. Nothing
+// is held once the presence manager is closed.
+//
+// A runner of its own (newPresencePubSubRunnerHook) keeps one per loop, as
+// defaultPresencePubSubRunner does: started with every start result of the
+// loop (startOnce), ended when the loop returns.
+type pubSubLoopHold struct {
+	m          *RedisPresenceManager
+	shard      *RedisShard
+	restarting atomic.Bool
+}
+
+func (m *RedisPresenceManager) newPubSubLoopHold(shard *RedisShard) *pubSubLoopHold {
+	return &pubSubLoopHold{m: m, shard: shard}
+}
+
+// ended is called when the loop returns.
+func (h *pubSubLoopHold) ended() {
+	if h.m.isClosed() {
+		return
+	}
+	h.restarting.Store(true)
+	h.m.holdSweep(h.shard, errPresencePubSubLost)
+}
+
+// started is called with the loop's start result (nil once it subscribed).
+func (h *pubSubLoopHold) started(err error) {
+	if err != nil || !h.restarting.Swap(false) || h.m.isClosed() {
+		return
+	}
+	h.m.holdSweep(h.shard, errPresencePubSubLost)
+}
+
+func (m *RedisPresenceManager) isClosed() bool {
+	select {
+	case <-m.closeCh:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *RedisPresenceManager) handleMessage(s *RedisShard, h PresenceEventHandler, chID string, data []byte) error {
