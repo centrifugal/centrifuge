@@ -576,6 +576,29 @@ func TestPubSubSyncItem(t *testing.T) {
 	require.False(t, s.SyncItem("ch", 1, "after stop", 0))
 }
 
+// DropItems removes matching queued items of a buffering channel, keeps the
+// order of the others and releases the dropped items' size.
+func TestPubSubSyncDropItems(t *testing.T) {
+	var s PubSubSync[string]
+	isOld := func(item string) bool { return item == "old" }
+	size := func(string) int { return 2 }
+	require.Zero(t, s.DropItems("ch", isOld, size, 10), "no buffer")
+	b := s.StartBuffering("ch")
+	require.True(t, s.SyncItem("ch", 2, "old", 10))
+	require.True(t, s.SyncItem("ch", 2, "keep1", 10))
+	require.True(t, s.SyncItem("ch", 2, "old", 10))
+	require.Equal(t, 6, s.Held())
+	require.Equal(t, 2, s.DropItems("ch", isOld, size, 10))
+	require.Equal(t, 2, s.Held())
+	require.Zero(t, s.DropItems("ch", isOld, size, 10), "nothing left to drop")
+	require.True(t, s.SyncItem("ch", 2, "keep2", 10))
+	var written []string
+	require.False(t, s.StopBuffering(b, func(item string) { written = append(written, item) }))
+	require.Equal(t, []string{"keep1", "keep2"}, written)
+	require.Zero(t, s.Held())
+	require.Zero(t, s.DropItems("ch", isOld, size, 10), "stopped")
+}
+
 // An item over the limit is dropped without overflowing the buffer: the
 // subscription does not resync for it.
 func TestPubSubSyncItemOverLimit(t *testing.T) {

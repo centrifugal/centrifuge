@@ -6128,6 +6128,27 @@ func (c *Client) syncOwnJoin(ch string, join *protocol.Join, data []byte, batchC
 	}, c.node.config.ClientQueueMaxSize)
 }
 
+// dropStaleOwnJoins drops the client's own joins queued by syncOwnJoin when
+// its own leave comes while it subscribes to the channel again: the leave is
+// of an earlier subscription (the new one is not committed), and so are joins
+// queued before it, as a channel's join and leave messages come in the order
+// they were published, and the new subscription's join is published after the
+// earlier one's leave. Without it a join of the earlier subscription, delayed
+// in PUB/SUB, would come after the new subscription's result, then its own
+// join: two joins without a leave between (the leave is dropped, the
+// subscription not being committed). A join StopBuffering already writes is
+// not dropped.
+func (c *Client) dropStaleOwnJoins(ch string, leave *protocol.Leave) {
+	if !c.pubSubSync.Buffering() || leave.Info == nil || leave.Info.Client != c.uid {
+		return
+	}
+	c.pubSubSync.DropItems(ch, func(q pendingPublication) bool {
+		return q.joinLeave == protocol.FrameTypePushJoin
+	}, func(q pendingPublication) int {
+		return len(q.prep.fullData)
+	}, c.node.config.ClientQueueMaxSize)
+}
+
 func (c *Client) writeJoin(ch string, join *protocol.Join, data []byte, batchConfig ChannelBatchConfig) error {
 	if c.node.logEnabled(LogLevelTrace) {
 		c.traceOutPush(&protocol.Push{Channel: ch, Join: join})
@@ -6156,6 +6177,7 @@ func (c *Client) writeLeave(ch string, leave *protocol.Leave, data []byte, batch
 	if c.node.logEnabled(LogLevelTrace) {
 		c.traceOutPush(&protocol.Push{Channel: ch, Leave: leave})
 	}
+	c.dropStaleOwnJoins(ch, leave)
 	if hasFlag(c.transport.DisabledPushFlags(), PushFlagLeave) {
 		return nil
 	}
