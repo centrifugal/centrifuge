@@ -7922,6 +7922,119 @@ func TestClientMapSubscribeConcurrentUnsubscribeOrder(t *testing.T) {
 	require.False(t, client.IsSubscribed(ch))
 }
 
+// A join and a leave of another client coming between the go-live commit of
+// a map subscribe and its reply come after the subscribe result: the
+// subscription still buffers, and they are queued as its publications are.
+func TestClientMapSubscribeJoinLeaveAfterCommitOrder(t *testing.T) {
+	setIsInTest(t)
+	ch := testChannelRecoveryOrderingPrefix + "_map_join_leave_after_commit"
+	node, err := New(Config{
+		LogLevel:   LogLevelTrace,
+		LogHandler: func(entry LogEntry) {},
+		Map: MapConfig{
+			GetMapChannelOptions: func(channel string) MapChannelOptions {
+				return MapChannelOptions{Mode: MapModeRecoverable, KeyTTL: time.Minute, MinPageSize: 1}
+			},
+		},
+	})
+	require.NoError(t, err)
+	mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
+	require.NoError(t, err)
+	node.SetMapBroker(mapBroker)
+	node.OnConnect(func(c *Client) {
+		c.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
+			cb(SubscribeReply{Options: SubscribeOptions{Type: SubscriptionTypeMap, EmitJoinLeave: true, PushJoinLeave: true}}, nil)
+		})
+		c.OnUnsubscribe(func(UnsubscribeEvent) {})
+	})
+	require.NoError(t, node.Run())
+	defer func() { _ = node.Shutdown(context.Background()) }()
+	res, err := node.MapPublish(context.Background(), ch, "key", MapPublishOptions{Data: []byte(`{}`)})
+	require.NoError(t, err)
+
+	transport := newTestTransport(func() {})
+	sink := make(chan []byte, 1024)
+	transport.sink = sink
+	client := newTestConnectedClientWithTransport(t, context.Background(), node, transport, "42")
+	drainSink(sink)
+
+	afterCommit := func(channel string) {
+		if channel == ch {
+			other := &ClientInfo{ClientID: "other", UserID: "o"}
+			require.NoError(t, node.hub.broadcastJoin(ch, other, ChannelBatchConfig{}))
+			require.NoError(t, node.hub.broadcastLeave(ch, other, ChannelBatchConfig{}))
+		}
+	}
+	testAfterMapCommit.Store(&afterCommit)
+	addCleanup(t, func() { testAfterMapCommit.Store(nil) })
+
+	require.NoError(t, client.handleSubscribe(&protocol.SubscribeRequest{
+		Channel: ch, Type: int32(SubscriptionTypeMap), Phase: MapPhaseLive,
+		Recover: true, Offset: res.Position.Offset, Epoch: res.Position.Epoch,
+	}, &protocol.Command{Id: 2}, time.Now(), testReplyWriterWrapper().rw))
+
+	var order []string
+	require.Eventually(t, func() bool {
+		for _, frame := range drainSink(sink) {
+			decoder := newReplyDecoder(protocol.TypeJSON, frame)
+			for {
+				reply, err := decoder.Decode()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				require.NoError(t, err)
+				switch {
+				case reply.Id == 2 && reply.Subscribe != nil:
+					order = append(order, "subscribe")
+				case reply.Push != nil && reply.Push.Join != nil && reply.Push.Join.Info.Client == "other":
+					order = append(order, "join")
+				case reply.Push != nil && reply.Push.Leave != nil && reply.Push.Leave.Info.Client == "other":
+					order = append(order, "leave")
+				}
+			}
+		}
+		return len(order) == 3
+	}, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, []string{"subscribe", "join", "leave"}, order)
+}
+
+// A join or leave queued for a committed subscription is written only to it:
+// one which got into the buffer of a later subscription of the channel (the
+// client unsubscribed and subscribed again between its check and its
+// queueing) is not written after that subscription's result.
+func TestClientPendingJoinLeaveOnlyToItsSubscription(t *testing.T) {
+	t.Parallel()
+	node := defaultTestNodeT(t)
+	node.OnConnect(func(c *Client) {
+		c.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
+			cb(SubscribeReply{Options: SubscribeOptions{EmitJoinLeave: true, PushJoinLeave: true}}, nil)
+		})
+	})
+	transport := newTestTransport(func() {})
+	sink := make(chan []byte, 1024)
+	transport.sink = sink
+	client := newTestConnectedClientWithTransport(t, context.Background(), node, transport, "42")
+	subscribeClientV2(t, client, "ch")
+	drainSink(sink)
+	client.mu.RLock()
+	subGen := client.channels["ch"].subGen
+	client.mu.RUnlock()
+
+	client.writePendingJoinLeave(pendingPublication{channel: "ch", prep: preparedData{fullData: []byte("stale")}, joinLeave: protocol.FrameTypePushJoin, subGen: subGen + 1})
+	client.writePendingJoinLeave(pendingPublication{channel: "ch", prep: preparedData{fullData: []byte("current")}, joinLeave: protocol.FrameTypePushJoin, subGen: subGen})
+	// The frames are checked for the two payloads only: the subscriber's own
+	// join may come meanwhile.
+	var all strings.Builder
+	collect := func() string {
+		for _, frame := range drainSink(sink) {
+			all.Write(frame)
+		}
+		return all.String()
+	}
+	require.Eventually(t, func() bool { return strings.Contains(collect(), "current") }, 2*time.Second, 10*time.Millisecond)
+	require.Never(t, func() bool { return strings.Contains(collect(), "stale") }, 100*time.Millisecond, 10*time.Millisecond)
+}
+
 // An unsubscribe starting between the go-live commit of a map subscribe and its
 // reply waits for the subscribe request: the unsubscribe push comes after the
 // subscribe result.
