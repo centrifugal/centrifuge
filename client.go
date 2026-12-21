@@ -6130,10 +6130,12 @@ func (c *Client) syncOwnJoin(ch string, join *protocol.Join, data []byte, batchC
 
 // dropStaleOwnJoins drops the client's own joins queued by syncOwnJoin when
 // its own leave comes while it subscribes to the channel again: the leave is
-// of an earlier subscription (the new one is not committed), and so are joins
-// queued before it, as a channel's join and leave messages come in the order
-// they were published, and the new subscription's join is published after the
-// earlier one's leave. Without it a join of the earlier subscription, delayed
+// of an earlier subscription (the new one is not done subscribing, so it
+// cannot be unsubscribed yet), and so are joins queued before it, as a
+// channel's join and leave messages come in the order they were published,
+// and the new subscription's join is published after the earlier one's leave
+// (a resubscribe waits for the pending leave; if that wait times out the old
+// entry is usually still there and the add publishes no join). Without it a join of the earlier subscription, delayed
 // in PUB/SUB, would come after the new subscription's result, then its own
 // join: two joins without a leave between (the leave is dropped, the
 // subscription not being committed). A join StopBuffering already writes is

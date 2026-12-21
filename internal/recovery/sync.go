@@ -249,7 +249,7 @@ func (s *PubSubSync[T]) DropItems(channel string, drop func(T) bool, size func(T
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.phase == phaseStopped || len(b.queue) == 0 {
+	if b.phase == phaseStopped || !b.queueHas(drop) {
 		return 0
 	}
 	removed, released := 0, 0
@@ -271,13 +271,23 @@ func (s *PubSubSync[T]) DropItems(channel string, drop func(T) bool, size func(T
 			kept[n-1] = append(kept[n-1], item)
 		}
 	}
-	if removed == 0 {
-		return 0
-	}
 	b.queue = kept
 	b.queueSize -= released
 	s.release(released)
 	return removed
+}
+
+// queueHas reports whether a queued item matches, so that DropItems builds
+// a new queue only when it drops something.
+func (b *Buffer[T]) queueHas(match func(T) bool) bool {
+	for _, chunk := range b.queue {
+		for _, item := range chunk {
+			if match(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // reserve counts size into held, unless it doesn't fit into maxSize. It returns

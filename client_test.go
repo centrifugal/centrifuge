@@ -10736,8 +10736,7 @@ func waitOwnJoin(t *testing.T, sink chan []byte, ch, clientID string) {
 // result, not two joins without a leave between.
 func TestClientStaleOwnJoinDroppedByOwnLeave(t *testing.T) {
 	t.Parallel()
-	node := defaultTestNode()
-	defer func() { _ = node.Shutdown(context.Background()) }()
+	node := defaultTestNodeT(t)
 	client := newTestConnectedClientV2(t, node, "u")
 	own := &protocol.ClientInfo{Client: client.ID(), User: "u"}
 	other := &protocol.ClientInfo{Client: "other", User: "o"}
@@ -10753,6 +10752,7 @@ func TestClientStaleOwnJoinDroppedByOwnLeave(t *testing.T) {
 		written = append(written, string(q.prep.fullData))
 	})
 	require.Equal(t, []string{"join-new"}, written)
+	require.Zero(t, client.pubSubSync.Held(), "the dropped join's size is released")
 }
 
 // A subscription with presence is in presence before its subscribe reply is

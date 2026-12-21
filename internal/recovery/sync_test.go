@@ -3,6 +3,7 @@ package recovery
 import (
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -597,6 +598,39 @@ func TestPubSubSyncDropItems(t *testing.T) {
 	require.Equal(t, []string{"keep1", "keep2"}, written)
 	require.Zero(t, s.Held())
 	require.Zero(t, s.DropItems("ch", isOld, size, 10), "stopped")
+}
+
+// DropItems over a queue of several chunks, publications among the items,
+// without a limit (nothing counted, nothing released), and a queue which
+// keeps growing after the drop.
+func TestPubSubSyncDropItemsChunks(t *testing.T) {
+	var s PubSubSync[string]
+	b := s.StartQueueing("ch")
+	var want []string
+	for i := 0; i < 20; i++ {
+		item := "keep" + strconv.Itoa(i)
+		if i%3 == 0 {
+			item = "old" + strconv.Itoa(i)
+		} else {
+			want = append(want, item)
+		}
+		if i%5 == 0 {
+			require.True(t, s.SyncPublication("ch", &protocol.Publication{Offset: uint64(i + 1)}, "", 1, item, 0))
+		} else {
+			require.True(t, s.SyncItem("ch", 1, item, 0))
+		}
+	}
+	isOld := func(item string) bool { return strings.HasPrefix(item, "old") }
+	require.Equal(t, 7, s.DropItems("ch", isOld, func(string) int { return 1 }, 0))
+	require.Zero(t, s.Held())
+	for i := 20; i < 30; i++ {
+		item := "keep" + strconv.Itoa(i)
+		want = append(want, item)
+		require.True(t, s.SyncItem("ch", 1, item, 0))
+	}
+	var written []string
+	require.False(t, s.StopBuffering(b, func(item string) { written = append(written, item) }))
+	require.Equal(t, want, written)
 }
 
 // An item over the limit is dropped without overflowing the buffer: the
