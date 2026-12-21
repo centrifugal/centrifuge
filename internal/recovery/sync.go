@@ -235,6 +235,61 @@ func (s *PubSubSync[T]) SyncItem(channel string, size int, item T, maxSize int) 
 	return true
 }
 
+// DropItems removes the queued items of the channel for which drop returns
+// true, while the channel is buffering, and returns how many it removed. size
+// is an item's size as given to SyncItem (or SyncPublication) with maxSize:
+// it is released as StopBuffering would release it once written. Items
+// StopBuffering already took to write are not removed.
+func (s *PubSubSync[T]) DropItems(channel string, drop func(T) bool, size func(T) int, maxSize int) int {
+	s.mu.RLock()
+	b, ok := s.buffers[channel]
+	s.mu.RUnlock()
+	if !ok {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.phase == phaseStopped || !b.queueHas(drop) {
+		return 0
+	}
+	removed, released := 0, 0
+	var kept [][]T
+	for _, chunk := range b.queue {
+		for _, item := range chunk {
+			if drop(item) {
+				removed++
+				if maxSize > 0 {
+					released += size(item)
+				}
+				continue
+			}
+			n := len(kept)
+			if n == 0 || len(kept[n-1]) == cap(kept[n-1]) {
+				kept = append(kept, make([]T, 0, cap(chunk)))
+				n++
+			}
+			kept[n-1] = append(kept[n-1], item)
+		}
+	}
+	b.queue = kept
+	b.queueSize -= released
+	s.release(released)
+	return removed
+}
+
+// queueHas reports whether a queued item matches, so that DropItems builds
+// a new queue only when it drops something.
+func (b *Buffer[T]) queueHas(match func(T) bool) bool {
+	for _, chunk := range b.queue {
+		for _, item := range chunk {
+			if match(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // reserve counts size into held, unless it doesn't fit into maxSize. It returns
 // what it counted: nothing without a limit. Not generic, so that it is inlined.
 func reserve(held *atomic.Int64, size int, maxSize int) (counted int, ok bool) {

@@ -10730,6 +10730,31 @@ func waitOwnJoin(t *testing.T, sink chan []byte, ch, clientID string) {
 	}
 }
 
+// A join of an earlier subscription delayed in PUB/SUB, coming while the
+// client subscribes to the channel again, is dropped once that subscription's
+// leave comes: only the new subscription's own join is written after its
+// result, not two joins without a leave between.
+func TestClientStaleOwnJoinDroppedByOwnLeave(t *testing.T) {
+	t.Parallel()
+	node := defaultTestNodeT(t)
+	client := newTestConnectedClientV2(t, node, "u")
+	own := &protocol.ClientInfo{Client: client.ID(), User: "u"}
+	other := &protocol.ClientInfo{Client: "other", User: "o"}
+
+	b := client.pubSubSync.StartBuffering("ch")
+	require.NoError(t, client.writeJoin("ch", &protocol.Join{Info: own}, []byte("join-old"), ChannelBatchConfig{}))
+	require.NoError(t, client.writeLeave("ch", &protocol.Leave{Info: other}, []byte("leave-other"), ChannelBatchConfig{}))
+	require.NoError(t, client.writeLeave("ch", &protocol.Leave{Info: own}, []byte("leave-old"), ChannelBatchConfig{}))
+	require.NoError(t, client.writeJoin("ch", &protocol.Join{Info: own}, []byte("join-new"), ChannelBatchConfig{}))
+
+	var written []string
+	client.pubSubSync.StopBuffering(b, func(q pendingPublication) {
+		written = append(written, string(q.prep.fullData))
+	})
+	require.Equal(t, []string{"join-new"}, written)
+	require.Zero(t, client.pubSubSync.Held(), "the dropped join's size is released")
+}
+
 // A subscription with presence is in presence before its subscribe reply is
 // written, with join/leave too (its join is published by that add). The
 // subscriber still gets its own join, after the reply: the add publishes it
