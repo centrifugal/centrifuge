@@ -2021,6 +2021,31 @@ func TestRedisPresencePubSubLossHoldsSweep(t *testing.T) {
 		"loops ended by shutdown must not hold the sweep")
 }
 
+// A start result of an ended run of the loop (its goroutine reporting after
+// the connection was lost) does not take the restart's hold. Not parallel:
+// another test killing PUB/SUB connections would end this manager's loops.
+func TestRedisPresencePubSubLoopHoldIgnoresEndedRun(t *testing.T) {
+	pm := newRedisSweepManager(t, redisJoinLeaveCase{name: "zset"}, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, nil)
+	s := pm.getShard("room")
+	hold := pm.sweepHold[s]
+	h := pm.newPubSubLoopHold(s)
+	first := h.run()
+	h.started(first, nil)
+	require.False(t, pm.sweepHeld(s), "a first start holds nothing")
+	h.ended()
+	require.True(t, pm.sweepHeld(s), "an ended loop holds the sweep")
+	hold.Store(0)
+	h.started(first, nil)
+	require.False(t, pm.sweepHeld(s), "a late start result of the ended run holds nothing")
+	h.started(h.run(), errors.New("connect failed"))
+	require.False(t, pm.sweepHeld(s), "a failed restart holds nothing more")
+	h.started(h.run(), nil)
+	require.True(t, pm.sweepHeld(s), "the restart subscribing holds the sweep")
+	hold.Store(0)
+	h.started(h.run(), nil)
+	require.False(t, pm.sweepHeld(s), "one hold per end")
+}
+
 // A sweep round whose calls fail holds the sweep, and the next round of the
 // same index sees it: the failed channels stay due, and taking them again at
 // once would hammer a Redis which refuses the calls.

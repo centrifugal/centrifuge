@@ -237,8 +237,9 @@ func (r *defaultPresencePubSubRunner) run(s *presencePubSubShard, h PresenceEven
 					return
 				default:
 				}
+				run := hold.run()
 				m.runPubSub(s, h, logFields, partition, psShardIndex, m.useShardedPubSub(s.shard), probeState, func(err error) {
-					hold.started(err)
+					hold.started(run, err)
 					s.pubSubStartChannels[partition][psShardIndex].once.Do(func() {
 						s.pubSubStartChannels[partition][psShardIndex].errCh <- err
 					})
@@ -367,19 +368,30 @@ var errPresencePubSubLost = errors.New("presence PUB/SUB connection lost")
 //
 // A runner of its own (newPresencePubSubRunnerHook) keeps one per loop, as
 // defaultPresencePubSubRunner does: started with every start result of the
-// loop (startOnce), ended when the loop returns.
+// loop (startOnce) and the run it was taken for before the loop started,
+// ended when the loop returns.
 type pubSubLoopHold struct {
 	m          *RedisPresenceManager
 	shard      *RedisShard
 	restarting atomic.Bool
+	// runs counts the loop's ends. A start result of an earlier run, which
+	// a goroutine of that run may report after the run ended (its connection
+	// lost just after it subscribed), is not the restart's.
+	runs atomic.Uint64
 }
 
 func (m *RedisPresenceManager) newPubSubLoopHold(shard *RedisShard) *pubSubLoopHold {
 	return &pubSubLoopHold{m: m, shard: shard}
 }
 
+// run is the loop's current run, taken before it starts.
+func (h *pubSubLoopHold) run() uint64 {
+	return h.runs.Load()
+}
+
 // ended is called when the loop returns.
 func (h *pubSubLoopHold) ended() {
+	h.runs.Add(1)
 	if h.m.isClosed() {
 		return
 	}
@@ -387,9 +399,10 @@ func (h *pubSubLoopHold) ended() {
 	h.m.holdSweep(h.shard, errPresencePubSubLost)
 }
 
-// started is called with the loop's start result (nil once it subscribed).
-func (h *pubSubLoopHold) started(err error) {
-	if err != nil || !h.restarting.Swap(false) || h.m.isClosed() {
+// started is called with a start result of the loop's run (nil once it
+// subscribed).
+func (h *pubSubLoopHold) started(run uint64, err error) {
+	if err != nil || run != h.runs.Load() || !h.restarting.Swap(false) || h.m.isClosed() {
 		return
 	}
 	h.m.holdSweep(h.shard, errPresencePubSubLost)
