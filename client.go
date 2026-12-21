@@ -6078,6 +6078,9 @@ type pendingPublication struct {
 	// joinLeave is FrameTypePushJoin for the client's own queued join (its
 	// encoded push in prep.fullData, see syncOwnJoin), zero for a publication.
 	joinLeave protocol.FrameType
+	// ownJoin marks the client's own join (syncOwnJoin), which an own leave of
+	// an earlier subscription drops (dropStaleOwnJoins).
+	ownJoin bool
 }
 
 // writePendingPublication checks and writes a queued publication under c.mu. The
@@ -6124,7 +6127,7 @@ func (c *Client) syncOwnJoin(ch string, join *protocol.Join, data []byte, batchC
 		return false
 	}
 	return c.pubSubSync.SyncItem(ch, len(data), pendingPublication{
-		channel: ch, prep: preparedData{fullData: data}, batchConfig: batchConfig, joinLeave: protocol.FrameTypePushJoin,
+		channel: ch, prep: preparedData{fullData: data}, batchConfig: batchConfig, joinLeave: protocol.FrameTypePushJoin, ownJoin: true,
 	}, c.node.config.ClientQueueMaxSize)
 }
 
@@ -6145,7 +6148,7 @@ func (c *Client) dropStaleOwnJoins(ch string, leave *protocol.Leave) {
 		return
 	}
 	c.pubSubSync.DropItems(ch, func(q pendingPublication) bool {
-		return q.joinLeave == protocol.FrameTypePushJoin
+		return q.ownJoin
 	}, func(q pendingPublication) int {
 		return len(q.prep.fullData)
 	}, c.node.config.ClientQueueMaxSize)
