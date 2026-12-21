@@ -1996,12 +1996,17 @@ func TestRedisPresencePubSubLossHoldsSweep(t *testing.T) {
 
 	// The same connection error a Redis restart or failover produces.
 	require.NoError(t, probeTestRedisDo(t, "127.0.0.1:6379", "CLIENT", "KILL", "TYPE", "pubsub").Error())
-	require.Eventually(t, func() bool { return pm.sweepHeld(s) }, 10*time.Second, 10*time.Millisecond,
-		"a lost presence PUB/SUB connection must hold the sweep")
-	// The loop restarts after a 250ms backoff: past the end's hold before
-	// that, the restart's subscribe must hold the sweep again, counted from
-	// Redis being back.
-	clock.Store(start + 2*int64(pm.sweepHoldDuration().Seconds()))
+	// The loop restarts after a 250ms backoff: the clock moves past the
+	// end's hold as soon as it is seen, before that, and the restart's
+	// subscribe must hold the sweep again, counted from Redis being back.
+	later := start + 2*int64(pm.sweepHoldDuration().Seconds())
+	require.Eventually(t, func() bool {
+		if !pm.sweepHeld(s) {
+			return false
+		}
+		clock.Store(later)
+		return true
+	}, 10*time.Second, time.Millisecond, "a lost presence PUB/SUB connection must hold the sweep")
 	require.False(t, pm.sweepHeld(s))
 	require.Eventually(t, func() bool { return pm.sweepHeld(s) }, 10*time.Second, 10*time.Millisecond,
 		"a presence PUB/SUB loop subscribing again after an end must hold the sweep")
