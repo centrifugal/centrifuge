@@ -6154,6 +6154,21 @@ func (c *Client) dropStaleOwnJoins(ch string, leave *protocol.Leave) {
 	}, c.node.config.ClientQueueMaxSize)
 }
 
+// syncCommittedJoinLeave queues a join or leave of a committed subscription
+// which still buffers, to be written by StopBuffering in order with the
+// publications queued there (see PubSubSync.SyncItem). A map subscription is
+// committed before its reply is written: written at once, a join or leave
+// coming then would go before the subscription's result. Reports whether it
+// was queued; when the channel does not buffer the caller writes it.
+func (c *Client) syncCommittedJoinLeave(ch string, data []byte, batchConfig ChannelBatchConfig, frameType protocol.FrameType) bool {
+	if !c.pubSubSync.Buffering() {
+		return false
+	}
+	return c.pubSubSync.SyncItem(ch, len(data), pendingPublication{
+		channel: ch, prep: preparedData{fullData: data}, batchConfig: batchConfig, joinLeave: frameType,
+	}, c.node.config.ClientQueueMaxSize)
+}
+
 func (c *Client) writeJoin(ch string, join *protocol.Join, data []byte, batchConfig ChannelBatchConfig) error {
 	if c.node.logEnabled(LogLevelTrace) {
 		c.traceOutPush(&protocol.Push{Channel: ch, Join: join})
@@ -6175,6 +6190,9 @@ func (c *Client) writeJoin(ch string, join *protocol.Join, data []byte, batchCon
 		return nil
 	}
 	c.mu.RUnlock()
+	if c.syncCommittedJoinLeave(ch, data, batchConfig, protocol.FrameTypePushJoin) {
+		return nil
+	}
 	return c.writeEncodedPushData(data, ch, "", protocol.FrameTypePushJoin, batchConfig)
 }
 
@@ -6197,6 +6215,9 @@ func (c *Client) writeLeave(ch string, leave *protocol.Leave, data []byte, batch
 		return nil
 	}
 	c.mu.RUnlock()
+	if c.syncCommittedJoinLeave(ch, data, batchConfig, protocol.FrameTypePushLeave) {
+		return nil
+	}
 	return c.writeEncodedPushData(data, ch, "", protocol.FrameTypePushLeave, batchConfig)
 }
 
