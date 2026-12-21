@@ -6075,12 +6075,18 @@ type pendingPublication struct {
 	// nowUnix is the broadcast time: written later, the position counts as
 	// checked a bit earlier than it was, which only brings the next check closer.
 	nowUnix int64
-	// joinLeave is FrameTypePushJoin for the client's own queued join (its
-	// encoded push in prep.fullData, see syncOwnJoin), zero for a publication.
+	// joinLeave is the frame type of a queued join or leave (its encoded push
+	// in prep.fullData): the client's own join (syncOwnJoin), or a join or
+	// leave of a committed subscription which still buffers
+	// (syncCommittedJoinLeave). Zero for a publication.
 	joinLeave protocol.FrameType
 	// ownJoin marks the client's own join (syncOwnJoin), which an own leave of
 	// an earlier subscription drops (dropStaleOwnJoins).
 	ownJoin bool
+	// subGen is the subscription a join or leave queued by
+	// syncCommittedJoinLeave was checked for: written only to it. Zero for the
+	// client's own join, queued before its subscription is committed.
+	subGen uint64
 }
 
 // writePendingPublication checks and writes a queued publication under c.mu. The
@@ -6105,13 +6111,16 @@ func (c *Client) writePendingPublication(q pendingPublication) {
 	}
 }
 
-// writePendingJoinLeave writes a join queued while the client subscribed (see
-// syncOwnJoin), under c.mu, as writePendingPublication: before an unsubscribe
-// of the subscription or not at all.
+// writePendingJoinLeave writes a queued join or leave (syncOwnJoin,
+// syncCommittedJoinLeave) under c.mu, as writePendingPublication: before an
+// unsubscribe of the subscription or not at all, and one checked for a
+// subscription only to that subscription, not to a later one of the channel
+// whose buffer it got into.
 func (c *Client) writePendingJoinLeave(q pendingPublication) {
 	c.mu.Lock()
 	channelContext, ok := c.channels[q.channel]
-	if ok && channelHasFlag(channelContext.flags, flagSubscribed) && channelHasFlag(channelContext.flags, flagPushJoinLeave) {
+	if ok && channelHasFlag(channelContext.flags, flagSubscribed) && channelHasFlag(channelContext.flags, flagPushJoinLeave) &&
+		(q.subGen == 0 || q.subGen == channelContext.subGen) {
 		_ = c.writeEncodedPushData(q.prep.fullData, q.channel, "", q.joinLeave, q.batchConfig)
 	}
 	c.mu.Unlock()
@@ -6159,13 +6168,16 @@ func (c *Client) dropStaleOwnJoins(ch string, leave *protocol.Leave) {
 // publications queued there (see PubSubSync.SyncItem). A map subscription is
 // committed before its reply is written: written at once, a join or leave
 // coming then would go before the subscription's result. Reports whether it
-// was queued; when the channel does not buffer the caller writes it.
-func (c *Client) syncCommittedJoinLeave(ch string, data []byte, batchConfig ChannelBatchConfig, frameType protocol.FrameType) bool {
+// was queued; when the channel does not buffer the caller writes it. subGen
+// is the subscription the caller checked: the item is written only to it.
+// Like any queued item it is delivered at most once: one over
+// ClientQueueMaxSize is dropped.
+func (c *Client) syncCommittedJoinLeave(ch string, subGen uint64, data []byte, batchConfig ChannelBatchConfig, frameType protocol.FrameType) bool {
 	if !c.pubSubSync.Buffering() {
 		return false
 	}
 	return c.pubSubSync.SyncItem(ch, len(data), pendingPublication{
-		channel: ch, prep: preparedData{fullData: data}, batchConfig: batchConfig, joinLeave: frameType,
+		channel: ch, prep: preparedData{fullData: data}, batchConfig: batchConfig, joinLeave: frameType, subGen: subGen,
 	}, c.node.config.ClientQueueMaxSize)
 }
 
@@ -6189,8 +6201,9 @@ func (c *Client) writeJoin(ch string, join *protocol.Join, data []byte, batchCon
 		c.mu.RUnlock()
 		return nil
 	}
+	subGen := channelContext.subGen
 	c.mu.RUnlock()
-	if c.syncCommittedJoinLeave(ch, data, batchConfig, protocol.FrameTypePushJoin) {
+	if c.syncCommittedJoinLeave(ch, subGen, data, batchConfig, protocol.FrameTypePushJoin) {
 		return nil
 	}
 	return c.writeEncodedPushData(data, ch, "", protocol.FrameTypePushJoin, batchConfig)
@@ -6214,8 +6227,9 @@ func (c *Client) writeLeave(ch string, leave *protocol.Leave, data []byte, batch
 		c.mu.RUnlock()
 		return nil
 	}
+	subGen := channelContext.subGen
 	c.mu.RUnlock()
-	if c.syncCommittedJoinLeave(ch, data, batchConfig, protocol.FrameTypePushLeave) {
+	if c.syncCommittedJoinLeave(ch, subGen, data, batchConfig, protocol.FrameTypePushLeave) {
 		return nil
 	}
 	return c.writeEncodedPushData(data, ch, "", protocol.FrameTypePushLeave, batchConfig)

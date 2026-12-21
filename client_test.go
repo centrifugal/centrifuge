@@ -7998,6 +7998,43 @@ func TestClientMapSubscribeJoinLeaveAfterCommitOrder(t *testing.T) {
 	require.Equal(t, []string{"subscribe", "join", "leave"}, order)
 }
 
+// A join or leave queued for a committed subscription is written only to it:
+// one which got into the buffer of a later subscription of the channel (the
+// client unsubscribed and subscribed again between its check and its
+// queueing) is not written after that subscription's result.
+func TestClientPendingJoinLeaveOnlyToItsSubscription(t *testing.T) {
+	t.Parallel()
+	node := defaultTestNodeT(t)
+	node.OnConnect(func(c *Client) {
+		c.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
+			cb(SubscribeReply{Options: SubscribeOptions{EmitJoinLeave: true, PushJoinLeave: true}}, nil)
+		})
+	})
+	transport := newTestTransport(func() {})
+	sink := make(chan []byte, 1024)
+	transport.sink = sink
+	client := newTestConnectedClientWithTransport(t, context.Background(), node, transport, "42")
+	subscribeClientV2(t, client, "ch")
+	drainSink(sink)
+	client.mu.RLock()
+	subGen := client.channels["ch"].subGen
+	client.mu.RUnlock()
+
+	client.writePendingJoinLeave(pendingPublication{channel: "ch", prep: preparedData{fullData: []byte("stale")}, joinLeave: protocol.FrameTypePushJoin, subGen: subGen + 1})
+	client.writePendingJoinLeave(pendingPublication{channel: "ch", prep: preparedData{fullData: []byte("current")}, joinLeave: protocol.FrameTypePushJoin, subGen: subGen})
+	// The frames are checked for the two payloads only: the subscriber's own
+	// join may come meanwhile.
+	var all strings.Builder
+	collect := func() string {
+		for _, frame := range drainSink(sink) {
+			all.Write(frame)
+		}
+		return all.String()
+	}
+	require.Eventually(t, func() bool { return strings.Contains(collect(), "current") }, 2*time.Second, 10*time.Millisecond)
+	require.Never(t, func() bool { return strings.Contains(collect(), "stale") }, 100*time.Millisecond, 10*time.Millisecond)
+}
+
 // An unsubscribe starting between the go-live commit of a map subscribe and its
 // reply waits for the subscribe request: the unsubscribe push comes after the
 // subscribe result.

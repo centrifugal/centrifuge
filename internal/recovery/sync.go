@@ -199,12 +199,14 @@ func (s *PubSubSync[T]) SyncPublication(channel string, pub *protocol.Publicatio
 	}
 }
 
-// SyncItem takes an item which is not a publication (a join) into the
+// SyncItem takes an item which is not a publication (a join or leave) into the
 // channel's buffer if the channel is buffering: it is queued in phase 1 as in
 // phase 2, and written by StopBuffering after the subscription's result, in
 // order with the publications queued there. Unlike a publication without
 // offset it is not dropped before the sync point: what it reports (the
-// subscriber joined) is not covered by the subscribe result. It returns false if the
+// subscriber joined) is not covered by the subscribe result. The caller
+// decides which items to queue (the subscriber's own join, or joins and
+// leaves once the subscription is committed). It returns false if the
 // channel isn't buffering, and then the caller writes the item itself.
 //
 // size counts towards maxSize as for SyncPublication. An item over it is

@@ -13,7 +13,7 @@ For a subscription with positioning or recovery (stream and map paths):
 
 A subscription without positioning or recovery (stream, or a streamless map) uses `StartQueueing` instead of `StartBuffering` and skips step 2: it is in the hub before its result is written, and its publications must still come after the result.
 
-Publications without offset can't be merged: they are dropped before the sync point (`ReadBuffered`, or `StartQueueing`) and queued after it, as the result is written after it. The subscriber's own join (`SyncItem`) is queued in both phases: it is not covered by the result.
+Publications without offset can't be merged: they are dropped before the sync point (`ReadBuffered`, or `StartQueueing`) and queued after it, as the result is written after it. The subscriber's own join (`SyncItem`) is queued in both phases: it is not covered by the result. Joins and leaves of other clients are dropped before the commit and queued after it while the channel buffers (a map subscription is committed before its result), each written only to the subscription it was checked for (`subGen`).
 
 All buffers of a client share one limit, `ClientQueueMaxSize`, counted separately from its write queue: it bounds what a connection holds while it subscribes, however many channels it subscribes to.
 
