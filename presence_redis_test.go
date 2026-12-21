@@ -1980,6 +1980,29 @@ func TestRedisPresenceSweepHeldAfterError(t *testing.T) {
 	require.Eventually(t, func() bool { return len(h.get()) == 2 }, 5*time.Second, 10*time.Millisecond)
 }
 
+// A node's presence PUB/SUB connection to a shard lost holds its sweep of the
+// shard: every node keeps that connection, so a node without clients, or
+// waiting idle through a Redis outage, holds its sweep after the outage too,
+// and does not sweep the live clients of other nodes whose updates failed.
+// Not parallel: it kills every PUB/SUB connection of the test Redis.
+func TestRedisPresencePubSubLossHoldsSweep(t *testing.T) {
+	c := redisJoinLeaveCase{name: "zset"}
+	pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, nil)
+	s := pm.getShard("room")
+	require.False(t, pm.sweepHeld(s), "no error yet")
+
+	// The same connection error a Redis restart or failover produces.
+	require.NoError(t, probeTestRedisDo(t, "127.0.0.1:6379", "CLIENT", "KILL", "TYPE", "pubsub").Error())
+	require.Eventually(t, func() bool { return pm.sweepHeld(s) }, 10*time.Second, 10*time.Millisecond,
+		"a lost presence PUB/SUB connection must hold the sweep")
+
+	// Close ends the loops without holding the sweep.
+	pm2 := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, nil)
+	s2 := pm2.getShard("room")
+	require.NoError(t, pm2.Close(context.Background()))
+	require.False(t, pm2.sweepHeld(s2))
+}
+
 // A sweep round whose calls fail holds the sweep, and the next round of the
 // same index sees it: the failed channels stay due, and taking them again at
 // once would hammer a Redis which refuses the calls.

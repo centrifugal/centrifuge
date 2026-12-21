@@ -339,6 +339,26 @@ func (m *RedisPresenceManager) runPubSub(s *presencePubSubShard, h PresenceEvent
 		useShardedPubSub,
 		startOnce,
 	)
+	m.pubSubLoopEnded(s.shard)
+}
+
+// errPresencePubSubLost holds the sweep when a presence PUB/SUB loop ends.
+var errPresencePubSubLost = errors.New("presence PUB/SUB connection lost")
+
+// pubSubLoopEnded holds the sweep of the shard when its PUB/SUB loop ended
+// other than on close: its connection was lost or could not be set up, as
+// when Redis is unavailable. Every node keeps this connection, with clients
+// or without, and probes it when idle, so every node notices an outage of
+// the shard, not only one whose presence calls failed (see holdSweep). A loop
+// restarted with Redis available (a slot moved) holds the sweep too, which
+// only puts off leaves.
+func (m *RedisPresenceManager) pubSubLoopEnded(s *RedisShard) {
+	select {
+	case <-m.closeCh:
+		return
+	default:
+	}
+	m.holdSweep(s, errPresencePubSubLost)
 }
 
 func (m *RedisPresenceManager) handleMessage(s *RedisShard, h PresenceEventHandler, chID string, data []byte) error {

@@ -138,9 +138,13 @@ func (m *RedisPresenceManager) startSweep() {
 // presence updates may have failed meanwhile (Redis unavailable), so entries
 // of live clients may have expired. Until every live client of the node had
 // one presence update after the error, the sweep would publish their leaves,
-// and their next update a join. A node which could not reach Redis does not
-// sweep the clients of other nodes either; a node which could keeps sweeping,
-// and the clients of a node cut off from Redis leave as if it crashed.
+// and their next update a join. The error is a failed presence call or sweep
+// call, or the node's presence PUB/SUB connection to the shard lost
+// (pubSubLoopEnded): every node keeps that connection, so after an outage of
+// the shard every node holds its sweep, also one without clients or waiting
+// idle through it. A node which could reach Redis while another could not
+// keeps sweeping, and the clients of a node cut off from Redis leave as if
+// it crashed.
 func (m *RedisPresenceManager) holdSweep(s *RedisShard, err error) {
 	if err == nil || rueidis.IsRedisNil(err) {
 		return
