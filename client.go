@@ -997,13 +997,10 @@ func (c *Client) removeNodePresence(channel string, flags uint16, chanInfo []byt
 	if !hasPresence && !emitLeave {
 		return
 	}
-	c.mu.RLock()
-	connInfo := c.info
-	c.mu.RUnlock()
 	err := c.node.removePresence(channel, &ClientInfo{
 		ClientID: c.uid,
 		UserID:   c.user,
-		ConnInfo: connInfo,
+		ConnInfo: c.connInfo(),
 		ChanInfo: chanInfo,
 	}, RemovePresenceOptions{EmitLeave: emitLeave, SkipStore: !hasPresence})
 	if err != nil {
@@ -1052,12 +1049,13 @@ func (c *Client) updateChannelPresence(ch string, chCtx ChannelContext) error {
 		c.mu.RUnlock()
 		return nil
 	}
+	connInfo := c.info
 	c.mu.RUnlock()
 
 	info := &ClientInfo{
 		ClientID: c.uid,
 		UserID:   c.user,
-		ConnInfo: c.info,
+		ConnInfo: connInfo,
 		ChanInfo: chCtx.info,
 	}
 
@@ -1575,6 +1573,14 @@ func (c *Client) sessionID() string {
 // UserID returns user id associated with client connection.
 func (c *Client) UserID() string {
 	return c.user
+}
+
+// connInfo returns connection info without a copy, for a ClientInfo: a
+// refresh replaces the slice and never changes its bytes. c.mu must not be held.
+func (c *Client) connInfo() []byte {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.info
 }
 
 // Info returns connection info.
@@ -5207,7 +5213,7 @@ func (c *Client) subscribeCmd(req *protocol.SubscribeRequest, reply SubscribeRep
 	info := &ClientInfo{
 		ClientID: c.uid,
 		UserID:   c.user,
-		ConnInfo: c.info,
+		ConnInfo: c.connInfo(),
 		ChanInfo: reply.Options.ChannelInfo,
 	}
 

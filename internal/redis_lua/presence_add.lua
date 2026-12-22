@@ -32,6 +32,7 @@
 
 local sweep = ARGV[11] ~= '0'
 local marked = sweep and ARGV[8] ~= '0'
+local fieldTTL = ARGV[7] ~= '0'
 local keyExpire = ARGV[1]
 if sweep then
     keyExpire = ARGV[13]
@@ -41,7 +42,17 @@ end
 -- client is new (in hash field TTL mode also when its field had expired).
 local isNewClient = redis.call("hset", KEYS[2], ARGV[3], ARGV[4]) == 1
 redis.call("expire", KEYS[2], keyExpire)
-if ARGV[7] == '0' then
+if fieldTTL and sweep and not marked then
+    -- An entry marked by an earlier add stays marked, as in zset mode: its
+    -- expiry is in the mark zset, which reads and the sweep go by. A new entry
+    -- is not marked: a mark left behind is of an entry which is gone.
+    if isNewClient then
+        redis.call("zrem", KEYS[5], ARGV[3])
+    else
+        marked = redis.call("zscore", KEYS[5], ARGV[3]) and true or false
+    end
+end
+if not fieldTTL then
     redis.call("zadd", KEYS[1], ARGV[2], ARGV[3])
     redis.call("expire", KEYS[1], keyExpire)
     -- The sweep deletes the mark key with the channel's last entry; its long
@@ -68,7 +79,7 @@ end
 -- score only moves earlier here, and only for a new entry: a touch moves an
 -- entry's expiry later, so the channel is indexed early enough already (the
 -- sweep rescores). In hash field TTL mode Redis expires entries without a mark.
-if sweep and isNewClient and (ARGV[7] == '0' or marked) then
+if sweep and isNewClient and (not fieldTTL or marked) then
     local due = redis.call("zscore", KEYS[6], ARGV[12])
     if not due or tonumber(due) > tonumber(ARGV[2]) then
         redis.call("zadd", KEYS[6], ARGV[2], ARGV[12])
@@ -99,18 +110,25 @@ if ARGV[15] == '1' then
     end
 end
 
--- Add per-user information.
+-- Add per-user information. The user may be gone while the entry is still
+-- there (the user expired, the sweep has not removed the entry yet, and this
+-- update came late): count the user again. The user's other connections are
+-- not in the count then; one leaving may remove the user until the next update
+-- of another.
 if ARGV[6] ~= '0' then
     if isNewClient then
         redis.call("hincrby", KEYS[4], ARGV[5], 1)
     end
-    redis.call("expire", KEYS[4], keyExpire)
-    if ARGV[7] == '0' then
-        redis.call("zadd", KEYS[3], ARGV[2], ARGV[5])
+    if not fieldTTL then
+        if redis.call("zadd", KEYS[3], ARGV[2], ARGV[5]) == 1 and not isNewClient then
+            redis.call("hincrby", KEYS[4], ARGV[5], 1)
+        end
         redis.call("expire", KEYS[3], keyExpire)
-    else
+    elseif redis.call("hexpire", KEYS[4], ARGV[1], "FIELDS", "1", ARGV[5])[1] == -2 then
+        redis.call("hincrby", KEYS[4], ARGV[5], 1)
         redis.call("hexpire", KEYS[4], ARGV[1], "FIELDS", "1", ARGV[5])
     end
+    redis.call("expire", KEYS[4], keyExpire)
 end
 
 if ARGV[8] ~= '0' and isNewClient then

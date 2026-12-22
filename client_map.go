@@ -1631,7 +1631,7 @@ func (c *Client) setupMapPresenceAndJoin(channel string, opts SubscribeOptions) 
 	info := &ClientInfo{
 		ClientID: c.uid,
 		UserID:   c.user,
-		ConnInfo: c.info,
+		ConnInfo: c.connInfo(),
 		ChanInfo: opts.ChannelInfo,
 	}
 	// Add presence if enabled. With join/leave it is added below, together
