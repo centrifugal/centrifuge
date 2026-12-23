@@ -6117,6 +6117,15 @@ func (c *Client) writePendingPublication(q pendingPublication) {
 	}
 }
 
+// pendingPublicationKey returns the map key a queued publication is the latest
+// value of, for StartQueueingLatest. Joins and leaves have none.
+func pendingPublicationKey(q pendingPublication) (string, bool) {
+	if q.joinLeave != 0 || q.pub == nil {
+		return "", false
+	}
+	return q.pub.Key, q.pub.Key != ""
+}
+
 // writePendingJoinLeave writes a queued join or leave (syncOwnJoin,
 // syncCommittedJoinLeave) under c.mu, as writePendingPublication: before an
 // unsubscribe of the subscription or not at all, and one checked for a
@@ -6409,7 +6418,9 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 			// that fresh entry would leak its subscribingCh waiters.
 			c.mu.Lock()
 			removedState := false
+			var removedJoin *mapLoadJoin
 			if state, exists := c.mapSubscribing[channel]; exists && state == keyedState {
+				removedJoin = state.join
 				if state.subscribingCh != nil {
 					close(state.subscribingCh)
 				}
@@ -6420,6 +6431,7 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 			current, committed := c.channels[channel]
 			c.mu.Unlock()
 			if removedState {
+				c.leaveStreamlessMap(channel, removedJoin)
 				c.endSubscribeAttempt(channel, &unsubscribe, disconnect)
 			}
 			c.node.logger.log(newLogEntry(LogLevelInfo, "timeout waiting for keyed subscribe to finish", map[string]any{"channel": channel, "user": c.user, "client": c.uid}))
@@ -6486,6 +6498,7 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 	// Clean up map subscribing state. Identity-match against the snapshot so we
 	// don't close a fresh entry installed by a concurrent resubscribe.
 	removedMapLoad := false
+	var removedJoin *mapLoadJoin
 	if hasKeyedState {
 		if state, exists := c.mapSubscribing[channel]; exists && state == keyedState {
 			if state.subscribingCh != nil {
@@ -6495,6 +6508,8 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 			removedNow = true
 			endedAttempt = true
 			removedMapLoad = true
+			removedSubGen = state.subGen
+			removedJoin = state.join
 		}
 	}
 	// The push goes only to a client which knows about the subscription: it got
@@ -6551,6 +6566,9 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 	if !removedNow {
 		c.waitOtherUnsubscribe(channel, unsubscribe, disconnect, maxWaitTimeout)
 		return nil
+	}
+	if removedJoin != nil {
+		c.pubSubSync.CancelBuffering(removedJoin.buf)
 	}
 	if endedAttempt {
 		c.endSubscribeAttempt(channel, &unsubscribe, disconnect)

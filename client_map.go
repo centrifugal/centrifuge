@@ -168,6 +168,81 @@ type mapSubscribeState struct {
 	subGen              uint64           // Subscription generation, stable from this reservation through the live c.channels entry and the hub subInfo. See subInfo.subGen.
 	tagsFilter          *tagsFilter      // Client tags filter for state/stream publications
 	serverTagsFilter    *tagsFilter      // Server tags filter for state/stream publications
+	// join is set for a streamless map, which joins PUB/SUB before its first state
+	// page is read, see joinStreamlessMap. Guarded by c.mu.
+	join *mapLoadJoin
+}
+
+// mapLoadJoin is the PUB/SUB subscription of a streamless map which is loading:
+// its publications are queued until the load is live.
+type mapLoadJoin struct {
+	sub    subInfo
+	buf    *recovery.Buffer[pendingPublication]
+	chanID int64
+}
+
+// newMapSubInfo builds the hub entry of a map subscription and negotiates its
+// delta type. Delta compression isn't used together with tags filters, as for
+// stream subscriptions (see subscribeCmd).
+func (c *Client) newMapSubInfo(req *protocol.SubscribeRequest, opts SubscribeOptions, subGen uint64, tf, serverTf *tagsFilter) subInfo {
+	sub := subInfo{
+		client: c, deltaType: deltaTypeNone, isMap: true, subGen: subGen, pushJoinLeave: opts.PushJoinLeave,
+		useID:      opts.AllowChannelCompaction && req.Flag&subscriptionFlagChannelCompression != 0,
+		tagsFilter: tf, serverTagsFilter: serverTf,
+	}
+	if dt := DeltaType(req.Delta); req.Delta != "" && tf == nil && serverTf == nil && slices.Contains(opts.AllowedDeltaTypes, dt) {
+		sub.deltaType = dt
+	}
+	return sub
+}
+
+// joinStreamlessMap subscribes a loading streamless map to its channel. There is
+// no stream to catch up from after the load, so this must come before the first
+// state page is read: an update is then in the pages read after it, or in the
+// queue, or in both. The queue is written after the last page, and the last
+// update of a key comes last in it, so the client ends up with the current state.
+// Whoever removes the reservation undoes it with leaveStreamlessMap.
+func (c *Client) joinStreamlessMap(req *protocol.SubscribeRequest, state *mapSubscribeState) error {
+	channel := req.Channel
+	join := &mapLoadJoin{sub: c.newMapSubInfo(req, state.options, state.subGen, state.tagsFilter, state.serverTagsFilter)}
+	join.buf = c.pubSubSync.StartQueueingLatest(channel, pendingPublicationKey)
+	chanID, err := c.node.addSubscription(channel, join.sub)
+	if err != nil {
+		c.pubSubSync.CancelBuffering(join.buf)
+		c.cleanupMapSubscribingState(channel, state)
+		c.node.logger.log(newErrorLogEntry(err, "error adding map subscription", map[string]any{
+			"channel": channel, "user": c.user, "client": c.uid,
+		}))
+		var clientErr *Error
+		if errors.As(err, &clientErr) && !errors.Is(clientErr, ErrorInternal) {
+			return clientErr
+		}
+		return ErrorInternal
+	}
+	join.chanID = chanID
+	c.mu.Lock()
+	owned := c.mapSubscribing[channel] == state
+	if owned {
+		state.join = join
+	}
+	c.mu.Unlock()
+	if !owned {
+		// The reservation was removed meanwhile, by close() or an unsubscribe.
+		c.leaveStreamlessMap(channel, join)
+		return ErrorInternal
+	}
+	return nil
+}
+
+// leaveStreamlessMap undoes joinStreamlessMap for a load which doesn't go live.
+// It does nothing to a later subscription of the channel. Must be called
+// without c.mu.
+func (c *Client) leaveStreamlessMap(channel string, join *mapLoadJoin) {
+	if join == nil {
+		return
+	}
+	c.pubSubSync.CancelBuffering(join.buf)
+	_ = c.node.removeSubscription(channel, c, join.sub.subGen)
 }
 
 // mapSubscribeAttempt is passed down the phase handlers by a map subscribe
@@ -536,8 +611,14 @@ func (c *Client) handleMapStatePhase(
 			tagsFilter:        tf,
 			serverTagsFilter:  stf,
 		}
+		state := c.mapSubscribing[channel]
 		attempt.reserve()
 		c.mu.Unlock()
+		if !reply.Options.EnablePositioning && !reply.Options.EnableRecovery {
+			if err := c.joinStreamlessMap(req, state); err != nil {
+				return err
+			}
+		}
 	} else {
 		// Subsequent request - verify we have authorization.
 		c.mu.RLock()
@@ -837,9 +918,7 @@ func (c *Client) handleMapTransitionToLive(
 	}
 
 	// Build subscription info first, validate before subscribing.
-	useID := opts.AllowChannelCompaction && req.Flag&subscriptionFlagChannelCompression != 0
-	sub := subInfo{client: c, deltaType: deltaTypeNone, useID: useID, isMap: true, subGen: subGen, pushJoinLeave: opts.PushJoinLeave}
-
+	clientTf := params.tagsFilterFromState
 	// Process tags filter if provided.
 	if req.Tf != nil {
 		tf, err := c.validateAndCreateTagsFilter(req, opts.AllowTagsFilter, channel)
@@ -848,39 +927,36 @@ func (c *Client) handleMapTransitionToLive(
 			c.cleanupMapSubscribingState(channel, ourState)
 			return err
 		}
-		sub.tagsFilter = tf
-	} else if params.tagsFilterFromState != nil {
-		// Use tags filter from prior phase if not provided in this request.
-		sub.tagsFilter = params.tagsFilterFromState
+		clientTf = tf
 	}
 	// Server tags filter is always inherited from the state set at subscribe time.
-	if params.serverTagsFilterFromState != nil {
-		sub.serverTagsFilter = params.serverTagsFilterFromState
+	sub := c.newMapSubInfo(req, opts, subGen, clientTf, params.serverTagsFilterFromState)
+	c.mu.RLock()
+	join := ourState.join
+	c.mu.RUnlock()
+	if join != nil {
+		// Joined with the options of the first request.
+		sub = join.sub
 	}
-
-	// Negotiate delta type if requested. Delta compression isn't used together
-	// with tags filters, as for stream subscriptions (see subscribeCmd).
-	var deltaEnabled bool
-	if req.Delta != "" && sub.tagsFilter == nil && sub.serverTagsFilter == nil {
-		dt := DeltaType(req.Delta)
-		if slices.Contains(opts.AllowedDeltaTypes, dt) {
-			deltaEnabled = true
-			sub.deltaType = dt
-		}
-	}
+	deltaEnabled := sub.deltaType != deltaTypeNone
 
 	positioning := opts.EnablePositioning || opts.EnableRecovery
 
 	// Start coordination: buffer -> add subscription -> read stream -> merge. A
 	// streamless subscription has nothing to merge: its publications are queued
-	// until its reply is written.
-	if positioning {
+	// until its reply is written, since before its state was read.
+	var chanID int64
+	var err error
+	switch {
+	case join != nil:
+		pubSubBuf, chanID = join.buf, join.chanID
+	case positioning:
 		pubSubBuf = c.pubSubSync.StartBuffering(channel)
-	} else {
+		chanID, err = c.node.addSubscription(channel, sub)
+	default:
 		pubSubBuf = c.pubSubSync.StartQueueing(channel)
+		chanID, err = c.node.addSubscription(channel, sub)
 	}
-
-	chanID, err := c.node.addSubscription(channel, sub)
 	if err != nil {
 		// addSubscription failed, so there is no hub entry to remove here.
 		c.pubSubSync.CancelBuffering(pubSubBuf)
@@ -1815,6 +1891,7 @@ func (c *Client) sweepExpiredMapSubscribing(skipChannel string) {
 	}
 	c.mu.Unlock()
 	for _, e := range removed {
+		c.leaveStreamlessMap(e.ch, e.state.join)
 		c.endSubscribeAttempt(e.ch, nil, nil)
 	}
 }
@@ -1911,7 +1988,9 @@ func (c *Client) cleanupMapSubscribingState(channel string, expected *mapSubscri
 	delete(c.mapSubscribing, channel)
 	c.addAttemptEndLocked(channel)
 	c.signalLocked()
+	join := state.join
 	c.mu.Unlock()
+	c.leaveStreamlessMap(channel, join)
 	c.endSubscribeAttempt(channel, nil, nil)
 	if state.subscribingCh != nil {
 		close(state.subscribingCh)
@@ -1930,6 +2009,8 @@ func (c *Client) cleanupMapSubscribingAll(disconnect *Disconnect) {
 	c.signalLocked()
 	c.mu.Unlock()
 	for channel, state := range states {
+		// The states are not reachable any more: join is not set after this.
+		c.leaveStreamlessMap(channel, state.join)
 		c.endSubscribeAttempt(channel, &unsubscribeDisconnect, disconnect)
 		if state.subscribingCh != nil {
 			close(state.subscribingCh)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"sort"
@@ -21,9 +22,13 @@ import (
 type hookMapBroker struct {
 	*MemoryMapBroker
 	afterReadState func(opts MapReadStateOptions)
+	failReadState  bool
 }
 
 func (b *hookMapBroker) ReadState(ctx context.Context, ch string, opts MapReadStateOptions) (MapStateResult, error) {
+	if b.failReadState {
+		return MapStateResult{}, errors.New("read failed")
+	}
 	res, err := b.MemoryMapBroker.ReadState(ctx, ch, opts)
 	if b.afterReadState != nil && opts.Limit != 0 {
 		b.afterReadState(opts)
@@ -243,4 +248,63 @@ func TestMapConvergence_OldVersionAfterRemoval(t *testing.T) {
 	_, err = broker.Publish(ctx, "test", "k", MapPublishOptions{Data: []byte(`4`), Version: 4})
 	require.NoError(t, err)
 	require.Empty(t, stateKeys(t, broker.MemoryMapBroker, "test", nil), "the removed key is back")
+}
+
+// A load of an ephemeral map which doesn't go live leaves nothing behind.
+func TestMapConvergence_EphemeralLoadAbandoned(t *testing.T) {
+	end := map[string]func(c *Client){
+		"unsubscribe": func(c *Client) { c.Unsubscribe("test") },
+		"disconnect":  func(c *Client) { _ = c.close(DisconnectForceNoReconnect) },
+		"cleanup":     func(c *Client) { c.cleanupMapSubscribing("test") },
+		"error":       nil,
+	}
+	for name, f := range end {
+		t.Run(name, func(t *testing.T) {
+			node, broker := newConvergenceNode(t, false)
+			ctx := context.Background()
+			for i := 0; i < 10; i++ {
+				_, err := broker.Publish(ctx, "test", fmt.Sprint(i), MapPublishOptions{Data: []byte(`1`)})
+				require.NoError(t, err)
+			}
+			client := newTestConnectedClientV2(t, node, "user")
+			res := subscribeMapClient(t, client, &protocol.SubscribeRequest{Channel: "test", Type: int32(SubscriptionTypeMap), Phase: MapPhaseState, Limit: 5})
+			require.NotEmpty(t, res.Cursor)
+			require.Equal(t, 1, node.hub.NumSubscribers("test"), "joined while loading")
+			_, err := broker.Publish(ctx, "test", "0", MapPublishOptions{Data: []byte(`2`)})
+			require.NoError(t, err)
+			require.Positive(t, client.pubSubSync.Held())
+			if f == nil {
+				broker.failReadState = true
+				subscribeMapClientExpectError(t, client, &protocol.SubscribeRequest{Channel: "test", Type: int32(SubscriptionTypeMap), Phase: MapPhaseState, Limit: 5, Cursor: res.Cursor})
+			} else {
+				f(client)
+			}
+			require.Eventually(t, func() bool {
+				return node.hub.NumSubscribers("test") == 0 && client.pubSubSync.Held() == 0 && !client.pubSubSync.Buffering()
+			}, 5*time.Second, 5*time.Millisecond)
+		})
+	}
+}
+
+// Many updates of few keys during a load fit into the queue: only the last ones
+// are kept.
+func TestMapConvergence_EphemeralManyUpdatesDuringLoad(t *testing.T) {
+	node, broker := newConvergenceNode(t, false)
+	node.config.ClientQueueMaxSize = 20000
+	ctx := context.Background()
+	for i := 0; i < 300; i++ {
+		_, err := broker.Publish(ctx, "test", fmt.Sprintf("k%03d", i), MapPublishOptions{Data: []byte(`0`)})
+		require.NoError(t, err)
+	}
+	c := newMapConvergenceClient(t, node, "test", nil, func() {
+		for i := 1; i <= 2000; i++ {
+			_, err := broker.Publish(ctx, "test", fmt.Sprintf("k%03d", i%20), MapPublishOptions{Data: []byte(fmt.Sprint(i))})
+			require.NoError(t, err)
+		}
+	})
+	c.replica.pushes(c.sink, 300*time.Millisecond)
+	require.Contains(t, c.client.channels, "test", "no resubscribe needed")
+	require.Equal(t, stateKeys(t, broker.MemoryMapBroker, "test", nil), c.replica.keys())
+	require.Equal(t, "2000", c.replica.entries["k000"])
+	require.Equal(t, "1999", c.replica.entries["k019"])
 }
