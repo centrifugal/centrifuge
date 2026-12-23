@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/centrifugal/fdelta v0.0.3
-	github.com/centrifugal/protocol v0.23.1
+	github.com/centrifugal/protocol v0.23.2-0.20261223190753-a60f6b1c9920
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/google/uuid v1.6.0
 	github.com/maypok86/otter/v2 v2.4.0
