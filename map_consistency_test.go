@@ -1,0 +1,246 @@
+package centrifuge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/centrifugal/protocol"
+	"github.com/stretchr/testify/require"
+)
+
+// Convergence of map subscriptions: with no writes in flight, a subscriber
+// which folds what it received has the same entries as a new read of the state.
+
+// hookMapBroker runs afterReadState between a state read and its use.
+type hookMapBroker struct {
+	*MemoryMapBroker
+	afterReadState func(opts MapReadStateOptions)
+}
+
+func (b *hookMapBroker) ReadState(ctx context.Context, ch string, opts MapReadStateOptions) (MapStateResult, error) {
+	res, err := b.MemoryMapBroker.ReadState(ctx, ch, opts)
+	if b.afterReadState != nil && opts.Limit != 0 {
+		b.afterReadState(opts)
+	}
+	return res, err
+}
+
+type mapReplica struct {
+	entries map[string]string
+}
+
+func (r *mapReplica) apply(key, data string, removed bool) {
+	if removed {
+		delete(r.entries, key)
+	} else {
+		r.entries[key] = data
+	}
+}
+
+// pushes applies publications from the sink until it is quiet.
+func (r *mapReplica) pushes(sink chan []byte, quiet time.Duration) {
+	for {
+		select {
+		case frame := <-sink:
+			for _, line := range bytes.Split(frame, []byte("\n")) {
+				var msg struct {
+					Push struct {
+						Pub *struct {
+							Key     string          `json:"key"`
+							Data    json.RawMessage `json:"data"`
+							Removed bool            `json:"removed"`
+						} `json:"pub"`
+					} `json:"push"`
+				}
+				if json.Unmarshal(line, &msg) == nil && msg.Push.Pub != nil {
+					r.apply(msg.Push.Pub.Key, string(msg.Push.Pub.Data), msg.Push.Pub.Removed)
+				}
+			}
+		case <-time.After(quiet):
+			return
+		}
+	}
+}
+
+func (r *mapReplica) keys() []string {
+	keys := make([]string, 0, len(r.entries))
+	for k := range r.entries {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+type mapConvergenceClient struct {
+	client  *Client
+	sink    chan []byte
+	replica *mapReplica
+}
+
+// subscribe does the whole subscribe flow as an SDK does.
+func newMapConvergenceClient(t *testing.T, node *Node, channel string, tf *protocol.FilterNode, betweenPages func()) *mapConvergenceClient {
+	transport := newTestTransport(func() {})
+	transport.sink = make(chan []byte, 10000)
+	transport.setProtocolVersion(ProtocolVersion2)
+	client, _ := newClient(t, SetCredentials(context.Background(), &Credentials{UserID: "user"}), node, transport)
+	connectClientV2(t, client)
+	c := &mapConvergenceClient{client: client, sink: transport.sink, replica: &mapReplica{entries: map[string]string{}}}
+	req := &protocol.SubscribeRequest{Channel: channel, Type: int32(SubscriptionTypeMap), Phase: MapPhaseState, Limit: 100, Tf: tf}
+	for {
+		res := subscribeMapClient(t, client, req)
+		for _, pub := range res.State {
+			c.replica.apply(pub.Key, string(pub.Data), false)
+		}
+		for _, pub := range res.Publications {
+			c.replica.apply(pub.Key, string(pub.Data), pub.Removed)
+		}
+		if res.Phase == MapPhaseLive {
+			return c
+		}
+		next := &protocol.SubscribeRequest{Channel: channel, Type: req.Type, Phase: MapPhaseState, Limit: 100, Cursor: res.Cursor, Epoch: res.Epoch, Offset: res.Offset}
+		if res.Phase == MapPhaseStream || res.Cursor == "" {
+			next.Phase = MapPhaseStream
+		}
+		req = next
+		if betweenPages != nil {
+			betweenPages()
+		}
+	}
+}
+
+func newConvergenceNode(t *testing.T, positioned bool) (*Node, *hookMapBroker) {
+	node, memory := newTestNodeWithMapBroker(t)
+	if positioned {
+		setTestMapChannelOptionsConverging(node)
+	}
+	broker := &hookMapBroker{MemoryMapBroker: memory}
+	node.SetMapBroker(broker)
+	node.OnConnect(func(client *Client) {
+		client.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
+			cb(SubscribeReply{Options: SubscribeOptions{Type: SubscriptionTypeMap, AllowTagsFilter: true}}, nil)
+		})
+	})
+	return node, broker
+}
+
+func stateKeys(t *testing.T, b *MemoryMapBroker, ch string, match func(*Publication) bool) []string {
+	res, err := b.ReadState(context.Background(), ch, MapReadStateOptions{Limit: -1})
+	require.NoError(t, err)
+	r := &mapReplica{entries: map[string]string{}}
+	for _, pub := range res.Publications {
+		if match == nil || match(pub) {
+			r.apply(pub.Key, string(pub.Data), false)
+		}
+	}
+	return r.keys()
+}
+
+func testRemovalDuringSubscribe(t *testing.T, positioned bool) {
+	node, broker := newConvergenceNode(t, positioned)
+	ctx := context.Background()
+	for _, key := range []string{"a", "b"} {
+		_, err := broker.Publish(ctx, "test", key, MapPublishOptions{Data: []byte(`1`)})
+		require.NoError(t, err)
+	}
+	broker.afterReadState = func(MapReadStateOptions) {
+		broker.afterReadState = nil
+		_, err := broker.Remove(ctx, "test", "b", MapRemoveOptions{})
+		require.NoError(t, err)
+	}
+	c := newMapConvergenceClient(t, node, "test", nil, nil)
+	c.replica.pushes(c.sink, 300*time.Millisecond)
+	require.Equal(t, stateKeys(t, broker.MemoryMapBroker, "test", nil), c.replica.keys())
+}
+
+func TestMapConvergence_RemovalDuringSubscribe_Positioned(t *testing.T) {
+	testRemovalDuringSubscribe(t, true)
+}
+
+func TestMapConvergence_RemovalDuringSubscribe_Ephemeral(t *testing.T) {
+	testRemovalDuringSubscribe(t, false)
+}
+
+// 1000 entries in 10 pages, 20 ms between pages, 50 removals and 50 new keys a second.
+func testChurnDuringPagination(t *testing.T, positioned bool) {
+	node, broker := newConvergenceNode(t, positioned)
+	ctx := context.Background()
+	for i := 0; i < 1000; i++ {
+		_, err := broker.Publish(ctx, "test", fmt.Sprintf("k%04d", i), MapPublishOptions{Data: []byte(`1`)})
+		require.NoError(t, err)
+	}
+	n := 0
+	c := newMapConvergenceClient(t, node, "test", nil, func() {
+		time.Sleep(20 * time.Millisecond)
+		_, err := broker.Remove(ctx, "test", fmt.Sprintf("k%04d", rand.Intn(1000)), MapRemoveOptions{})
+		require.NoError(t, err)
+		n++
+		_, err = broker.Publish(ctx, "test", fmt.Sprintf("new%04d", n), MapPublishOptions{Data: []byte(`1`)})
+		require.NoError(t, err)
+	})
+	c.replica.pushes(c.sink, 300*time.Millisecond)
+	want := stateKeys(t, broker.MemoryMapBroker, "test", nil)
+	have := map[string]bool{}
+	for _, k := range c.replica.keys() {
+		have[k] = true
+	}
+	missing := 0
+	for _, k := range want {
+		if !have[k] {
+			missing++
+		}
+		delete(have, k)
+	}
+	require.Zero(t, missing+len(have), "%d writes during the load: %d entries missing, %d removed entries still shown", 2*n, missing, len(have))
+}
+
+func TestMapConvergence_ChurnDuringPagination_Positioned(t *testing.T) {
+	testChurnDuringPagination(t, true)
+}
+
+func TestMapConvergence_ChurnDuringPagination_Ephemeral(t *testing.T) {
+	testChurnDuringPagination(t, false)
+}
+
+// The tags of a key change, so that it doesn't match the filter any more.
+func TestMapConvergence_TagsChange(t *testing.T) {
+	node, broker := newConvergenceNode(t, true)
+	ctx := context.Background()
+	publish := func(status string) {
+		_, err := broker.Publish(ctx, "test", "ticket", MapPublishOptions{Data: []byte(`"` + status + `"`), Tags: map[string]string{"status": status}})
+		require.NoError(t, err)
+	}
+	publish("open")
+	c := newMapConvergenceClient(t, node, "test", &protocol.FilterNode{Key: "status", Cmp: "eq", Val: "open"}, nil)
+	require.Equal(t, []string{"ticket"}, c.replica.keys())
+	match := func(p *Publication) bool { return p.Tags["status"] == "open" }
+
+	publish("closed")
+	c.replica.pushes(c.sink, 300*time.Millisecond)
+	afterChange := c.replica.keys()
+	_, err := broker.Remove(ctx, "test", "ticket", MapRemoveOptions{})
+	require.NoError(t, err)
+	c.replica.pushes(c.sink, 300*time.Millisecond)
+	require.Equal(t, stateKeys(t, broker.MemoryMapBroker, "test", match), c.replica.keys(), "after the removal; after the tags change: %v", afterChange)
+}
+
+// A late write of an old version after the key was removed.
+func TestMapConvergence_OldVersionAfterRemoval(t *testing.T) {
+	_, broker := newConvergenceNode(t, true)
+	ctx := context.Background()
+	_, err := broker.Publish(ctx, "test", "k", MapPublishOptions{Data: []byte(`5`), Version: 5})
+	require.NoError(t, err)
+	res, err := broker.Publish(ctx, "test", "k", MapPublishOptions{Data: []byte(`4`), Version: 4})
+	require.NoError(t, err)
+	require.True(t, res.Suppressed, "suppressed while the key exists")
+	_, err = broker.Remove(ctx, "test", "k", MapRemoveOptions{})
+	require.NoError(t, err)
+	_, err = broker.Publish(ctx, "test", "k", MapPublishOptions{Data: []byte(`4`), Version: 4})
+	require.NoError(t, err)
+	require.Empty(t, stateKeys(t, broker.MemoryMapBroker, "test", nil), "the removed key is back")
+}
