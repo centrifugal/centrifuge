@@ -80,3 +80,12 @@ func TestRedisMapBroker_TagsChangeLive(t *testing.T) {
 		require.Empty(t, c.replica.keys())
 	})
 }
+
+func TestRedisMapBroker_RemovedVersionsLife(t *testing.T) {
+	runMapBrokerTest(t, func(t *testing.T, mb redisMapBrokerFactory) {
+		node, _ := New(Config{Map: MapConfig{GetMapChannelOptions: shortMapOptions}})
+		broker := mb.make(t, node)
+		require.NoError(t, broker.RegisterEventHandler(&testBrokerEventHandler{}))
+		testMapBrokerRemovedVersionsLife(t, broker, randomChannel("removed_life"))
+	})
+}

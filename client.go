@@ -6126,6 +6126,12 @@ func pendingPublicationKey(q pendingPublication) (string, bool) {
 	return q.pub.Key, q.pub.Key != ""
 }
 
+// pendingPublicationFiltered reports whether the subscriber's tags filter drops a
+// publication, which a subscription without positioning then has no use for.
+func pendingPublicationFiltered(q pendingPublication) bool {
+	return q.prep.wasFiltered && !q.prep.deltaSub
+}
+
 // writePendingJoinLeave writes a queued join or leave (syncOwnJoin,
 // syncCommittedJoinLeave) under c.mu, as writePendingPublication: before an
 // unsubscribe of the subscription or not at all, and one checked for a

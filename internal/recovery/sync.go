@@ -72,6 +72,8 @@ type Buffer[T any] struct {
 	queueSize int
 	// latestOf is set by StartQueueingLatest.
 	latestOf func(T) (string, bool)
+	// skip is set by StartQueueingLatest.
+	skip func(T) bool
 	// sizes has the counted size of each queued item, with latestOf only.
 	sizes []int
 	phase bufferPhase
@@ -118,12 +120,15 @@ func (s *PubSubSync[T]) StartQueueing(channel string) *Buffer[T] {
 // StartQueueingLatest is StartQueueing for a queue where a later item replaces the
 // earlier ones with the same key: latestOf returns the key of an item, false for
 // an item which must be kept. When the queue doesn't fit into the limit, the
-// replaced items are dropped first. It is for a queue which is filled for
-// long, while a client loads the state of a map.
-func (s *PubSubSync[T]) StartQueueingLatest(channel string, latestOf func(T) (string, bool)) *Buffer[T] {
+// replaced items are dropped first. Publications skip returns true for are not
+// queued: ones the subscriber doesn't get must neither replace others nor take the
+// limit. It is for a queue which is filled for long, while a client loads the state
+// of a map.
+func (s *PubSubSync[T]) StartQueueingLatest(channel string, latestOf func(T) (string, bool), skip func(T) bool) *Buffer[T] {
 	b := s.start(channel, phaseQueueing)
 	b.mu.Lock()
 	b.latestOf = latestOf
+	b.skip = skip
 	b.mu.Unlock()
 	return b
 }
@@ -237,7 +242,7 @@ func (s *PubSubSync[T]) SyncPublication(channel string, pub *protocol.Publicatio
 		b.pubs = append(b.pubs, pub)
 		return true
 	case phaseQueueing:
-		if b.overflowed {
+		if b.overflowed || (b.skip != nil && b.skip(item)) {
 			return true
 		}
 		counted, ok := reserve(&s.held, size, maxSize)

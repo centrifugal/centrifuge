@@ -200,12 +200,17 @@ end
 
 -- The versions of removed keys: removed_key has "expire_at:version:version_epoch" by
 -- key, removed_order_key the keys by expire_at. Both live as long as the last of them.
-local function remember_removed_version()
+local function remember_removed_version(epoch)
     -- Drop some of the expired: more than is added, so they don't pile up.
     local expired = redis.call("zrangebyscore", removed_order_key, "-inf", now, "LIMIT", 0, 100)
     for i = 1, #expired do
         redis.call("zrem", removed_order_key, expired[i])
         redis.call("hdel", removed_key, expired[i])
+    end
+    -- They are valid with the state meta of the same epoch, as the state is.
+    redis.call("hset", state_meta_key, "epoch", epoch)
+    if meta_expire ~= '0' then
+        redis.call("pexpire", state_meta_key, tonumber(meta_expire))
     end
     local expire_at = string.format("%.0f", now + removed_version_ttl)
     redis.call("hset", removed_key, message_key, expire_at .. ":" .. version .. ":" .. version_epoch)
@@ -254,23 +259,11 @@ if meta_key ~= '' then
     --   (c) fresh_meta with empty state_meta_key — same as (b), reached when
     --       meta_key was the one that disappeared first.
     --
-    -- Unifying check: if state_hash_key has any entries and we cannot confirm
-    -- state_meta_key.epoch == current_epoch, wipe.
+    -- Unifying check: if we cannot confirm state_meta_key.epoch == current_epoch,
+    -- wipe. Without entries too: versions of removed keys may be left.
     local should_wipe_state = false
     if state_hash_key ~= '' then
-        local has_state_data = tonumber(redis.call("hlen", state_hash_key) or 0) > 0
-        if has_state_data then
-            local state_epoch_valid = false
-            if state_meta_key ~= '' then
-                local stored_epoch = redis.call("hget", state_meta_key, "epoch")
-                if stored_epoch and stored_epoch == current_epoch then
-                    state_epoch_valid = true
-                end
-            end
-            if not state_epoch_valid then
-                should_wipe_state = true
-            end
-        end
+        should_wipe_state = state_meta_key == '' or redis.call("hget", state_meta_key, "epoch") ~= current_epoch
     end
     if should_wipe_state then
         -- Clear all keyed-state structures (including per-key versions stored in state_meta_key).
@@ -411,7 +404,7 @@ if meta_key ~= '' then
         if redis.call("hexists", state_hash_key, message_key) == 0 then
             if version ~= "0" then
                 -- The removal may come before the publish it is newer than.
-                remember_removed_version()
+                remember_removed_version(current_epoch)
             end
             local current_offset = redis.call("hget", meta_key, "s") or 0
             return { tonumber(current_offset), current_epoch, "key_not_found" }
@@ -459,7 +452,7 @@ if is_leave == "1" then
         if version_field ~= "" and state_meta_key ~= "" then
             redis.call("hdel", state_meta_key, version_field, version_epoch_field)
             if version ~= "0" then
-                remember_removed_version()
+                remember_removed_version(current_epoch)
             else
                 redis.call("hdel", removed_key, message_key)
             end
@@ -497,6 +490,17 @@ if message_key ~= "" and state_hash_key ~= "" and is_leave ~= "1" then
     -- match any more. Only in the stream and PUB/SUB, the state is state_payload.
     if stored then
         message_payload = message_payload .. prev_tags_fields(stored, message_payload)
+    elseif meta_key ~= "" and state_meta_key ~= "" then
+        -- The entry takes over the version its key was removed with.
+        local removed = redis.call("hget", removed_key, message_key)
+        if removed then
+            local expire_at, removed_version, removed_epoch = string.match(removed, "^(%d+):(%d+):(.*)$")
+            if version == "0" and tonumber(expire_at) > now then
+                redis.call("hset", state_meta_key, "v:" .. message_key, removed_version, "ve:" .. message_key, removed_epoch)
+            end
+            redis.call("hdel", removed_key, message_key)
+            redis.call("zrem", removed_order_key, message_key)
+        end
     end
 end
 

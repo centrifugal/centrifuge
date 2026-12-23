@@ -179,6 +179,8 @@ type mapLoadJoin struct {
 	sub    subInfo
 	buf    *recovery.Buffer[pendingPublication]
 	chanID int64
+	// expire ends a load which the client abandoned, nil without catch-up timeout.
+	expire *time.Timer
 }
 
 // newMapSubInfo builds the hub entry of a map subscription and negotiates its
@@ -205,7 +207,7 @@ func (c *Client) newMapSubInfo(req *protocol.SubscribeRequest, opts SubscribeOpt
 func (c *Client) joinStreamlessMap(req *protocol.SubscribeRequest, state *mapSubscribeState) error {
 	channel := req.Channel
 	join := &mapLoadJoin{sub: c.newMapSubInfo(req, state.options, state.subGen, state.tagsFilter, state.serverTagsFilter)}
-	join.buf = c.pubSubSync.StartQueueingLatest(channel, pendingPublicationKey)
+	join.buf = c.pubSubSync.StartQueueingLatest(channel, pendingPublicationKey, pendingPublicationFiltered)
 	chanID, err := c.node.addSubscription(channel, join.sub)
 	if err != nil {
 		c.pubSubSync.CancelBuffering(join.buf)
@@ -220,10 +222,14 @@ func (c *Client) joinStreamlessMap(req *protocol.SubscribeRequest, state *mapSub
 		return ErrorInternal
 	}
 	join.chanID = chanID
+	chOpts, _ := c.node.resolveMapChannelOptions(channel)
 	c.mu.Lock()
 	owned := c.mapSubscribing[channel] == state
 	if owned {
 		state.join = join
+		if timeout := mapCatchUpTimeout(chOpts); timeout > 0 {
+			join.expire = time.AfterFunc(timeout, func() { c.expireStreamlessMap(channel, state) })
+		}
 	}
 	c.mu.Unlock()
 	if !owned {
@@ -241,8 +247,38 @@ func (c *Client) leaveStreamlessMap(channel string, join *mapLoadJoin) {
 	if join == nil {
 		return
 	}
+	join.stopExpire()
 	c.pubSubSync.CancelBuffering(join.buf)
 	_ = c.node.removeSubscription(channel, c, join.sub.subGen)
+}
+
+func (j *mapLoadJoin) stopExpire() {
+	if j.expire != nil {
+		j.expire.Stop()
+	}
+}
+
+// expireStreamlessMap ends a streamless map load past the catch-up timeout. It
+// holds a subscription and a queue, so it can't wait for the client's next map
+// subscribe request as the reservation of another load does
+// (sweepExpiredMapSubscribing).
+func (c *Client) expireStreamlessMap(channel string, state *mapSubscribeState) {
+	c.mu.Lock()
+	if c.mapSubscribing[channel] != state {
+		c.mu.Unlock()
+		return
+	}
+	if _, inRequest := c.mapPaginationLocks[channel]; inRequest {
+		// A request which started in time may still finish the load.
+		state.join.expire.Reset(time.Second)
+		c.mu.Unlock()
+		return
+	}
+	c.sweepMapSubscribingLocked(channel, state, time.Now().UnixNano())
+	c.signalLocked()
+	c.mu.Unlock()
+	c.leaveStreamlessMap(channel, state.join)
+	c.endSubscribeAttempt(channel, nil, nil)
 }
 
 // mapSubscribeAttempt is passed down the phase handlers by a map subscribe
@@ -937,6 +973,7 @@ func (c *Client) handleMapTransitionToLive(
 	if join != nil {
 		// Joined with the options of the first request.
 		sub = join.sub
+		join.stopExpire()
 	}
 	deltaEnabled := sub.deltaType != deltaTypeNone
 
@@ -1752,12 +1789,18 @@ func (c *Client) writeMapSubscribeReply(
 	return nil
 }
 
+// mapCatchUpTimeout returns the time a map subscription may load for, negative if it
+// isn't limited.
+func mapCatchUpTimeout(chOpts MapChannelOptions) time.Duration {
+	if chOpts.SubscribeCatchUpTimeout == 0 {
+		return 5 * time.Second
+	}
+	return chOpts.SubscribeCatchUpTimeout
+}
+
 // isMapCatchUpExpired checks whether the map catch-up has exceeded the configured timeout.
 func (c *Client) isMapCatchUpExpired(state *mapSubscribeState, chOpts MapChannelOptions) bool {
-	timeout := chOpts.SubscribeCatchUpTimeout
-	if timeout == 0 {
-		timeout = 5 * time.Second
-	}
+	timeout := mapCatchUpTimeout(chOpts)
 	if timeout < 0 {
 		return false // Disabled.
 	}
@@ -1786,6 +1829,35 @@ func (c *Client) releaseMapPaginationLock(channel string) {
 	defer c.mu.Unlock()
 	delete(c.mapPaginationLocks, channel)
 	c.signalLocked()
+}
+
+// sweepMapSubscribingLocked removes the reservation of an expired load and remembers
+// the channel (sweptMapContinuation). The caller then signals and, without c.mu,
+// ends the attempt. Must be called with c.mu held.
+func (c *Client) sweepMapSubscribingLocked(channel string, state *mapSubscribeState, now int64) {
+	// A client loads at most ClientChannelLimit channels at once, which bounds the
+	// swept channels a well-behaved client needs remembered.
+	sweptLimit := c.node.config.ClientChannelLimit
+	if sweptLimit <= 0 {
+		sweptLimit = defaultMapSubscribeSweptLimit
+	}
+	t := c.trackingLocked()
+	for ch, sweptAt := range t.mapSubscribeSwept {
+		if time.Duration(now-sweptAt) > mapSubscribeSweptTTL {
+			delete(t.mapSubscribeSwept, ch)
+		}
+	}
+	if state.subscribingCh != nil {
+		close(state.subscribingCh)
+	}
+	delete(c.mapSubscribing, channel)
+	c.addAttemptEndLocked(channel)
+	if len(t.mapSubscribeSwept) < sweptLimit {
+		if t.mapSubscribeSwept == nil {
+			t.mapSubscribeSwept = make(map[string]int64)
+		}
+		t.mapSubscribeSwept[channel] = now
+	}
 }
 
 // sweepExpiredMapSubscribing removes expired mapSubscribing entries for channels
@@ -1835,33 +1907,11 @@ func (c *Client) sweepExpiredMapSubscribing(skipChannel string) {
 	// the RUnlock and the Lock.
 	removed := expired[:0]
 	now := time.Now().UnixNano()
-	// A client loads at most ClientChannelLimit channels at once, which bounds the
-	// swept channels a well-behaved client needs remembered.
-	sweptLimit := c.node.config.ClientChannelLimit
-	if sweptLimit <= 0 {
-		sweptLimit = defaultMapSubscribeSweptLimit
-	}
 	c.mu.Lock()
-	t := c.trackingLocked()
-	for ch, sweptAt := range t.mapSubscribeSwept {
-		if time.Duration(now-sweptAt) > mapSubscribeSweptTTL {
-			delete(t.mapSubscribeSwept, ch)
-		}
-	}
 	for _, e := range expired {
 		if state, ok := c.mapSubscribing[e.ch]; ok && state == e.state {
-			if state.subscribingCh != nil {
-				close(state.subscribingCh)
-			}
-			delete(c.mapSubscribing, e.ch)
+			c.sweepMapSubscribingLocked(e.ch, state, now)
 			removed = append(removed, e)
-			c.addAttemptEndLocked(e.ch)
-			if len(t.mapSubscribeSwept) < sweptLimit {
-				if t.mapSubscribeSwept == nil {
-					t.mapSubscribeSwept = make(map[string]int64)
-				}
-				t.mapSubscribeSwept[e.ch] = now
-			}
 		}
 	}
 	if len(removed) > 0 {

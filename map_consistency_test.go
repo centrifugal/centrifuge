@@ -516,3 +516,107 @@ func testMapBrokerRemovedVersions(t *testing.T, broker MapBroker, ch string) {
 	require.NoError(t, broker.Clear(ctx, ch, MapClearOptions{}))
 	require.Equal(t, none, publish("a", 1, ""))
 }
+
+// Publications the filter drops must not replace a queued removal, nor take the
+// queue's limit.
+func TestMapConvergence_EphemeralFilteredDuringLoad(t *testing.T) {
+	node, broker := newConvergenceNode(t, false)
+	node.config.ClientQueueMaxSize = 20000
+	open, closed := map[string]string{"status": "open"}, map[string]string{"status": "closed"}
+	publish := func(key, data string, tags map[string]string) {
+		_, err := broker.Publish(context.Background(), "test", key, MapPublishOptions{Data: []byte(`"` + data + `"`), Tags: tags})
+		require.NoError(t, err)
+	}
+	for i := 0; i < 300; i++ {
+		publish(fmt.Sprintf("k%03d", i), "x", open)
+	}
+	done := false
+	c := newMapConvergenceClient(t, node, "test", &protocol.FilterNode{Key: "status", Cmp: "eq", Val: "open"}, func() {
+		if done {
+			return
+		}
+		done = true
+		publish("k000", "x", closed)
+		for i := 0; i < 100; i++ {
+			publish("k000", strings.Repeat("y", 1000), closed)
+			publish(fmt.Sprintf("other%d", i), strings.Repeat("y", 1000), closed)
+		}
+	})
+	c.replica.pushes(c.sink, 100*time.Millisecond)
+	require.Equal(t, 1, node.hub.NumSubscribers("test"))
+	require.Equal(t, stateKeys(t, broker.MemoryMapBroker, "test", func(p *Publication) bool { return p.Tags["status"] == "open" }), c.replica.keys())
+}
+
+// A load the client abandoned leaves the hub without another request.
+func TestMapConvergence_EphemeralLoadExpires(t *testing.T) {
+	node, broker := newConvergenceNode(t, false)
+	node.config.Map.GetMapChannelOptions = func(string) MapChannelOptions {
+		return MapChannelOptions{Mode: MapModeEphemeral, KeyTTL: time.Minute, MinPageSize: 1, SubscribeCatchUpTimeout: 100 * time.Millisecond}
+	}
+	for i := 0; i < 10; i++ {
+		_, err := broker.Publish(context.Background(), "test", fmt.Sprint(i), MapPublishOptions{Data: []byte(`1`)})
+		require.NoError(t, err)
+	}
+	client := newTestConnectedClientV2(t, node, "user")
+	req := &protocol.SubscribeRequest{Channel: "test", Type: int32(SubscriptionTypeMap), Phase: MapPhaseState, Limit: 5}
+	res := subscribeMapClient(t, client, req)
+	require.NotEmpty(t, res.Cursor)
+	require.Equal(t, 1, node.hub.NumSubscribers("test"))
+	require.Eventually(t, func() bool { return node.hub.NumSubscribers("test") == 0 }, 5*time.Second, 10*time.Millisecond)
+	require.False(t, client.pubSubSync.Buffering())
+	client.mu.RLock()
+	require.Empty(t, client.mapSubscribing)
+	client.mu.RUnlock()
+	// Too late.
+	next := &protocol.SubscribeRequest{Channel: "test", Type: int32(SubscriptionTypeMap), Phase: MapPhaseState, Limit: 5, Cursor: res.Cursor}
+	require.Equal(t, DisconnectSlow, client.handleSubscribe(next, &protocol.Command{Id: 2}, time.Now(), testReplyWriterWrapper().rw))
+}
+
+// testMapBrokerRemovedVersionsLife: versions of removed keys end with a publication
+// of the key and with the epoch of the channel. Options must have KeyTTL 1s, MetaTTL 2s.
+func testMapBrokerRemovedVersionsLife(t *testing.T, broker MapBroker, ch string) {
+	ctx := context.Background()
+	publish := func(key string, version uint64) MapUpdateResult {
+		res, err := broker.Publish(ctx, ch, key, MapPublishOptions{Data: []byte(`1`), Version: version})
+		require.NoError(t, err)
+		return res
+	}
+	remove := func(key string, version uint64) {
+		_, err := broker.Remove(ctx, ch, key, MapRemoveOptions{Version: version})
+		require.NoError(t, err)
+	}
+	publish("k", 5)
+	remove("k", 6)
+	require.False(t, publish("k", 7).Suppressed)
+	require.Eventually(t, func() bool {
+		publish("alive", 0)
+		res, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: -1})
+		require.NoError(t, err)
+		return len(res.Publications) == 1
+	}, 10*time.Second, 100*time.Millisecond)
+	require.False(t, publish("k", 1).Suppressed, "the entry of version 7 expired, the removal of version 6 is of no matter")
+
+	for _, first := range []string{"a", "other"} {
+		publish("a", 100)
+		remove("a", 200)
+		epoch := publish("a", 150)
+		require.Equal(t, SuppressReasonVersion, epoch.SuppressReason)
+		time.Sleep(4 * time.Second)
+		if first == "other" {
+			require.NotEqual(t, epoch.Position.Epoch, publish("other", 0).Position.Epoch)
+		}
+		res := publish("a", 1)
+		require.False(t, res.Suppressed, "a new epoch, first publication %s", first)
+		require.NotEqual(t, epoch.Position.Epoch, res.Position.Epoch)
+	}
+}
+
+func shortMapOptions(string) MapChannelOptions {
+	return MapChannelOptions{Mode: MapModeRecoverable, KeyTTL: time.Second, StreamTTL: time.Second, MetaTTL: 2 * time.Second}
+}
+
+func TestMemoryMapBroker_RemovedVersionsLife(t *testing.T) {
+	node, broker := newTestNodeWithMapBroker(t)
+	node.config.Map.GetMapChannelOptions = shortMapOptions
+	testMapBrokerRemovedVersionsLife(t, broker, "versions")
+}
