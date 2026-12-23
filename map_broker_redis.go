@@ -421,6 +421,16 @@ func (e *RedisMapBroker) stateExpireKey(s *RedisShard, ch string) string {
 	return e.buildKey(s, ch, ":state:expire:")
 }
 
+// removedKey and removedOrderKey have the versions of removed keys, see
+// MapRemoveOptions.Version.
+func (e *RedisMapBroker) removedKey(s *RedisShard, ch string) string {
+	return e.buildKey(s, ch, ":state:removed:")
+}
+
+func (e *RedisMapBroker) removedOrderKey(s *RedisShard, ch string) string {
+	return e.buildKey(s, ch, ":state:removed_order:")
+}
+
 func (e *RedisMapBroker) stateMetaKey(s *RedisShard, ch string) string {
 	return e.buildKey(s, ch, ":state:meta:")
 }
@@ -557,6 +567,8 @@ func (e *RedisMapBroker) Clear(ctx context.Context, ch string, _ MapClearOptions
 		e.stateOrderKey(shard, ch),
 		e.stateExpireKey(shard, ch),
 		e.stateMetaKey(shard, ch),
+		e.removedKey(shard, ch),
+		e.removedOrderKey(shard, ch),
 	}
 
 	cmds := make(rueidis.Commands, 0, 2)
@@ -774,6 +786,7 @@ func (e *RedisMapBroker) Publish(ctx context.Context, ch string, key string, opt
 		[]string{
 			streamKey, metaKey, resultKey, stateHashKey, stateOrderKey, stateExpireKey,
 			stateMetaKey, cleanupRegKey, e.lineageKey(s.shard, e.metaKey(s.shard, ch)),
+			e.removedKey(s.shard, ch), e.removedOrderKey(s.shard, ch),
 		},
 		[]string{
 			key,                                // message_key
@@ -828,6 +841,9 @@ func (e *RedisMapBroker) Remove(ctx context.Context, ch string, key string, opts
 	if chOpts.Mode.IsEphemeral() {
 		if opts.ExpectedPosition != nil {
 			return MapUpdateResult{}, errors.New("CAS (ExpectedPosition) requires recoverable or persistent mode")
+		}
+		if opts.Version > 0 {
+			return MapUpdateResult{}, errors.New("version-based dedup requires recoverable or persistent mode")
 		}
 	}
 
@@ -946,6 +962,7 @@ func (e *RedisMapBroker) Remove(ctx context.Context, ch string, key string, opts
 			stateMetaKey,
 			cleanupRegKey,
 			e.lineageKey(s.shard, e.metaKey(s.shard, ch)),
+			e.removedKey(s.shard, ch), e.removedOrderKey(s.shard, ch),
 		},
 		[]string{
 			key,                             // message_key
@@ -957,7 +974,9 @@ func (e *RedisMapBroker) Remove(ctx context.Context, ch string, key string, opts
 			epoch.Generate(), // new_epoch_if_empty
 			publishCommand,
 			resultExpire, // result_key_expire
-			"0", "0", "", // use_delta, version, version_epoch
+			"0",          // use_delta
+			strconv.FormatUint(opts.Version, 10),
+			opts.VersionEpoch,
 			"1",                        // is_leave (this triggers removal)
 			"0",                        // score
 			"0",                        // map_member_ttl
@@ -974,6 +993,7 @@ func (e *RedisMapBroker) Remove(ctx context.Context, ch string, key string, opts
 			strconv.FormatInt(now, 10), // now (current time in milliseconds)
 			copyEntryTags,              // copy_entry_tags (publish with the removed entry's tags)
 			e.initialMetaTTL(chOpts),   // empty meta TTL (made permanent again)
+			millis(removedVersionTTL),  // removed_version_ttl
 		},
 	).ToArray()
 	if err != nil {
@@ -2138,6 +2158,8 @@ func (e *RedisMapBroker) ReadStream(ctx context.Context, ch string, opts MapRead
 			Key:     protoPub.GetKey(),
 			Removed: protoPub.GetRemoved(),
 			Score:   protoPub.GetScore(),
+
+			PrevTags: prevTagsFromProto(&protoPub),
 		}
 	}
 	return MapStreamResult{Publications: pubs, Position: streamPos}, nil
@@ -2318,6 +2340,8 @@ func (e *RedisMapBroker) ReadStream2(ctx context.Context, ch string, opts MapRea
 			Removed: protoPub.GetRemoved(),
 			Channel: protoPub.GetChannel(),
 			Score:   protoPub.GetScore(),
+
+			PrevTags: prevTagsFromProto(&protoPub),
 		})
 	}
 

@@ -44,6 +44,11 @@ type Publication struct {
 	Score int64
 	// Version of the publication. Used by SharedPoll for stale-check.
 	Version uint64
+	// PrevTags is set by map brokers when the publication replaces an entry with
+	// other tags: the tags of that entry, empty and not nil if it had none. A
+	// subscriber whose tags filter matches only them gets a removal of the key.
+	// Never sent to clients.
+	PrevTags map[string]string
 }
 
 // ClientInfo contains information about client connection.
@@ -169,6 +174,8 @@ type PublishOptions struct {
 	// Used when map broker fans out through a standard Broker (e.g. Redis).
 	// The receiving node uses this as prevPub in HandlePublication.
 	PrevData []byte
+	// PrevTags is Publication.PrevTags of a map publication, for the same fan-out.
+	PrevTags map[string]string
 }
 
 // Broker is responsible for PUB/SUB mechanics.

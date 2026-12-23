@@ -1052,7 +1052,16 @@ func (c *Client) handleMapTransitionToLive(
 		}
 
 		// Convert stream publications to protocol format.
+		// The tags filters are applied before the merge, as the hub does with the
+		// buffered publications: a filtered one leaves a marker of its offset.
 		for _, pub := range pubs {
+			if !tagsMatch(pub.Tags, sub.serverTagsFilter, sub.tagsFilter) {
+				if !tagsFilterRemoves(pub, sub.serverTagsFilter, sub.tagsFilter) {
+					recoveredPubs = append(recoveredPubs, &protocol.Publication{Offset: pub.Offset, Time: -1})
+					continue
+				}
+				pub = tagsFilterRemoval(pub)
+			}
 			recoveredPubs = append(recoveredPubs, pubToProto(pub))
 		}
 
@@ -1095,29 +1104,6 @@ func (c *Client) handleMapTransitionToLive(
 			}
 		}
 		c.node.observeSubscribedPosition(channel, StreamPosition{Offset: latestOffset, Epoch: streamPos.Epoch})
-
-		// Apply server tags filter to stream publications (after offset calculation).
-		if sub.serverTagsFilter != nil {
-			filteredPubs := make([]*protocol.Publication, 0, len(recoveredPubs))
-			for _, pub := range recoveredPubs {
-				match, _ := filter.Match(sub.serverTagsFilter.filter, pub.Tags)
-				if match {
-					filteredPubs = append(filteredPubs, pub)
-				}
-			}
-			recoveredPubs = filteredPubs
-		}
-		// Apply client tags filter to stream publications.
-		if sub.tagsFilter != nil {
-			filteredPubs := make([]*protocol.Publication, 0, len(recoveredPubs))
-			for _, pub := range recoveredPubs {
-				match, _ := filter.Match(sub.tagsFilter.filter, pub.Tags)
-				if match {
-					filteredPubs = append(filteredPubs, pub)
-				}
-			}
-			recoveredPubs = filteredPubs
-		}
 
 		// Apply delta compression to recovered publications if enabled.
 		if deltaEnabled && req.Delta == string(DeltaTypeFossil) {
@@ -1451,24 +1437,16 @@ func (c *Client) handleMapStreamPhase(
 	// Apply server tags filter to stream publications. Must run alongside the
 	// client filter (AND semantics) so intermediate catch-up pages never leak a
 	// publication the server filter excludes.
-	if state.serverTagsFilter != nil {
+	if state.serverTagsFilter != nil || state.tagsFilter != nil {
 		filteredPubs := make([]*Publication, 0, len(pubs))
 		for _, pub := range pubs {
-			match, _ := filter.Match(state.serverTagsFilter.filter, pub.Tags)
-			if match {
-				filteredPubs = append(filteredPubs, pub)
+			if !tagsMatch(pub.Tags, state.serverTagsFilter, state.tagsFilter) {
+				if !tagsFilterRemoves(pub, state.serverTagsFilter, state.tagsFilter) {
+					continue
+				}
+				pub = tagsFilterRemoval(pub)
 			}
-		}
-		pubs = filteredPubs
-	}
-	// Apply client tags filter to stream publications.
-	if state.tagsFilter != nil {
-		filteredPubs := make([]*Publication, 0, len(pubs))
-		for _, pub := range pubs {
-			match, _ := filter.Match(state.tagsFilter.filter, pub.Tags)
-			if match {
-				filteredPubs = append(filteredPubs, pub)
-			}
+			filteredPubs = append(filteredPubs, pub)
 		}
 		pubs = filteredPubs
 	}

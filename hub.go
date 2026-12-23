@@ -773,6 +773,24 @@ type tagsFilter struct {
 	hash   [32]byte
 }
 
+// tagsMatch reports whether both filters, nil for none, match the tags.
+func tagsMatch(tags map[string]string, serverTf, tf *tagsFilter) bool {
+	return !publicationFiltered(tags, serverTf) && !publicationFiltered(tags, tf)
+}
+
+// tagsFilterRemoves reports whether a map publication which the filters don't
+// match replaces an entry which they matched: its key must be removed for the
+// subscriber.
+func tagsFilterRemoves(pub *Publication, serverTf, tf *tagsFilter) bool {
+	return pub.PrevTags != nil && tagsMatch(pub.PrevTags, serverTf, tf)
+}
+
+// tagsFilterRemoval is what a subscriber gets instead of pub then. It has nothing
+// of the new entry, which the subscriber may not see.
+func tagsFilterRemoval(pub *Publication) *Publication {
+	return &Publication{Offset: pub.Offset, Key: pub.Key, Removed: true, Tags: pub.PrevTags, Time: pub.Time, Channel: pub.Channel}
+}
+
 // newServerTagsFilter validates a server tags filter given by the application
 // (SubscribeOptions.ServerTagsFilter, SubRefreshReply.ServerTagsFilter) and
 // prepares it for matching. Client filters are validated on subscribe; a server
@@ -1070,6 +1088,8 @@ type preparedKey struct {
 	DeltaType      DeltaType
 	UseID          bool
 	WasFiltered    bool
+	// Removal: the tags filter turned the publication into a removal.
+	Removal bool
 }
 
 type preparedData struct {
@@ -1298,6 +1318,8 @@ func (s *subShard) broadcastPublication(
 	}
 
 	var filteredPub *protocol.Publication
+	var removalPub *protocol.Publication // See tagsFilterRemoval.
+	broadcastPub := fullPub
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1338,7 +1360,22 @@ func (s *subShard) broadcastPublication(
 			}
 		}
 
+		fullPub := broadcastPub
+		removal := wasFiltered && sub.isMap && tagsFilterRemoves(pub, sub.serverTagsFilter, sub.tagsFilter)
+		if removal {
+			wasFiltered = false
+			tagsFilterDropped--
+			if removalPub == nil {
+				removalPub = pubToProto(tagsFilterRemoval(pub))
+				if pub.Channel == channel {
+					removalPub.Channel = broadcastPub.Channel
+				}
+			}
+			fullPub = removalPub
+		}
+
 		key := preparedKey{
+			Removal:        removal,
 			ProtocolType:   sub.protoType,
 			Unidirectional: sub.unidirectional,
 			DeltaType:      sub.deltaType,

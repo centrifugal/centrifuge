@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -243,7 +244,7 @@ func TestMapConvergence_OldVersionAfterRemoval(t *testing.T) {
 	res, err := broker.Publish(ctx, "test", "k", MapPublishOptions{Data: []byte(`4`), Version: 4})
 	require.NoError(t, err)
 	require.True(t, res.Suppressed, "suppressed while the key exists")
-	_, err = broker.Remove(ctx, "test", "k", MapRemoveOptions{})
+	_, err = broker.Remove(ctx, "test", "k", MapRemoveOptions{Version: 5})
 	require.NoError(t, err)
 	_, err = broker.Publish(ctx, "test", "k", MapPublishOptions{Data: []byte(`4`), Version: 4})
 	require.NoError(t, err)
@@ -307,4 +308,211 @@ func TestMapConvergence_EphemeralManyUpdatesDuringLoad(t *testing.T) {
 	require.Equal(t, stateKeys(t, broker.MemoryMapBroker, "test", nil), c.replica.keys())
 	require.Equal(t, "2000", c.replica.entries["k000"])
 	require.Equal(t, "1999", c.replica.entries["k019"])
+}
+
+// Every way a change of tags gets to a subscriber.
+func TestMapConvergence_TagsChangePaths(t *testing.T) {
+	open, closed := map[string]string{"status": "open"}, map[string]string{"status": "closed"}
+	isOpen := &protocol.FilterNode{Key: "status", Cmp: "eq", Val: "open"}
+	notClosed := &protocol.FilterNode{Key: "status", Cmp: "neq", Val: "closed"}
+	publish := func(t *testing.T, b MapBroker, key string, tags map[string]string) {
+		_, err := b.Publish(context.Background(), "test", key, MapPublishOptions{Data: []byte(`"` + tags["status"] + `"`), Tags: tags})
+		require.NoError(t, err)
+	}
+	for _, positioned := range []bool{true, false} {
+		t.Run(fmt.Sprintf("live positioned=%v", positioned), func(t *testing.T) {
+			node, broker := newConvergenceNode(t, positioned)
+			publish(t, broker, "a", open)
+			publish(t, broker, "b", open)
+			publish(t, broker, "untagged", nil)
+			c := newMapConvergenceClient(t, node, "test", isOpen, nil)
+			n := newMapConvergenceClient(t, node, "test", notClosed, nil)
+			all := newMapConvergenceClient(t, node, "test", nil, nil)
+			drainSink(all.sink)
+			require.Equal(t, []string{"a", "b"}, c.replica.keys())
+			require.Equal(t, []string{"a", "b", "untagged"}, n.replica.keys())
+			publish(t, broker, "a", closed)
+			publish(t, broker, "untagged", closed)
+			publish(t, broker, "never", closed)
+			for _, frame := range drainSinkFor(c.sink, 200*time.Millisecond) {
+				require.NotContains(t, string(frame), "closed", "nothing of the new entry")
+				require.NotContains(t, string(frame), "never")
+				c.sink <- frame
+			}
+			for _, frame := range drainSinkFor(all.sink, 200*time.Millisecond) {
+				require.NotContains(t, string(frame), "prev_tags")
+				require.NotContains(t, string(frame), "tags_changed")
+				require.NotContains(t, string(frame), "removed", "one publication for others")
+			}
+			c.replica.pushes(c.sink, 100*time.Millisecond)
+			n.replica.pushes(n.sink, 100*time.Millisecond)
+			require.Equal(t, []string{"b"}, c.replica.keys())
+			require.Equal(t, []string{"b"}, n.replica.keys())
+			publish(t, broker, "a", open)
+			c.replica.pushes(c.sink, 100*time.Millisecond)
+			require.Equal(t, []string{"a", "b"}, c.replica.keys(), "back again")
+			_, err := broker.Remove(context.Background(), "test", "a", MapRemoveOptions{Tags: closed})
+			require.NoError(t, err)
+			c.replica.pushes(c.sink, 100*time.Millisecond)
+			require.Equal(t, []string{"b"}, c.replica.keys(), "a removal with its own tags")
+		})
+	}
+	t.Run("while loading", func(t *testing.T) {
+		// changes: few are merged at go-live, many go through stream pages.
+		for _, changes := range []int{3, 350} {
+			node, broker := newConvergenceNode(t, true)
+			node.config.Map.GetMapChannelOptions = func(string) MapChannelOptions {
+				return MapChannelOptions{Mode: MapModeRecoverable, KeyTTL: time.Minute, StreamSize: 1000, MinPageSize: 1}
+			}
+			for i := 0; i < 400; i++ {
+				publish(t, broker, fmt.Sprintf("k%03d", i), open)
+			}
+			first := true
+			c := newMapConvergenceClient(t, node, "test", isOpen, func() {
+				if !first {
+					return
+				}
+				first = false
+				for i := 0; i < changes; i++ {
+					publish(t, broker, fmt.Sprintf("k%03d", i), closed)
+				}
+			})
+			c.replica.pushes(c.sink, 100*time.Millisecond)
+			require.Len(t, c.replica.entries, 400-changes)
+			require.Equal(t, stateKeys(t, broker.MemoryMapBroker, "test", func(p *Publication) bool { return p.Tags["status"] == "open" }), c.replica.keys())
+		}
+	})
+	t.Run("recovery", func(t *testing.T) {
+		node, broker := newConvergenceNode(t, true)
+		publish(t, broker, "a", open)
+		publish(t, broker, "b", open)
+		pos, err := broker.ReadStream(context.Background(), "test", MapReadStreamOptions{})
+		require.NoError(t, err)
+		publish(t, broker, "a", closed)
+		publish(t, broker, "c", closed)
+		client := newTestConnectedClientV2(t, node, "user")
+		res := subscribeMapClient(t, client, &protocol.SubscribeRequest{
+			Channel: "test", Type: int32(SubscriptionTypeMap), Phase: MapPhaseLive, Recover: true,
+			Offset: pos.Position.Offset, Epoch: pos.Position.Epoch, Tf: isOpen,
+		})
+		require.True(t, res.Recovered)
+		require.Equal(t, uint64(4), res.Offset)
+		require.Len(t, res.Publications, 1)
+		require.True(t, res.Publications[0].Removed)
+		require.Equal(t, "a", res.Publications[0].Key)
+		require.Empty(t, res.Publications[0].Data)
+		require.Equal(t, open, res.Publications[0].Tags)
+		require.False(t, res.Publications[0].TagsChanged)
+	})
+}
+
+func drainSinkFor(sink chan []byte, d time.Duration) (frames [][]byte) {
+	for {
+		select {
+		case f := <-sink:
+			frames = append(frames, f)
+		case <-time.After(d):
+			return frames
+		}
+	}
+}
+
+func TestMemoryMapBroker_PrevTagsAndRemovedVersions(t *testing.T) {
+	node, broker := newTestNodeWithMapBroker(t)
+	setTestMapChannelOptionsConverging(node)
+	testMapBrokerPrevTags(t, broker, "tags")
+	testMapBrokerRemovedVersions(t, broker, "versions")
+}
+
+func testMapBrokerPrevTags(t *testing.T, broker MapBroker, ch string) {
+	ctx := context.Background()
+	a, ab := map[string]string{"a": "1"}, map[string]string{"a": "1", "b": "", "long": strings.Repeat("значение", 40)}
+	steps := []struct{ tags, prev map[string]string }{
+		{nil, nil}, {nil, nil}, {a, map[string]string{}}, {a, nil}, {ab, a}, {ab, nil}, {a, ab}, {nil, a},
+	}
+	for i, s := range steps {
+		_, err := broker.Publish(ctx, ch, "k", MapPublishOptions{Data: []byte(fmt.Sprint(i)), Tags: s.tags, UseDelta: i%2 == 0})
+		require.NoError(t, err)
+	}
+	res, err := broker.ReadStream(ctx, ch, MapReadStreamOptions{Filter: StreamFilter{Limit: -1}})
+	require.NoError(t, err)
+	require.Len(t, res.Publications, len(steps))
+	for i, s := range steps {
+		pub := res.Publications[i]
+		require.Equal(t, s.prev == nil, pub.PrevTags == nil, "step %d: %v", i, pub.PrevTags)
+		if len(s.prev) > 0 {
+			require.Equal(t, s.prev, pub.PrevTags, "step %d", i)
+		}
+		require.Equal(t, len(s.tags), len(pub.Tags), "step %d", i)
+		require.Equal(t, fmt.Sprint(i), string(pub.Data))
+	}
+	state, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: -1})
+	require.NoError(t, err)
+	require.Len(t, state.Publications, 1)
+
+	// Removals: with the tags of the entry, and with their own.
+	for i, s := range []struct{ entry, removal, tags, prev map[string]string }{
+		{a, nil, a, nil}, {a, a, a, nil}, {a, ab, ab, a}, {nil, a, a, map[string]string{}},
+	} {
+		_, err := broker.Publish(ctx, ch, "r", MapPublishOptions{Data: []byte(`1`), Tags: s.entry})
+		require.NoError(t, err)
+		_, err = broker.Remove(ctx, ch, "r", MapRemoveOptions{Tags: s.removal})
+		require.NoError(t, err)
+		res, err := broker.ReadStream(ctx, ch, MapReadStreamOptions{Filter: StreamFilter{Limit: 1, Reverse: true}})
+		require.NoError(t, err)
+		require.Len(t, res.Publications, 1)
+		pub := res.Publications[0]
+		require.True(t, pub.Removed)
+		require.Equal(t, s.tags, pub.Tags, "removal %d", i)
+		require.Equal(t, s.prev == nil, pub.PrevTags == nil, "removal %d", i)
+		if len(s.prev) > 0 {
+			require.Equal(t, s.prev, pub.PrevTags, "removal %d", i)
+		}
+	}
+}
+
+func testMapBrokerRemovedVersions(t *testing.T, broker MapBroker, ch string) {
+	ctx := context.Background()
+	publish := func(key string, version uint64, epoch string) SuppressReason {
+		res, err := broker.Publish(ctx, ch, key, MapPublishOptions{Data: []byte(`1`), Version: version, VersionEpoch: epoch})
+		require.NoError(t, err)
+		return res.SuppressReason
+	}
+	remove := func(key string, version uint64, epoch string) SuppressReason {
+		res, err := broker.Remove(ctx, ch, key, MapRemoveOptions{Version: version, VersionEpoch: epoch})
+		require.NoError(t, err)
+		return res.SuppressReason
+	}
+	const none, stale = SuppressReasonNone, SuppressReasonVersion
+
+	require.Equal(t, none, publish("a", 5, ""))
+	require.Equal(t, stale, remove("a", 4, ""), "a late removal")
+	require.Equal(t, none, remove("a", 5, ""), "with the version of the entry")
+	require.Equal(t, stale, publish("a", 4, ""))
+	require.Equal(t, stale, publish("a", 5, ""))
+	require.Equal(t, SuppressReasonKeyNotFound, remove("a", 7, ""), "the removal again, newer")
+	require.Equal(t, stale, publish("a", 6, ""))
+	require.Equal(t, none, publish("a", 8, ""))
+	require.Equal(t, stale, publish("a", 8, ""))
+
+	require.Equal(t, SuppressReasonKeyNotFound, remove("b", 2, ""), "the removal comes first")
+	require.Equal(t, stale, publish("b", 1, ""))
+	require.Equal(t, none, publish("b", 3, ""))
+
+	require.Equal(t, none, publish("c", 5, "e1"))
+	require.Equal(t, none, remove("c", 6, "e1"))
+	require.Equal(t, stale, publish("c", 5, "e1"))
+	require.Equal(t, none, publish("c", 1, "e2"), "another epoch")
+
+	require.Equal(t, none, publish("d", 5, ""))
+	require.Equal(t, none, remove("d", 0, ""), "without a version it is forgotten")
+	require.Equal(t, none, publish("d", 1, ""))
+
+	require.Equal(t, none, publish("e", 5, ""))
+	require.Equal(t, none, remove("e", 6, ""))
+	require.Equal(t, none, publish("e", 0, ""), "without a version it always applies")
+	require.Equal(t, stale, publish("e", 6, ""))
+
+	require.NoError(t, broker.Clear(ctx, ch, MapClearOptions{}))
+	require.Equal(t, none, publish("a", 1, ""))
 }
