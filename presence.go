@@ -33,7 +33,8 @@ type PresenceOptions struct {
 	// Pages give the guarantees of Redis SCAN: a client present during the whole
 	// pagination is returned at least once; a client may be returned on several
 	// pages (deduplicate by client ID); clients joining or leaving during the
-	// pagination may or may not be returned. Ordered reads give more, see
+	// pagination may or may not be returned. A Redis failover during a
+	// pagination may make it miss clients. Ordered reads give more, see
 	// Ordered.
 	Limit int
 	// Ordered reads presence ordered by join time, oldest first, with
@@ -76,6 +77,9 @@ type PresenceResult struct {
 
 // PresenceEventHandler handles join and leave messages a PresenceManager
 // receives for channels the node subscribed to (see PresenceManager.Subscribe).
+// A handler is called in the order of the channel's messages and holds up the
+// next ones (MemoryPresenceManager calls it under a lock channels share): it
+// must be fast and must not call the PresenceManager.
 type PresenceEventHandler interface {
 	// HandleJoin to handle received Join messages.
 	HandleJoin(ch string, info *ClientInfo) error

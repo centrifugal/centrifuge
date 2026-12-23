@@ -5,6 +5,7 @@ import (
 	"crypto/fips140"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,6 +91,9 @@ type RedisPresenceManagerConfig struct {
 	// to be initialized in each RedisShard using RedisShardConfig.ReplicaClientEnabled.
 	// In Redis Cluster without NumShardedPubSubPartitions it also requires
 	// UseHashFieldTTL: there reads remove expired entries themselves.
+	// Unordered pages (PresenceOptions.Limit without Ordered) are still read
+	// from the primary: their cursor is valid only in the Redis server which
+	// returned it, and nodes read from different replicas.
 	ReadFromReplica bool
 
 	// LoadSHA1 enables loading SHA1 from Redis via SCRIPT LOAD instead of calculating
@@ -271,7 +275,13 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 	if err := m.initPubSub(); err != nil {
 		return nil, err
 	}
+	// An index per storage mode, as markKey: a sweep only knows the expiries
+	// of its mode, and would take channels of the other one out (nodes of both
+	// run while UseHashFieldTTL is rolled out).
 	m.sweepIndexBase = m.config.Prefix + ".presence.sweep"
+	if config.UseHashFieldTTL {
+		m.sweepIndexBase += ".expire"
+	}
 	return m, nil
 }
 
@@ -500,11 +510,9 @@ func (m *RedisPresenceManager) presencePage(ctx context.Context, s *RedisShard, 
 		}
 	}
 	keys, args := m.presencePageScriptKeysArgs(s, ch, opts)
-	client := s.client
-	if m.config.ReadFromReplica {
-		client = s.replicaClient
-	}
-	resp, err := m.presencePageScript.Exec(ctx, client, keys, args).ToArray()
+	// Never from a replica: an HSCAN cursor of one server skips entries in
+	// another, each hashes with its own seed.
+	resp, err := m.presencePageScript.Exec(ctx, s.client, keys, args).ToArray()
 	if err != nil {
 		return PresenceResult{}, err
 	}
@@ -535,7 +543,8 @@ func (m *RedisPresenceManager) presenceOrderedScriptKeysArgs(s *RedisShard, ch s
 	if pos.clientID != "" {
 		posScore = strconv.FormatInt(pos.joinedAt, 10)
 	}
-	limit := max(opts.Limit, 0)
+	// Lua numbers are doubles: a larger limit is not an integer for Redis.
+	limit := min(max(opts.Limit, 0), math.MaxInt32)
 	args := []string{strconv.FormatInt(m.now().Unix(), 10), posScore, pos.clientID, strconv.Itoa(limit), boolArg(opts.Reverse)}
 	return keys, args
 }

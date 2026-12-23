@@ -350,6 +350,9 @@ func (m *RedisPresenceManager) runPubSub(s *presencePubSubShard, h PresenceEvent
 // errPresencePubSubLost holds the sweep when a presence PUB/SUB loop ends.
 var errPresencePubSubLost = errors.New("presence PUB/SUB connection lost")
 
+// errPresenceSweepStarted holds the sweep of a node just started (startSweep).
+var errPresenceSweepStarted = errors.New("presence sweep started")
+
 // pubSubLoopHold holds the sweep of a shard for one presence PUB/SUB loop,
 // across its restarts. Every node keeps this connection, with clients or
 // without, so every node notices an outage of the shard, not only one whose

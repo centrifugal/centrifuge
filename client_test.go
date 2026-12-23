@@ -3068,6 +3068,35 @@ func TestClientPresence(t *testing.T) {
 	require.Nil(t, rwWrapper.replies[0].Error)
 }
 
+// A refresh replacing the connection info while the presence tick and a
+// subscribe read it (for the race detector).
+func TestClientPresenceInfoRefresh(t *testing.T) {
+	t.Parallel()
+	node := defaultNodeNoHandlers()
+	defer func() { _ = node.Shutdown(context.Background()) }()
+	client := newTestClient(t, node, "42")
+	connectClientV2(t, client)
+	require.NoError(t, client.Subscribe("tick", WithEmitPresence(true)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			_ = node.Refresh("42", WithRefreshExpireAt(time.Now().Unix()+100), WithRefreshInfo([]byte("new")))
+		}
+	}()
+	for range 50 {
+		client.updatePresence()
+		_ = client.Subscribe("stream", WithEmitPresence(true))
+		client.Unsubscribe("stream")
+	}
+	<-done
+	client.updatePresence()
+	res, err := node.Presence("tick", PresenceOptions{})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 1)
+	require.Equal(t, []byte("new"), res.Items[0].Info.ConnInfo)
+}
+
 func TestClientPresenceTakeover(t *testing.T) {
 	t.Parallel()
 	node := defaultNodeNoHandlers()

@@ -116,6 +116,9 @@ func (m *RedisPresenceManager) sweepIndexKeys(s *RedisShard) []string {
 }
 
 // startSweep starts a sweep loop per index key of every shard with the sweep.
+// The sweep starts held: the node may start just after an outage of Redis it
+// didn't see, while the clients of other nodes have not updated their expired
+// entries yet.
 func (m *RedisPresenceManager) startSweep() {
 	interval := m.config.sweepInterval
 	if interval < 0 {
@@ -128,6 +131,7 @@ func (m *RedisPresenceManager) startSweep() {
 		if !m.sweepEnabled(s) {
 			continue
 		}
+		m.holdSweep(s, errPresenceSweepStarted)
 		for _, key := range m.sweepIndexKeys(s) {
 			go m.runSweep(s, key, interval)
 		}

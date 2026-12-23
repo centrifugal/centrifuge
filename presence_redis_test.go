@@ -5,6 +5,8 @@ package centrifuge
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -1751,6 +1753,7 @@ func newRedisSweepManager(t *testing.T, c redisJoinLeaveCase, prefix string, h P
 		pm.now = func() time.Time { return time.Unix(clock.Load(), 0) }
 	}
 	require.NoError(t, pm.RegisterEventHandler(h))
+	pm.sweepHold[s].Store(0) // the hold of a start, see TestRedisPresenceSweepHeldAtStart.
 	addCleanup(t, func() {
 		_ = pm.Close(context.Background())
 		s.Close()
@@ -1978,6 +1981,182 @@ func TestRedisPresenceSweepHeldAfterError(t *testing.T) {
 	require.False(t, pm.sweepHeld(s))
 	pm.sweepIndex(s, pm.sweepIndexKey(s, ch), time.Second)
 	require.Eventually(t, func() bool { return len(h.get()) == 2 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// A node starting just after a Redis outage it didn't see does not sweep the
+// live clients of other nodes, whose expired entries are not updated yet.
+func TestRedisPresenceSweepHeldAtStart(t *testing.T) {
+	t.Parallel()
+	node, err := New(Config{LogLevel: LogLevelNone})
+	require.NoError(t, err)
+	s := newStandaloneTestShard(t)
+	pm, err := NewRedisPresenceManager(node, RedisPresenceManagerConfig{Prefix: getUniquePrefix(), Shards: []*RedisShard{s}, sweepInterval: time.Hour})
+	require.NoError(t, err)
+	addCleanup(t, func() { _ = pm.Close(context.Background()) })
+	var clock atomic.Int64
+	start := time.Now().Unix()
+	clock.Store(start)
+	pm.now = func() time.Time { return time.Unix(clock.Load(), 0) }
+	require.False(t, pm.sweepHeld(s))
+	require.NoError(t, pm.RegisterEventHandler(&recordingPresenceHandler{}))
+	require.True(t, pm.sweepHeld(s), "a starting node must hold the sweep")
+	clock.Store(start + int64(pm.sweepHoldDuration().Seconds()) + 1)
+	require.False(t, pm.sweepHeld(s), "only for the hold duration")
+}
+
+// Nodes of both storage modes run while UseHashFieldTTL is rolled out: the
+// sweep of one mode must not take a channel out of the other's index.
+func TestRedisPresenceSweepIndexPerMode(t *testing.T) {
+	t.Parallel()
+	for _, fieldTTL := range []bool{false, true} {
+		t.Run(fmt.Sprintf("field_ttl_%v", fieldTTL), func(t *testing.T) {
+			t.Parallel()
+			var clock atomic.Int64
+			start := time.Now().Unix()
+			clock.Store(start)
+			prefix := getUniquePrefix()
+			h := &recordingPresenceHandler{}
+			pm := newRedisSweepManager(t, redisJoinLeaveCase{fieldTTL: fieldTTL}, prefix, h, time.Hour, &clock)
+			other := newRedisSweepManager(t, redisJoinLeaveCase{fieldTTL: !fieldTTL}, prefix, &recordingPresenceHandler{}, time.Hour, &clock)
+			const ch = "room"
+			require.NoError(t, pm.Subscribe(ch))
+			sweep := func(m *RedisPresenceManager) {
+				s := m.getShard(ch)
+				m.sweepIndex(s, m.sweepIndexKey(s, ch), time.Second)
+			}
+			add := func() {
+				_, err := pm.AddPresence(context.Background(), ch, &ClientInfo{ClientID: "c1", UserID: "u1"}, AddPresenceOptions{EmitJoin: true})
+				require.NoError(t, err)
+			}
+			add()
+			clock.Store(start + 5)
+			add()
+			clock.Store(start + 10) // due in the index, not expired.
+			sweep(other)
+			_, ok := sweepIndexScore(t, pm, ch)
+			require.True(t, ok)
+			clock.Store(start + 20) // its node crashed.
+			sweep(pm)
+			requireEvents(t, h, "join:room:c1", "leave:room:c1")
+		})
+	}
+}
+
+// An add without EmitJoin over an entry added with it updates its expiry.
+func TestRedisPresenceUnmarkedAddOverMarked(t *testing.T) {
+	t.Parallel()
+	for _, c := range redisSweepCases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var clock atomic.Int64
+			start := time.Now().Unix()
+			clock.Store(start)
+			h := &recordingPresenceHandler{}
+			pm := newRedisSweepManager(t, c, getUniquePrefix(), h, time.Hour, &clock)
+			const ch = "room"
+			require.NoError(t, pm.Subscribe(ch))
+			s := pm.getShard(ch)
+			add := func(emitJoin bool) {
+				_, err := pm.AddPresence(context.Background(), ch, &ClientInfo{ClientID: "c1", UserID: "u1"}, AddPresenceOptions{EmitJoin: emitJoin})
+				require.NoError(t, err)
+			}
+			add(true)
+			clock.Store(start + 8)
+			add(false)
+			clock.Store(start + 11)
+			n, err := pm.sweepChannel(context.Background(), s, ch, clock.Load())
+			require.NoError(t, err)
+			require.Zero(t, n, "a live client must not leave")
+			p, err := presenceAll(pm, ch)
+			require.NoError(t, err)
+			require.Len(t, p, 1)
+			// Still marked: it leaves once it expires.
+			clock.Store(start + 19)
+			n, err = pm.sweepChannel(context.Background(), s, ch, clock.Load())
+			require.NoError(t, err)
+			require.EqualValues(t, 1, n)
+			requireEvents(t, h, "join:room:c1", "leave:room:c1")
+		})
+	}
+}
+
+// A user gone while the entry is still there (the entry's update came late)
+// is counted again by the update, and once.
+func TestRedisPresenceUserCountedAgain(t *testing.T) {
+	t.Parallel()
+	for _, c := range redisSweepCases {
+		if !c.mapping {
+			continue
+		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var clock atomic.Int64
+			clock.Store(time.Now().Unix())
+			pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, &clock)
+			const ch = "room"
+			ctx := context.Background()
+			s := pm.getShard(ch)
+			info := &ClientInfo{ClientID: "c1", UserID: "u1"}
+			add := func() {
+				_, err := pm.AddPresence(ctx, ch, info, AddPresenceOptions{EmitJoin: true})
+				require.NoError(t, err)
+			}
+			requireUsers := func(clients, users int) {
+				stats, err := pm.PresenceStats(ctx, ch)
+				require.NoError(t, err)
+				require.Equal(t, PresenceStats{NumClients: clients, NumUsers: users}, stats)
+			}
+			add()
+			requireUsers(1, 1)
+			// As the user's expiry (hash field TTL) or the sweep does.
+			require.NoError(t, s.client.Do(ctx, s.client.B().Hdel().Key(string(pm.userHashKey(s, ch))).Field("u1").Build()).Error())
+			require.NoError(t, s.client.Do(ctx, s.client.B().Zrem().Key(string(pm.userSetKey(s, ch))).Member("u1").Build()).Error())
+			requireUsers(1, 0)
+			add()
+			add()
+			requireUsers(1, 1)
+			if c.fieldTTL {
+				ttl, err := s.client.Do(ctx, s.client.B().Httl().Key(string(pm.userHashKey(s, ch))).Fields().Numfields(1).Field("u1").Build()).AsIntSlice()
+				require.NoError(t, err)
+				require.Positive(t, ttl[0], "the user must expire")
+			}
+			_, err := pm.RemovePresence(ctx, ch, info, RemovePresenceOptions{EmitLeave: true})
+			require.NoError(t, err)
+			requireUsers(0, 0)
+		})
+	}
+}
+
+// Unordered pages are read from the primary with ReadFromReplica too: their
+// cursor is only valid in the server which returned it.
+func TestRedisPresencePagesFromPrimary(t *testing.T) {
+	t.Parallel()
+	pm := newRedisSweepManager(t, redisJoinLeaveCase{}, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, nil)
+	s := pm.getShard("room")
+	_, err := pm.AddPresence(context.Background(), "room", &ClientInfo{ClientID: "c1"}, AddPresenceOptions{})
+	require.NoError(t, err)
+	replica, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{"127.0.0.1:6379"}, DisableCache: true})
+	require.NoError(t, err)
+	replica.Close() // reads sent to it fail.
+	s.replicaClient = replica
+	pm.config.ReadFromReplica = true
+	_, err = pm.Presence(context.Background(), "room", PresenceOptions{})
+	require.Error(t, err, "a full read goes to the replica")
+	res, err := pm.Presence(context.Background(), "room", PresenceOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 1)
+}
+
+// A limit past what a Lua number holds exactly reads all.
+func TestRedisPresenceOrderedHugeLimit(t *testing.T) {
+	t.Parallel()
+	pm := newRedisSweepManager(t, redisJoinLeaveCase{ordered: allOrdered}, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, nil)
+	_, err := pm.AddPresence(context.Background(), "room", &ClientInfo{ClientID: "c1"}, AddPresenceOptions{})
+	require.NoError(t, err)
+	res, err := pm.Presence(context.Background(), "room", PresenceOptions{Ordered: true, Limit: math.MaxInt})
+	require.NoError(t, err)
+	require.Len(t, res.Items, 1)
+	require.Empty(t, res.Cursor)
 }
 
 // A node's presence PUB/SUB connection to a shard lost holds its sweep of the
