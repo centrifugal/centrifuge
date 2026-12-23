@@ -18,12 +18,12 @@ local empty_expire = ARGV[3] or "0"
 local below_half = ARGV[4] == "1"
 
 local current_epoch, dropped = lineage_map_meta(meta_key, stream_key, token, ancestor)
-local top_offset = redis.call("hget", meta_key, "s")
-
 if current_epoch == false then
     current_epoch = new_epoch_if_empty
     lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped)
 end
+
+local top_offset = redis.call("hget", meta_key, "s")
 
 if top_offset == false then
     top_offset = 0

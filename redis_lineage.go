@@ -287,6 +287,10 @@ return 1
 // state of a dead epoch. Returns the epoch (false when there is none) and the
 // epoch dropped (false when none was).
 const lineageMapHelpers = `
+-- The top offset of a dropped meta: the new epoch continues from it, since the
+-- kept state entries have offsets up to it.
+local lineage_dropped_top = false
+
 local function lineage_map_meta(meta_key, stream_key, token, ancestor)
     if token == "" then
         return redis.call("hget", meta_key, "e"), false
@@ -299,6 +303,7 @@ local function lineage_map_meta(meta_key, stream_key, token, ancestor)
         redis.call("hset", meta_key, LINEAGE_FIELD, token)
         return m[1], false
     end
+    lineage_dropped_top = redis.call("hget", meta_key, "s")
     redis.call("del", meta_key)
     if stream_key ~= "" then
         redis.call("del", stream_key)
@@ -350,6 +355,9 @@ local function lineage_map_create(meta_key, state_meta_key, epoch, token, droppe
         redis.call("hset", meta_key, "e", epoch, LINEAGE_FIELD, token)
     else
         redis.call("hset", meta_key, "e", epoch)
+    end
+    if dropped and lineage_dropped_top then
+        redis.call("hset", meta_key, "s", lineage_dropped_top)
     end
     if dropped and state_meta_key ~= "" then
         if redis.call("hget", state_meta_key, "epoch") == dropped then

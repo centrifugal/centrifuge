@@ -3518,8 +3518,12 @@ const resetLostMapStreamSource = `
 if redis.call("hget", KEYS[1], "e") ~= ARGV[1] then
     return 0
 end
+local top = redis.call("hget", KEYS[1], "s")
 redis.call("del", KEYS[1], KEYS[2])
 redis.call("hset", KEYS[1], "e", ARGV[2])
+if top then
+    redis.call("hset", KEYS[1], "s", top)
+end
 if ARGV[3] ~= "0" then
     redis.call("pexpire", KEYS[1], ARGV[3])
 end

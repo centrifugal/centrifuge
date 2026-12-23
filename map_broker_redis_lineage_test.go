@@ -35,7 +35,7 @@ func TestRedisMapBroker_NewLineageKeepsState(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEqual(t, before.Position.Epoch, after.Position.Epoch, "clients must reload: a new epoch")
 		require.GreaterOrEqual(t, counterValue(t, node.metrics.redisPotentialLostWritesEpochResets.WithLabelValues(broker.conf.Name, "map", "script_cache")), resets+1, "the reset map is counted")
-		require.Zero(t, after.Position.Offset, "the change stream starts again")
+		require.Equal(t, uint64(3), after.Position.Offset, "offsets continue: the kept entries have offsets up to it")
 		state := stateToMap(after.Publications)
 		require.Len(t, state, 2, "the state is kept")
 		require.Equal(t, []byte("3"), state["a"])
@@ -51,7 +51,7 @@ func TestRedisMapBroker_NewLineageKeepsState(t *testing.T) {
 		res, err := broker.Publish(ctx, ch, "c", MapPublishOptions{Data: []byte("4")})
 		require.NoError(t, err)
 		require.Equal(t, after.Position.Epoch, res.Position.Epoch)
-		require.Equal(t, uint64(1), res.Position.Offset)
+		require.Equal(t, uint64(4), res.Position.Offset)
 		final, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, stateToMap(final.Publications), 3)
@@ -84,5 +84,44 @@ func TestRedisMapBroker_NewLineageByStreamReadKeepsState(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, top.Position.Epoch, state.Position.Epoch)
 		require.Len(t, stateToMap(state.Publications), 2, "the state is kept")
+	})
+}
+
+// A new epoch keeps the state, so the offsets of its entries must not be above
+// the position of the epoch: clients page the state from this position, and
+// newer entries are left to the stream, which doesn't have them.
+func TestRedisMapBroker_NewLineageSubscribeGetsWholeState(t *testing.T) {
+	runMapBrokerTest(t, func(t *testing.T, mb redisMapBrokerFactory) {
+		for _, first := range []string{"state", "stream", "position", "publish"} {
+			t.Run(first, func(t *testing.T) {
+				node, _ := New(Config{})
+				broker := mb.makeCustom(t, node, nil, func(c *RedisMapBrokerConfig) { c.DetectLostWrites = true })
+				ctx := context.Background()
+				ch := randomChannel("lineage_map_offsets")
+				for _, key := range []string{"a", "b", "c"} {
+					_, err := broker.Publish(ctx, ch, key, MapPublishOptions{Data: []byte("1")})
+					require.NoError(t, err)
+				}
+				before, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: 0})
+				require.NoError(t, err)
+				flushScripts(t, broker.shards[0].shard)
+				switch first {
+				case "stream":
+					_, err = broker.ReadStream(ctx, ch, MapReadStreamOptions{Filter: StreamFilter{Limit: -1}})
+				case "position":
+					_, err = broker.ReadStream(ctx, ch, MapReadStreamOptions{Filter: StreamFilter{Limit: 0}})
+				case "publish":
+					_, err = broker.Publish(ctx, ch, "d", MapPublishOptions{Data: []byte("1")})
+				}
+				require.NoError(t, err)
+				after, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: 100})
+				require.NoError(t, err)
+				require.NotEqual(t, before.Position.Epoch, after.Position.Epoch)
+				require.GreaterOrEqual(t, len(after.Publications), 3)
+				for _, pub := range after.Publications {
+					require.LessOrEqual(t, pub.Offset, after.Position.Offset, "key %s", pub.Key)
+				}
+			})
+		}
 	})
 }

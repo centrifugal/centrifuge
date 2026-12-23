@@ -29,8 +29,8 @@ local top_offset = redis.call("hget", meta_key, "s")
 
 if current_epoch == false then
     current_epoch = new_epoch_if_empty
-    top_offset = 0
     lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped)
+    top_offset = redis.call("hget", meta_key, "s")
     -- meta_key was missing — wipe stream_key too. Each xadd entry stores its
     -- epoch in the "e" field, but the Go consumer reads only "d" (data) and
     -- discards "e", so old-epoch entries lingering due to lazy eviction would
