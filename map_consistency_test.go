@@ -620,3 +620,37 @@ func TestMemoryMapBroker_RemovedVersionsLife(t *testing.T) {
 	node.config.Map.GetMapChannelOptions = shortMapOptions
 	testMapBrokerRemovedVersionsLife(t, broker, "versions")
 }
+
+// A publication which creates the channel and is suppressed must not leave a channel
+// which never expires.
+func TestMemoryMapBroker_SuppressedCreatesExpiringChannel(t *testing.T) {
+	position := &StreamPosition{Offset: 1, Epoch: "other"}
+	for _, initial := range []time.Duration{0, 5 * time.Minute} {
+		for name, opts := range map[string]MapPublishOptions{
+			"if exists": {Data: []byte(`1`), KeyMode: KeyModeIfExists},
+			"position":  {Data: []byte(`1`), ExpectedPosition: position},
+		} {
+			t.Run(name+"/initial "+initial.String(), func(t *testing.T) {
+				node, err := New(Config{Map: MapConfig{GetMapChannelOptions: func(string) MapChannelOptions {
+					return MapChannelOptions{Mode: MapModeRecoverable, KeyTTL: time.Minute, MetaTTL: 20 * time.Minute, MetaTTLInitial: initial}
+				}}})
+				require.NoError(t, err)
+				broker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
+				require.NoError(t, err)
+				res, err := broker.Publish(context.Background(), "ch", "k", opts)
+				require.NoError(t, err)
+				require.True(t, res.Suppressed)
+				want := 20 * time.Minute
+				if initial > 0 {
+					want = initial
+				}
+				broker.mapHub.Lock()
+				defer broker.mapHub.Unlock()
+				if _, ok := broker.mapHub.channels["ch"]; !ok {
+					return
+				}
+				require.InDelta(t, time.Now().Add(want).UnixMilli(), broker.mapHub.removes["ch"], 10_000)
+			})
+		}
+	}
+}

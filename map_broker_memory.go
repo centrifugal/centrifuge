@@ -866,6 +866,15 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 	if !ok {
 		channel = newMapChannel(chOpts)
 		h.channels[ch] = channel
+		if chOpts.Mode.HasStream() {
+			// The publication may be suppressed below, the channel must not stay
+			// forever then.
+			if initial := h.initialFor(chOpts); initial > 0 {
+				h.updateReadMetaTTL(ch, chOpts.MetaTTL, initial)
+			} else {
+				h.touchMeta(ch, chOpts)
+			}
+		}
 	} else if chOpts.ordered && !channel.ordered {
 		channel.ordered = true
 		channel.sortedKeysDirty = true

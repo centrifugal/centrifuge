@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -431,6 +432,31 @@ func (e *RedisMapBroker) removedOrderKey(s *RedisShard, ch string) string {
 	return e.buildKey(s, ch, ":state:removed_order:")
 }
 
+// tagsKey is a hash of the tags of the entries, as encodeSortedTags returns them, for
+// a publish to compare its tags with. Nodes of a version before it don't update it:
+// while they publish to a map too, a change of tags may be missed.
+func (e *RedisMapBroker) tagsKey(s *RedisShard, ch string) string {
+	return e.buildKey(s, ch, ":state:tags:")
+}
+
+// encodeSortedTags returns the tags as they are in an encoded Publication, but in
+// a fixed order, so that equal tags are equal strings.
+func encodeSortedTags(tags map[string]string) (string, error) {
+	if len(tags) == 0 {
+		return "", nil
+	}
+	fields := make([]string, 0, len(tags))
+	for k, v := range tags {
+		field, err := (&protocol.Publication{Tags: map[string]string{k: v}}).MarshalCF()
+		if err != nil {
+			return "", err
+		}
+		fields = append(fields, string(field))
+	}
+	slices.Sort(fields)
+	return strings.Join(fields, ""), nil
+}
+
 func (e *RedisMapBroker) stateMetaKey(s *RedisShard, ch string) string {
 	return e.buildKey(s, ch, ":state:meta:")
 }
@@ -569,6 +595,7 @@ func (e *RedisMapBroker) Clear(ctx context.Context, ch string, _ MapClearOptions
 		e.stateMetaKey(shard, ch),
 		e.removedKey(shard, ch),
 		e.removedOrderKey(shard, ch),
+		e.tagsKey(shard, ch),
 	}
 
 	cmds := make(rueidis.Commands, 0, 2)
@@ -663,6 +690,11 @@ func (e *RedisMapBroker) Publish(ctx context.Context, ch string, key string, opt
 		Score: opts.score,
 	}
 	streamBytes, err := streamProtoPub.MarshalCF()
+	if err != nil {
+		return MapUpdateResult{}, err
+	}
+
+	encodedTags, err := encodeSortedTags(opts.Tags)
 	if err != nil {
 		return MapUpdateResult{}, err
 	}
@@ -786,7 +818,7 @@ func (e *RedisMapBroker) Publish(ctx context.Context, ch string, key string, opt
 		[]string{
 			streamKey, metaKey, resultKey, stateHashKey, stateOrderKey, stateExpireKey,
 			stateMetaKey, cleanupRegKey, e.lineageKey(s.shard, e.metaKey(s.shard, ch)),
-			e.removedKey(s.shard, ch), e.removedOrderKey(s.shard, ch),
+			e.removedKey(s.shard, ch), e.removedOrderKey(s.shard, ch), e.tagsKey(s.shard, ch),
 		},
 		[]string{
 			key,                                // message_key
@@ -817,6 +849,8 @@ func (e *RedisMapBroker) Publish(ctx context.Context, ch string, key string, opt
 			strconv.FormatInt(now, 10),           // now (current time in milliseconds)
 			"0",                                  // copy_entry_tags
 			e.initialMetaTTL(chOpts),             // empty meta TTL (made permanent again)
+			"0",                                  // removed_version_ttl
+			encodedTags,                          // tags, to compare with the replaced entry's
 		},
 	).ToArray()
 	if err != nil {
@@ -962,7 +996,7 @@ func (e *RedisMapBroker) Remove(ctx context.Context, ch string, key string, opts
 			stateMetaKey,
 			cleanupRegKey,
 			e.lineageKey(s.shard, e.metaKey(s.shard, ch)),
-			e.removedKey(s.shard, ch), e.removedOrderKey(s.shard, ch),
+			e.removedKey(s.shard, ch), e.removedOrderKey(s.shard, ch), e.tagsKey(s.shard, ch),
 		},
 		[]string{
 			key,                             // message_key
@@ -2892,6 +2926,7 @@ func (e *RedisMapBroker) batchRemoveExpired(ctx context.Context, shard *RedisSha
 			e.stateOrderKey(shard, ch),                // KEYS[6]
 			e.stateMetaKey(shard, ch),                 // KEYS[7]
 			e.lineageKey(shard, e.metaKey(shard, ch)), // KEYS[8]
+			e.tagsKey(shard, ch),                      // KEYS[9]
 		},
 		argv,
 	).ToArray()

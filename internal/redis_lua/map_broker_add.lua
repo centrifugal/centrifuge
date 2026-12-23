@@ -24,6 +24,7 @@ Publishing format (via PUBLISH/SPUBLISH):
 -- KEYS[9] = lineage token key
 -- KEYS[10] = removed versions hash key
 -- KEYS[11] = removed versions order zset key
+-- KEYS[12] = tags hash key: the encoded tags of the entries, empty for one without
 
 -- ==== ARGV ====
 -- ARGV[1]  = message_key (Key for state field - Client ID for presence, state key for keyed state)
@@ -56,6 +57,7 @@ Publishing format (via PUBLISH/SPUBLISH):
 
 -- ARGV[28] = TTL of a meta without publications
 -- ARGV[29] = removed_version_ttl (milliseconds, on removal with a version)
+-- ARGV[30] = tags of the publication as encoded tags fields in sorted order, optional
 
 -- Local variables from KEYS
 local stream_key = KEYS[1]
@@ -69,6 +71,7 @@ local cleanup_registration_key = KEYS[8]
 local token_key = KEYS[9]
 local removed_key = KEYS[10]
 local removed_order_key = KEYS[11]
+local tags_key = KEYS[12]
 
 -- Local variables from ARGV
 local message_key = ARGV[1]
@@ -103,6 +106,7 @@ local version_epoch_field = ARGV[25] or ""
 local now = tonumber(ARGV[26])
 local copy_entry_tags = ARGV[27] or "0"
 local removed_version_ttl = tonumber(ARGV[29] or "0")
+local new_tags = ARGV[30] or ""
 if nil_key ~= "" then
     if stream_key == nil_key then stream_key = '' end
     if meta_key == nil_key then meta_key = '' end
@@ -171,8 +175,14 @@ local function publication_tags(stored, pos)
     return out
 end
 
--- prev_tags_fields returns the encoded fields prev_tags (17) and tags_changed (18)
--- for a publication which replaces a stored entry, "" if the tags are the same.
+-- encode_prev_tags returns the encoded fields prev_tags (17) and tags_changed (18)
+-- for a list of tags fields, from which they differ only in the field number.
+local function encode_prev_tags(prev)
+    for i = 1, #prev do prev[i] = "\138\001" .. string.sub(prev[i], 2) end
+    return table.concat(prev) .. "\144\001\001"
+end
+
+-- prev_tags_fields returns them for a publication which replaces a stored entry, "" if the tags are the same.
 -- The entries of a map may come in any order.
 local function prev_tags_fields(stored, message)
     local prev = publication_tags(stored, publication_start(stored))
@@ -180,9 +190,7 @@ local function prev_tags_fields(stored, message)
     table.sort(prev)
     table.sort(new)
     if table.concat(prev) == table.concat(new) then return "" end
-    -- The fields differ from the tags fields only in their number.
-    for i = 1, #prev do prev[i] = "\138\001" .. string.sub(prev[i], 2) end
-    return table.concat(prev) .. "\144\001\001"
+    return encode_prev_tags(prev)
 end
 
 -- A removal which brings no tags of its own carries the tags of the entry it
@@ -244,6 +252,8 @@ if meta_key ~= '' then
     if not current_epoch then
         current_epoch = new_epoch_if_empty
         lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped)
+        -- The operation may be suppressed below, the meta must not stay forever then.
+        map_meta_expire(meta_key, meta_expire, ARGV[28] or "0", false, 0)
     end
 
     -- ==== Step 2: Epoch change check for state (moved here for version check correctness) ====
@@ -275,7 +285,7 @@ if meta_key ~= '' then
             redis.call("del", state_expire_key)
         end
         if state_meta_key ~= '' then
-            redis.call("del", state_meta_key, removed_key, removed_order_key)
+            redis.call("del", state_meta_key, removed_key, removed_order_key, tags_key)
         end
         -- Remove channel from cleanup registration (no entries left after epoch change)
         if cleanup_registration_key ~= '' and channel_for_cleanup ~= '' then
@@ -351,6 +361,14 @@ if meta_key ~= '' then
                     if meta_key ~= '' then
                         redis.call("pexpire", meta_key, me)
                     end
+                    -- Without the state meta the next publish wipes the state.
+                    if state_meta_key ~= '' then
+                        redis.call("pexpire", state_meta_key, me)
+                    end
+                    if state_order_key ~= '' then
+                        redis.call("pexpire", state_order_key, me)
+                    end
+                    redis.call("pexpire", tags_key, me)
                 end
                 if stream_key ~= '' and tonumber(stream_ttl) > 0 then
                     redis.call("pexpire", stream_key, tonumber(stream_ttl))
@@ -405,6 +423,10 @@ if meta_key ~= '' then
             if version ~= "0" then
                 -- The removal may come before the publish it is newer than.
                 remember_removed_version(current_epoch)
+                -- The version is valid as long as the epoch.
+                if meta_expire ~= '0' then
+                    redis.call("pexpire", meta_key, tonumber(meta_expire))
+                end
             end
             local current_offset = redis.call("hget", meta_key, "s") or 0
             return { tonumber(current_offset), current_epoch, "key_not_found" }
@@ -442,6 +464,7 @@ if is_leave == "1" then
     if state_hash_key ~= '' then
         -- Remove from state
         redis.call("hdel", state_hash_key, message_key)
+        redis.call("hdel", tags_key, message_key)
         if state_order_key ~= '' then
             redis.call("zrem", state_order_key, message_key)
         end
@@ -482,25 +505,37 @@ end
 -- Returned to Go for delta computation (Go parses "offset:epoch:payload" format).
 local prev_key_value = nil
 if message_key ~= "" and state_hash_key ~= "" and is_leave ~= "1" then
-    local stored = redis.call("hget", state_hash_key, message_key)
     if use_delta == "1" and state_payload_arg == "" then
-        prev_key_value = stored
+        prev_key_value = redis.call("hget", state_hash_key, message_key)
     end
     -- Subscribers with a tags filter must learn that the entry they have doesn't
     -- match any more. Only in the stream and PUB/SUB, the state is state_payload.
-    if stored then
-        message_payload = message_payload .. prev_tags_fields(stored, message_payload)
-    elseif meta_key ~= "" and state_meta_key ~= "" then
-        -- The entry takes over the version its key was removed with.
-        local removed = redis.call("hget", removed_key, message_key)
-        if removed then
-            local expire_at, removed_version, removed_epoch = string.match(removed, "^(%d+):(%d+):(.*)$")
-            if version == "0" and tonumber(expire_at) > now then
-                redis.call("hset", state_meta_key, "v:" .. message_key, removed_version, "ve:" .. message_key, removed_epoch)
+    -- The tags are compared as strings kept apart from the entries: reading and
+    -- parsing the entry on every publish is slow for large ones. An entry without
+    -- tags has an empty string, which is not the same as no field.
+    local prev_tags = redis.call("hget", tags_key, message_key)
+    if prev_tags ~= new_tags then
+        local replaces
+        if prev_tags then
+            replaces = redis.call("hexists", state_hash_key, message_key) == 1
+        else
+            -- No entry, or its tags are not known: the hash expired, or a node of a
+            -- previous version wrote the entry.
+            local stored = prev_key_value or redis.call("hget", state_hash_key, message_key)
+            replaces = stored and true or false
+            if replaces then
+                local prev = publication_tags(stored, publication_start(stored))
+                table.sort(prev)
+                prev_tags = table.concat(prev)
             end
-            redis.call("hdel", removed_key, message_key)
-            redis.call("zrem", removed_order_key, message_key)
         end
+        if replaces and prev_tags ~= new_tags then
+            message_payload = message_payload .. encode_prev_tags(publication_tags(prev_tags, 1))
+        end
+        redis.call("hset", tags_key, message_key, new_tags)
+    end
+    if meta_expire ~= '0' then
+        redis.call("pexpire", tags_key, tonumber(meta_expire))
     end
 end
 
@@ -511,12 +546,13 @@ if state_hash_key ~= '' and is_leave ~= "1" then
 
     local expire_at = now + tonumber(keyed_member_ttl)
     local ttl = tonumber(keyed_member_ttl)
+    local created = false
 
     if state_order_key ~= '' and state_expire_key ~= '' then
         -- Ordered keyed state (HASH + ZSET)
         -- Store revision with payload: offset:epoch:payload
         local state_value = top_offset .. ":" .. current_epoch .. ":" .. state_payload
-        redis.call("hset", state_hash_key, message_key, state_value)
+        created = redis.call("hset", state_hash_key, message_key, state_value) == 1
         redis.call("zadd", state_order_key, tonumber(score), message_key)
         if ttl > 0 then
             redis.call("zadd", state_expire_key, expire_at, message_key)
@@ -532,7 +568,7 @@ if state_hash_key ~= '' and is_leave ~= "1" then
         -- Simple HASH keyed state (unordered)
         -- Store revision with payload: offset:epoch:payload
         local state_value = top_offset .. ":" .. current_epoch .. ":" .. state_payload
-        redis.call("hset", state_hash_key, message_key, state_value)
+        created = redis.call("hset", state_hash_key, message_key, state_value) == 1
         if ttl > 0 then
             -- Always populate expire ZSET for cleanup script to discover expirations
             -- This enables guaranteed LEAVE events even when using HPEXPIRE
@@ -554,6 +590,19 @@ if state_hash_key ~= '' and is_leave ~= "1" then
             if use_hpexpire ~= "1" then
                 redis.call("pexpire", state_hash_key, me)
             end
+        end
+    end
+
+    if created and meta_key ~= "" and state_meta_key ~= "" then
+        -- The entry takes over the version its key was removed with.
+        local removed = redis.call("hget", removed_key, message_key)
+        if removed then
+            local removed_until, removed_version, removed_epoch = string.match(removed, "^(%d+):(%d+):(.*)$")
+            if version == "0" and tonumber(removed_until) > now then
+                redis.call("hset", state_meta_key, "v:" .. message_key, removed_version, "ve:" .. message_key, removed_epoch)
+            end
+            redis.call("hdel", removed_key, message_key)
+            redis.call("zrem", removed_order_key, message_key)
         end
     end
 
