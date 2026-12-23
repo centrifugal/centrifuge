@@ -78,12 +78,12 @@ local lineage_reset = false
 
 if not streamless then
     local token, ancestor = lineage_token(token_key)
-    local dropped
-    current_epoch, dropped = lineage_map_meta(meta_key, stream_key, token, ancestor)
+    local dropped, dropped_top
+    current_epoch, dropped, dropped_top = lineage_map_meta(meta_key, stream_key, token, ancestor)
     lineage_reset = dropped ~= false and dropped ~= nil
     if not current_epoch then
         current_epoch = new_epoch_if_empty
-        lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped)
+        lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped, dropped_top)
         -- There may be nothing to remove below, the meta must not stay forever then.
         if meta_expire ~= '0' then
             redis.call("pexpire", meta_key, meta_expire)

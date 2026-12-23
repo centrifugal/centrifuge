@@ -281,16 +281,14 @@ return 1
 //
 // lineage_map_meta checks a map meta against the lineage token (see add_history
 // in broker_history_add_stream_fn.lua). A meta written under another token is
-// dropped with its change stream: the offsets start again in a new epoch, and
-// clients reload the state. The keyed state itself stays - it is what the server
-// has - and lineage_map_create rebinds it to the new epoch, so it isn't wiped as
-// state of a dead epoch. Returns the epoch (false when there is none) and the
-// epoch dropped (false when none was).
+// dropped with its change stream: a new epoch starts, and clients reload the
+// state. The keyed state itself stays - it is what the server has - and
+// lineage_map_create rebinds it to the new epoch, so it isn't wiped as state of a
+// dead epoch. The new epoch continues from the top offset of the dropped one: no
+// entry may have an offset above the top, a paged load would take it for one
+// changed since the load started. Returns the epoch (false when there is none),
+// the epoch dropped (false when none was) and its top offset.
 const lineageMapHelpers = `
--- The top offset of a dropped meta: the new epoch continues from it, since the
--- kept state entries have offsets up to it.
-local lineage_dropped_top = false
-
 local function lineage_map_meta(meta_key, stream_key, token, ancestor)
     if token == "" then
         return redis.call("hget", meta_key, "e"), false
@@ -303,12 +301,12 @@ local function lineage_map_meta(meta_key, stream_key, token, ancestor)
         redis.call("hset", meta_key, LINEAGE_FIELD, token)
         return m[1], false
     end
-    lineage_dropped_top = redis.call("hget", meta_key, "s")
+    local dropped_top = redis.call("hget", meta_key, "s")
     redis.call("del", meta_key)
     if stream_key ~= "" then
         redis.call("del", stream_key)
     end
-    return false, m[1]
+    return false, m[1], dropped_top
 end
 
 -- lineage_map_obs and lineage_map_count are hooks of write observations.
@@ -350,14 +348,14 @@ local function map_meta_expire(meta_key, meta_ttl, empty_ttl, below_half, top)
     redis.call("pexpire", meta_key, target)
 end
 
-local function lineage_map_create(meta_key, state_meta_key, epoch, token, dropped)
+local function lineage_map_create(meta_key, state_meta_key, epoch, token, dropped, dropped_top)
     if token ~= "" then
         redis.call("hset", meta_key, "e", epoch, LINEAGE_FIELD, token)
     else
         redis.call("hset", meta_key, "e", epoch)
     end
-    if dropped and lineage_dropped_top then
-        redis.call("hset", meta_key, "s", lineage_dropped_top)
+    if dropped and dropped_top then
+        redis.call("hset", meta_key, "s", dropped_top)
     end
     if dropped and state_meta_key ~= "" then
         if redis.call("hget", state_meta_key, "epoch") == dropped then

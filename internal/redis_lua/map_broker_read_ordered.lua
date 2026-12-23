@@ -55,11 +55,11 @@ if not streamless then
     -- Update meta epoch + TTL and get current stream offset
     if meta_key ~= '' then
         local token, ancestor = lineage_token(token_key)
-        local dropped
-        epoch, dropped = lineage_map_meta(meta_key, stream_key, token, ancestor)
+        local dropped, dropped_top
+        epoch, dropped, dropped_top = lineage_map_meta(meta_key, stream_key, token, ancestor)
         if not epoch then
             epoch = new_epoch_if_empty
-            lineage_map_create(meta_key, state_meta_key, epoch, token, dropped)
+            lineage_map_create(meta_key, state_meta_key, epoch, token, dropped, dropped_top)
         end
 
         stream_offset = redis.call("hget", meta_key, "s")

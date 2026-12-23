@@ -24,12 +24,12 @@ local empty_expire = ARGV[7] or "0"
 local below_half = ARGV[8] == "1"
 
 -- Get or create meta
-local current_epoch, dropped = lineage_map_meta(meta_key, stream_key, token, ancestor)
+local current_epoch, dropped, dropped_top = lineage_map_meta(meta_key, stream_key, token, ancestor)
 local top_offset = redis.call("hget", meta_key, "s")
 
 if current_epoch == false then
     current_epoch = new_epoch_if_empty
-    lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped)
+    lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped, dropped_top)
     top_offset = redis.call("hget", meta_key, "s")
     -- meta_key was missing — wipe stream_key too. Each xadd entry stores its
     -- epoch in the "e" field, but the Go consumer reads only "d" (data) and

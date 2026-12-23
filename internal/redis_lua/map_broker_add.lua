@@ -246,12 +246,12 @@ local lineage_reset = false
 
 if meta_key ~= '' then
     local token, ancestor = lineage_token(token_key)
-    local dropped
-    current_epoch, dropped = lineage_map_meta(meta_key, stream_key, token, ancestor)
+    local dropped, dropped_top
+    current_epoch, dropped, dropped_top = lineage_map_meta(meta_key, stream_key, token, ancestor)
     lineage_reset = dropped ~= false and dropped ~= nil
     if not current_epoch then
         current_epoch = new_epoch_if_empty
-        lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped)
+        lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped, dropped_top)
         -- The operation may be suppressed below, the meta must not stay forever then.
         map_meta_expire(meta_key, meta_expire, ARGV[28] or "0", false, 0)
     end
