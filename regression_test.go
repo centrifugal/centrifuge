@@ -3964,6 +3964,89 @@ func TestMapStatePhase_DuplicateReservationRejected(t *testing.T) {
 	}
 }
 
+// TestMapContinuation_LoadWentLiveMeanwhile: a continuation request finds the
+// load's reservation when it is validated, then a concurrent request takes the
+// load live before the phase handler looks for the reservation. The client is
+// subscribed, so the request must not get ErrorPermissionDenied, which clients
+// treat as the end of the subscription. The phases are called directly, as the
+// window is narrow in normal operation.
+func TestMapContinuation_LoadWentLiveMeanwhile(t *testing.T) {
+	node, _ := newTestNodeWithMapBroker(t)
+	setTestMapChannelOptionsConverging(node)
+	opts := SubscribeOptions{Type: SubscriptionTypeMap, EnablePositioning: true, EnableRecovery: true}
+	node.OnConnect(func(c *Client) {
+		c.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
+			cb(SubscribeReply{Options: opts}, nil)
+		})
+	})
+	client := newTestConnectedClientV2(t, node, "u")
+	const ch = "continuation_live"
+
+	continuations := map[string]*protocol.SubscribeRequest{
+		"state":            {Phase: MapPhaseState, Cursor: "c"},
+		"stream":           {Phase: MapPhaseStream},
+		"stream recovery":  {Phase: MapPhaseStream, Recover: true},
+		"live":             {Phase: MapPhaseLive},
+		"live with cursor": {Phase: MapPhaseLive, Cursor: "c"},
+	}
+	requireErrors := func(want *Error) {
+		t.Helper()
+		for name, req := range continuations {
+			req.Channel, req.Type = ch, int32(SubscriptionTypeMap)
+			err := client.handleMapSubscribe(req, SubscribeReply{Options: opts}, nil, &protocol.Command{Id: 1}, time.Now(), testReplyWriterWrapper().rw)
+			require.Equal(t, want, err, name)
+		}
+	}
+
+	requireErrors(ErrorPermissionDenied) // Not subscribed.
+	res := subscribeMapClient(t, client, &protocol.SubscribeRequest{Channel: ch, Type: int32(SubscriptionTypeMap), Phase: MapPhaseState})
+	require.Equal(t, MapPhaseLive, res.Phase)
+	requireErrors(ErrorAlreadySubscribed)
+	require.True(t, client.IsSubscribed(ch))
+}
+
+// TestMapContinuation_WaitsUnsubscribePush: a server unsubscribe removed the
+// load's reservation, but did not write its push yet. The error of a continuation
+// request ends the subscription for the client, so it must come after the push.
+func TestMapContinuation_WaitsUnsubscribePush(t *testing.T) {
+	node, _ := newTestNodeWithMapBroker(t)
+	setTestMapChannelOptionsConverging(node)
+	client := newTestConnectedClientV2(t, node, "u")
+	const ch = "continuation_unsubscribed"
+
+	client.mu.Lock()
+	client.addPendingLeaveLocked(ch) // As unsubscribeWaiting, until the push is written.
+	client.mu.Unlock()
+	pushWritten := sync.OnceFunc(func() { client.finishPendingLeave(ch) })
+	defer pushWritten()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- client.handleMapSubscribe(
+			&protocol.SubscribeRequest{Channel: ch, Type: int32(SubscriptionTypeMap), Phase: MapPhaseStream},
+			SubscribeReply{Options: SubscribeOptions{Type: SubscriptionTypeMap, EnablePositioning: true, EnableRecovery: true}},
+			nil, &protocol.Command{Id: 1}, time.Now(), testReplyWriterWrapper().rw,
+		)
+	}()
+	require.Eventually(t, func() bool {
+		client.mu.RLock()
+		defer client.mu.RUnlock()
+		return client.tracking.changed != nil
+	}, 5*time.Second, time.Millisecond, "the request must wait for the unsubscribe")
+	select {
+	case err := <-errCh:
+		t.Fatalf("replied before the unsubscribe push: %v", err)
+	default:
+	}
+	pushWritten()
+	select {
+	case err := <-errCh:
+		require.Equal(t, ErrorPermissionDenied, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no reply after the unsubscribe push")
+	}
+}
+
 // blockingPresenceManager lets a test suspend AddPresence mid-call, so a close
 // can be landed precisely inside the subscribe's presence window.
 type blockingPresenceManager struct {
