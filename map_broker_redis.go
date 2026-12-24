@@ -327,8 +327,8 @@ func NewRedisMapBroker(n *Node, conf RedisMapBrokerConfig) (*RedisMapBroker, err
 		}
 	}
 	// Not the channels of RedisBroker, which may have the same prefix.
-	e.shardChannel = conf.Prefix + ".map.shard"
-	e.messagePrefix = conf.Prefix + ".map.pubsub."
+	e.shardChannel = conf.Prefix + ".maps.shard"
+	e.messagePrefix = conf.Prefix + ".maps.pubsub."
 
 	for _, wrapper := range e.shards {
 		shard := wrapper.shard
@@ -404,40 +404,40 @@ func (e *RedisMapBroker) getShard(channel string) *brokerShardWrapper {
 }
 
 func (e *RedisMapBroker) streamKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ".map.stream.")
+	return e.buildKey(s, ch, ".maps.stream.")
 }
 
 func (e *RedisMapBroker) metaKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ".map.meta.")
+	return e.buildKey(s, ch, ".maps.meta.")
 }
 
 func (e *RedisMapBroker) stateHashKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ".map.state.")
+	return e.buildKey(s, ch, ".maps.state.")
 }
 
 func (e *RedisMapBroker) stateOrderKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ".map.state_order.")
+	return e.buildKey(s, ch, ".maps.state_order.")
 }
 
 func (e *RedisMapBroker) stateExpireKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ".map.state_expire.")
+	return e.buildKey(s, ch, ".maps.state_expire.")
 }
 
 // removedKey and removedOrderKey have the versions of removed keys, see
 // MapRemoveOptions.Version.
 func (e *RedisMapBroker) removedKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ".map.removed.")
+	return e.buildKey(s, ch, ".maps.removed.")
 }
 
 func (e *RedisMapBroker) removedOrderKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ".map.removed_order.")
+	return e.buildKey(s, ch, ".maps.removed_order.")
 }
 
 // tagsKey is a hash of the tags of the entries, as encodeSortedTags returns them, for
 // a publish to compare its tags with. Nodes of a version before it don't update it:
 // while they publish to a map too, a change of tags may be missed.
 func (e *RedisMapBroker) tagsKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ".map.state_tags.")
+	return e.buildKey(s, ch, ".maps.state_tags.")
 }
 
 // encodeSortedTags returns the tags as they are in an encoded Publication, but in
@@ -472,14 +472,14 @@ func redisStateTTL(chOpts MapChannelOptions) time.Duration {
 }
 
 func (e *RedisMapBroker) stateMetaKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ".map.state_meta.")
+	return e.buildKey(s, ch, ".maps.state_meta.")
 }
 
 func (e *RedisMapBroker) cleanupRegistrationKeyForChannel(s *RedisShard, ch string) string {
 	// Get the cleanup registration key with proper hash tag for the channel's partition
 	// Single registration ZSET works for ALL keyed state (presence, state, etc.)
 	if !s.isCluster {
-		return e.conf.Prefix + ".map.cleanup"
+		return e.conf.Prefix + ".maps.cleanup"
 	}
 	return e.cleanupPartitionKey(consistentIndex(ch, e.conf.NumShardedPubSubPartitions))
 }
@@ -488,14 +488,14 @@ func (e *RedisMapBroker) cleanupRegistrationKeyForChannel(s *RedisShard, ch stri
 // Cluster. It has the hash tag of the partition's channel keys, so the cleanup
 // script touches keys of one slot only.
 func (e *RedisMapBroker) cleanupPartitionKey(partitionIdx int) string {
-	return e.conf.Prefix + ".map.cleanup.{" + e.pubSubPartitionHashTag(partitionIdx) + "}"
+	return e.conf.Prefix + ".maps.cleanup.{" + e.pubSubPartitionHashTag(partitionIdx) + "}"
 }
 
 // cleanupRegistrationKeys returns all cleanup registration keys of a shard: the
 // keys cleanupRegistrationKeyForChannel registers channels under.
 func (e *RedisMapBroker) cleanupRegistrationKeys(s *RedisShard) []string {
 	if !s.isCluster {
-		return []string{e.conf.Prefix + ".map.cleanup"}
+		return []string{e.conf.Prefix + ".maps.cleanup"}
 	}
 	keys := make([]string, 0, e.conf.NumShardedPubSubPartitions)
 	for i := 0; i < e.conf.NumShardedPubSubPartitions; i++ {
@@ -507,7 +507,7 @@ func (e *RedisMapBroker) cleanupRegistrationKeys(s *RedisShard) []string {
 // resultCacheKey has the length of the channel, as both the channel and the
 // idempotency key may contain any separator.
 func (e *RedisMapBroker) resultCacheKey(s *RedisShard, ch string, idempotencyKey string) string {
-	return e.buildKey(s, ch, ".map.idempotency."+strconv.Itoa(len(ch))+".") + "." + idempotencyKey
+	return e.buildKey(s, ch, ".maps.idempotency."+strconv.Itoa(len(ch))+".") + "." + idempotencyKey
 }
 
 // buildKey is a helper function to build Redis keys with proper cluster hash tag support
@@ -775,7 +775,7 @@ func (e *RedisMapBroker) Publish(ctx context.Context, ch string, key string, opt
 	// keys' slot. And every key a script gets is checked against the ACL user's
 	// key patterns: an empty key doesn't match a pattern on the prefix, the
 	// placeholder starts with the prefix like every other key.
-	nilKey := e.buildKey(s.shard, ch, ".map.nil.")
+	nilKey := e.buildKey(s.shard, ch, ".maps.nil.")
 	if streamKey == "" {
 		streamKey = nilKey
 	}
@@ -948,7 +948,7 @@ func (e *RedisMapBroker) Remove(ctx context.Context, ch string, key string, opts
 	}
 
 	// A placeholder for unused KEYS (see Publish for details).
-	nilKey := e.buildKey(s.shard, ch, ".map.nil.")
+	nilKey := e.buildKey(s.shard, ch, ".maps.nil.")
 	stateOrderKey := nilKey
 	// Removing a key must move the channel's cleanup registration to the next
 	// expiry, or drop it with the last key: a registration left behind points

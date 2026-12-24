@@ -32,6 +32,8 @@ func TestRedisBrokerKeysDiffer(t *testing.T) {
 			shard := &RedisShard{isCluster: tt.cluster}
 			owners := map[channelID]string{}
 			add := func(key channelID, owner string) {
+				// A key of the previous version, of a channel with any name.
+				require.NotRegexp(t, `^p(\.(stream|list|result)\.|:)`, string(key))
 				if prev, ok := owners[key]; ok && prev != owner {
 					require.Fail(t, "shared key", "%s: %s and %s", key, prev, owner)
 				}
@@ -55,22 +57,22 @@ func TestRedisBrokerKeysDiffer(t *testing.T) {
 func TestRedisKeyNames(t *testing.T) {
 	single, cluster := &RedisShard{}, &RedisShard{isCluster: true}
 	streams := &RedisBroker{config: RedisBrokerConfig{Prefix: "p"}}
-	require.Equal(t, "p.stream.data.room", string(streams.historyStreamKey(single, "room")))
-	require.Equal(t, "p.stream.meta.room", string(streams.historyMetaKey(single, "room")))
-	require.Equal(t, "p.stream.idempotency.4.room.key", string(streams.resultCacheKey(single, "room", "key")))
-	require.Equal(t, "p.stream.data.{room}", string(streams.historyStreamKey(cluster, "room")))
-	require.Equal(t, ".stream.pubsub.", redisMessageChannelPrefix)
-	require.Equal(t, "p.stream.idempotency.4.{room}.key", string(streams.resultCacheKey(cluster, "room", "key")))
+	require.Equal(t, "p.streams.data.room", string(streams.historyStreamKey(single, "room")))
+	require.Equal(t, "p.streams.meta.room", string(streams.historyMetaKey(single, "room")))
+	require.Equal(t, "p.streams.idempotency.4.room.key", string(streams.resultCacheKey(single, "room", "key")))
+	require.Equal(t, "p.streams.data.{room}", string(streams.historyStreamKey(cluster, "room")))
+	require.Equal(t, ".streams.pubsub.", redisMessageChannelPrefix)
+	require.Equal(t, "p.streams.idempotency.4.{room}.key", string(streams.resultCacheKey(cluster, "room", "key")))
 	lists := &RedisBroker{config: RedisBrokerConfig{Prefix: "p", UseLists: true}}
-	require.Equal(t, "p.list.data.room", string(lists.historyListKey(single, "room")))
-	require.Equal(t, "p.list.meta.room", string(lists.historyMetaKey(single, "room")))
+	require.Equal(t, "p.lists.data.room", string(lists.historyListKey(single, "room")))
+	require.Equal(t, "p.lists.meta.room", string(lists.historyMetaKey(single, "room")))
 	maps := &RedisMapBroker{conf: RedisMapBrokerConfig{Prefix: "p"}}
-	require.Equal(t, "p.map.state.room", maps.stateHashKey(single, "room"))
-	require.Equal(t, "p.map.meta.room", maps.metaKey(single, "room"))
-	require.Equal(t, "p.map.idempotency.4.room.key", maps.resultCacheKey(single, "room", "key"))
-	require.Equal(t, "p.map.cleanup", maps.cleanupRegistrationKeyForChannel(single, "room"))
+	require.Equal(t, "p.maps.state.room", maps.stateHashKey(single, "room"))
+	require.Equal(t, "p.maps.meta.room", maps.metaKey(single, "room"))
+	require.Equal(t, "p.maps.idempotency.4.room.key", maps.resultCacheKey(single, "room", "key"))
+	require.Equal(t, "p.maps.cleanup", maps.cleanupRegistrationKeyForChannel(single, "room"))
 	partitioned := &RedisBroker{config: RedisBrokerConfig{Prefix: "p", NumShardedPubSubPartitions: 1}}
-	require.Equal(t, "p.stream.meta.{0}.room", string(partitioned.historyMetaKey(cluster, "room")))
+	require.Equal(t, "p.streams.meta.{0}.room", string(partitioned.historyMetaKey(cluster, "room")))
 }
 
 // Channels of RedisBroker and RedisMapBroker with one prefix don't share PUB/SUB.
@@ -83,10 +85,47 @@ func TestRedisStreamsAndMapsPubSubDiffer(t *testing.T) {
 	require.NoError(t, err)
 	maps, err := NewRedisMapBroker(node, RedisMapBrokerConfig{Prefix: "p", Shards: []*RedisShard{shard}})
 	require.NoError(t, err)
-	require.Equal(t, "p.stream.pubsub.room", string(streams.messageChannelID(shard, "room")))
-	require.Equal(t, "p.map.pubsub.room", maps.messageChannelID(shard, "room"))
-	require.Equal(t, "p.stream.shard", streams.shardChannel)
-	require.Equal(t, "p.map.shard", maps.shardChannel)
+	require.Equal(t, "p.streams.pubsub.room", string(streams.messageChannelID(shard, "room")))
+	require.Equal(t, "p.maps.pubsub.room", maps.messageChannelID(shard, "room"))
+	require.Equal(t, "p.streams.shard", streams.shardChannel)
+	require.Equal(t, "p.maps.shard", maps.shardChannel)
+}
+
+// The history left by v0.40.1 is not the one of another channel.
+func TestRedisBrokerPreviousVersionKeys(t *testing.T) {
+	for _, tt := range historyRedisTests {
+		if tt.UseCluster {
+			continue
+		}
+		t.Run(tt.Name, func(t *testing.T) {
+			node := testNode(t)
+			broker := newTestRedisBroker(t, node, tt.UseStreams, tt.UseCluster, tt.Port)
+			defer func() { _ = node.Shutdown(t.Context()) }()
+			defer stopRedisBroker(broker)
+			client := broker.shards[0].shard.client
+			room := randomChannel("room")
+			for _, ch := range []string{"data." + room, "meta." + room} {
+				var res error
+				if tt.UseStreams {
+					res = client.Do(t.Context(), client.B().Xadd().Key(broker.config.Prefix+".stream."+ch).Id("5-0").FieldValue().FieldValue("d", ch).Build()).Error()
+				} else {
+					res = client.Do(t.Context(), client.B().Lpush().Key(broker.config.Prefix+".list."+ch).Element(ch).Build()).Error()
+				}
+				require.NoError(t, res)
+			}
+			for i := range 6 {
+				res, err := broker.Publish(t.Context(), room, []byte("room"), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
+				require.NoError(t, err)
+				require.Equal(t, uint64(i+1), res.Offset)
+			}
+			pubs, _, err := broker.History(t.Context(), room, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
+			require.NoError(t, err)
+			require.Len(t, pubs, 6)
+			for _, pub := range pubs {
+				require.Equal(t, "room", string(pub.Data))
+			}
+		})
+	}
 }
 
 func TestRedisBrokerChannelsWithSimilarNames(t *testing.T) {

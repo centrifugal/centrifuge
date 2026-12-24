@@ -68,9 +68,9 @@ const (
 	// redisNodeChannelPrefix is a suffix for node channel.
 	redisNodeChannelPrefix = ".node."
 	// redisMessageChannelPrefix is a prefix before channel name in PUB/SUB.
-	redisMessageChannelPrefix = ".stream.pubsub."
+	redisMessageChannelPrefix = ".streams.pubsub."
 	// redisPubSubShardChannelSuffix is a suffix in channel name which we use to establish a sharded PUB/SUB connection.
-	redisPubSubShardChannelSuffix = ".stream.shard"
+	redisPubSubShardChannelSuffix = ".streams.shard"
 )
 
 var _ Broker = (*RedisBroker)(nil)
@@ -1486,15 +1486,19 @@ func idempotentRouteKey(resultKey channelID) string {
 	return string(resultKey) + ".route"
 }
 
-// channelKey returns a key of the channel: prefix, type (".stream", or ".list" with
+// channelKey returns a key of the channel: prefix, type (".streams", or ".lists" with
 // UseLists), kind, channel, suffix. No kind may be a prefix of another one, or channels
-// could share a key: ".stream." + "meta.room" was ".stream.meta." + "room".
+// could share a key.
+//
+// The type can't be ".stream" or ".list". In v0.40.1 and older the history of any channel
+// was in ".stream." + channel: ".stream.data.room" would be the history of "data.room",
+// left in Redis after an upgrade.
 //
 // The channel is in a hash tag in Redis Cluster, with sharded PUB/SUB its partition is.
 func (b *RedisBroker) channelKey(s *RedisShard, kind string, ch string, suffix string) channelID {
-	keyType := ".stream"
+	keyType := ".streams"
 	if b.config.UseLists {
-		keyType = ".list"
+		keyType = ".lists"
 	}
 	if !s.isCluster {
 		return channelID(b.config.Prefix + keyType + kind + ch + suffix)

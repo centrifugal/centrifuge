@@ -324,7 +324,7 @@ func TestRedisMapBroker_KeysOfChannelsDiffer(t *testing.T) {
 		// No key but for its channel is the beginning of another one, so nothing
 		// a channel starts with makes them equal.
 		infixes := keys("")
-		infixes = append(infixes, broker.buildKey(shard, "", ".map.nil."), broker.buildKey(shard, "", ".map.idempotency."))
+		infixes = append(infixes, broker.buildKey(shard, "", ".maps.nil."), broker.buildKey(shard, "", ".maps.idempotency."))
 		for i, a := range infixes {
 			for j, b := range infixes {
 				require.False(t, i != j && strings.HasPrefix(b, a), "%s %s", a, b)
