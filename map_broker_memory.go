@@ -1423,13 +1423,14 @@ func (h *mapHub) getStream(ch string, opts MapReadStreamOptions) (MapStreamResul
 func (h *mapHub) getState(ch string, opts MapReadStateOptions) (MapStateResult, error) {
 	// Resolve MetaTTL from channel config.
 	var metaTTL, initial time.Duration
-	var ephemeral bool
+	var ephemeral, hasStream bool
 	if h.channelOptionsResolver != nil {
 		chOpts, err := ResolveAndValidateMapChannelOptions(h.channelOptionsResolver, ch)
 		if err == nil {
 			ephemeral = chOpts.Mode.IsEphemeral()
+			hasStream = chOpts.Mode.HasStream()
 			metaTTL = chOpts.MetaTTL
-			if chOpts.Mode.HasStream() {
+			if hasStream {
 				initial = h.initialFor(chOpts)
 			}
 		}
@@ -1448,6 +1449,16 @@ func (h *mapHub) getState(ch string, opts MapReadStateOptions) (MapStateResult, 
 	// to create stream position (establishing the epoch for consistency).
 	h.RLock()
 	channel, ok := h.channels[ch]
+	if ok && hasStream && channel.stream == nil {
+		// The channel was ephemeral before: the state is returned with the epoch of
+		// its stream, or the read of the stream which follows doesn't match it.
+		h.RUnlock()
+		h.Lock()
+		h.createStreamPosition(ch)
+		h.Unlock()
+		h.RLock()
+		channel, ok = h.channels[ch]
+	}
 	if !ok && ephemeral {
 		h.RUnlock()
 		return MapStateResult{Position: StreamPosition{Epoch: h.ephemeralEpoch}}, nil
