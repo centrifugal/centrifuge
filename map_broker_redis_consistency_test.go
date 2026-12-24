@@ -275,3 +275,10 @@ func TestRedisMapBroker_KeptTagsGone(t *testing.T) {
 		}
 	})
 }
+
+func TestRedisMapBroker_RemovalProlongsMeta(t *testing.T) {
+	runMapBrokerTest(t, func(t *testing.T, mb redisMapBrokerFactory) {
+		node, _ := New(Config{Map: MapConfig{GetMapChannelOptions: shortMapOptions}})
+		testMapBrokerRemovalProlongsMeta(t, mb.make(t, node), randomChannel("prolong"))
+	})
+}
