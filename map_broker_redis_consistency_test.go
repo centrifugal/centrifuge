@@ -282,3 +282,43 @@ func TestRedisMapBroker_RemovalProlongsMeta(t *testing.T) {
 		testMapBrokerRemovalProlongsMeta(t, mb.make(t, node), randomChannel("prolong"))
 	})
 }
+
+func runMapBrokerFuncTest(t *testing.T, test func(t *testing.T, newBroker newMapBrokerFunc)) {
+	runMapBrokerTest(t, func(t *testing.T, mb redisMapBrokerFactory) {
+		test(t, func(t *testing.T, options func(string) MapChannelOptions, h BrokerEventHandler) MapBroker {
+			node, err := New(Config{Map: MapConfig{GetMapChannelOptions: options}})
+			require.NoError(t, err)
+			return mb.makeWithHandler(t, node, h)
+		})
+	})
+}
+
+func TestRedisMapBroker_KeyModes(t *testing.T) {
+	runMapBrokerFuncTest(t, testMapBrokerKeyModes)
+}
+
+func TestRedisMapBroker_LastKeyExpires(t *testing.T) {
+	runMapBrokerFuncTest(t, testMapBrokerLastKeyExpires)
+}
+
+func TestRedisMapBroker_BecomesPersistent(t *testing.T) {
+	runMapBrokerFuncTest(t, func(t *testing.T, newBroker newMapBrokerFunc) {
+		testMapBrokerBecomesPersistent(t, newBroker, true)
+		testMapBrokerBecomesPersistent(t, newBroker, false)
+	})
+}
+
+// The keys of a channel are not those of the state of another one.
+func TestRedisMapBroker_RemovedAndTagsKeys(t *testing.T) {
+	runMapBrokerTest(t, func(t *testing.T, mb redisMapBrokerFactory) {
+		node, _ := New(Config{Map: MapConfig{GetMapChannelOptions: shortMapOptions}})
+		broker := mb.make(t, node)
+		shard := broker.shards[0].shard
+		for _, prefix := range []string{"removed:", "removed_order:", "tags:"} {
+			state := broker.stateHashKey(shard, prefix+"room")
+			require.NotContains(t, []string{
+				broker.removedKey(shard, "room"), broker.removedOrderKey(shard, "room"), broker.tagsKey(shard, "room"),
+			}, state)
+		}
+	})
+}

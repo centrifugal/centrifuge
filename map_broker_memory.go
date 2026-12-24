@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/centrifugal/centrifuge/internal/epoch"
 	"github.com/centrifugal/centrifuge/internal/memstream"
 	"github.com/centrifugal/centrifuge/internal/priority"
 )
@@ -52,7 +53,13 @@ func NewMemoryMapBroker(n *Node, _ MemoryMapBrokerConfig) (*MemoryMapBroker, err
 	}
 	closeCh := make(chan struct{})
 	mapHub := newMapHub(n, pubLocks, closeCh)
-	mapHub.setChannelOptionsResolver(n.config.Map.GetMapChannelOptions)
+	mapHub.setChannelOptionsResolver(func(channel string) MapChannelOptions {
+		// The options publications use.
+		if resolver := n.config.Map.GetMapChannelOptions; resolver != nil {
+			return resolver(channel)
+		}
+		return MapChannelOptions{}
+	})
 	e := &MemoryMapBroker{
 		node:        n,
 		mapHub:      mapHub,
@@ -378,6 +385,9 @@ type mapHub struct {
 	removes         map[string]int64
 	// initialMetaTTL is Config.HistoryMetaTTLInitial (0: off).
 	initialMetaTTL time.Duration
+	// ephemeralEpoch is the epoch of all ephemeral channels: they have no stream,
+	// and are dropped with their last key.
+	ephemeralEpoch string
 	closeCh        chan struct{}
 	// Key TTL tracking
 	nextKeyExpireCheck     int64
@@ -424,11 +434,29 @@ type removedVersion struct {
 }
 
 func newMapChannel(chOpts MapChannelOptions) *mapChannel {
-	return &mapChannel{
-		stream:  memstream.New(),
+	channel := &mapChannel{
 		state:   make(map[string]*stateEntry),
 		ordered: chOpts.ordered,
 		scores:  make(map[string]int64),
+	}
+	if chOpts.Mode.HasStream() {
+		channel.stream = memstream.New()
+	}
+	return channel
+}
+
+// ensureStream makes the stream of a channel which was ephemeral before.
+func (c *mapChannel) ensureStream() {
+	if c.stream == nil {
+		c.stream = memstream.New()
+	}
+}
+
+// freeEphemeral drops an ephemeral channel (without a stream) without keys: there
+// is no meta TTL to drop it later. Lock must be held.
+func (h *mapHub) freeEphemeral(ch string) {
+	if channel, ok := h.channels[ch]; ok && channel.stream == nil && len(channel.state) == 0 {
+		delete(h.channels, ch)
 	}
 }
 
@@ -495,6 +523,7 @@ func newMapHub(node *Node, pubLocks map[int]*sync.Mutex, closeCh chan struct{}) 
 		keyExpires:     make(map[string]int64),
 		pubLocks:       pubLocks,
 		initialMetaTTL: node.config.HistoryMetaTTLInitial,
+		ephemeralEpoch: epoch.Generate(),
 	}
 }
 
@@ -776,7 +805,7 @@ func (h *mapHub) expireKeysIteration(nextKeyExpireCheck *int64) {
 			Time:    time.Now().UnixMilli(),
 			Tags:    event.tags,
 		}
-		var streamPos StreamPosition
+		streamPos := StreamPosition{Epoch: h.ephemeralEpoch}
 		var dispatch bool
 
 		h.Lock()
@@ -802,6 +831,7 @@ func (h *mapHub) expireKeysIteration(nextKeyExpireCheck *int64) {
 						streamPos = StreamPosition{Offset: channel.stream.Top(), Epoch: channel.stream.Epoch()}
 					}
 				}
+				h.freeEphemeral(event.channel)
 				dispatch = eventHandler != nil
 			} else if exists && entry.ExpireAt > now {
 				// Entry was refreshed between Phase 1 and Phase 2 — re-queue.
@@ -866,14 +896,11 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 	if !ok {
 		channel = newMapChannel(chOpts)
 		h.channels[ch] = channel
-		if chOpts.Mode.HasStream() {
-			// The publication may be suppressed below, the channel must not stay
-			// forever then.
-			if initial := h.initialFor(chOpts); initial > 0 {
-				h.updateReadMetaTTL(ch, chOpts.MetaTTL, initial)
-			} else {
-				h.touchMeta(ch, chOpts)
-			}
+		if !chOpts.Mode.HasStream() {
+			// The publication may be suppressed below.
+			defer h.freeEphemeral(ch)
+		} else {
+			h.touchNewMeta(ch, chOpts)
 		}
 	} else if chOpts.ordered && !channel.ordered {
 		channel.ordered = true
@@ -887,7 +914,7 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 	if chOpts.Mode.HasStream() && key != "" && opts.Version > 0 {
 		version, versionEpoch := channel.keyVersion(key)
 		if (opts.VersionEpoch == "" || opts.VersionEpoch == versionEpoch) && opts.Version <= version {
-			var pos StreamPosition
+			pos := StreamPosition{Epoch: h.ephemeralEpoch}
 			if channel.stream != nil {
 				pos = StreamPosition{Offset: channel.stream.Top(), Epoch: channel.stream.Epoch()}
 			}
@@ -925,7 +952,7 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 					}
 				}
 			}
-			var pos StreamPosition
+			pos := StreamPosition{Epoch: h.ephemeralEpoch}
 			if channel.stream != nil {
 				pos = StreamPosition{Offset: channel.stream.Top(), Epoch: channel.stream.Epoch()}
 			}
@@ -933,7 +960,7 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 		}
 		if opts.KeyMode == KeyModeIfExists && !keyExists {
 			// KeyModeIfExists but key doesn't exist - skip
-			var pos StreamPosition
+			pos := StreamPosition{Epoch: h.ephemeralEpoch}
 			if channel.stream != nil {
 				pos = StreamPosition{Offset: channel.stream.Top(), Epoch: channel.stream.Epoch()}
 			}
@@ -944,7 +971,7 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 	// CAS check: verify expected position (offset + epoch)
 	if key != "" && opts.ExpectedPosition != nil {
 		existing, exists := channel.state[key]
-		var pos StreamPosition
+		pos := StreamPosition{Epoch: h.ephemeralEpoch}
 		if channel.stream != nil {
 			pos = StreamPosition{Offset: channel.stream.Top(), Epoch: channel.stream.Epoch()}
 		}
@@ -965,7 +992,7 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 		streamPub.PrevTags = changedTags(existing.Publication.Tags, opts.Tags)
 	}
 
-	var streamPosition StreamPosition
+	streamPosition := StreamPosition{Epoch: h.ephemeralEpoch}
 
 	// Handle stream
 	if chOpts.Mode.HasStream() {
@@ -987,11 +1014,13 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 			if h.nextRemoveCheck == 0 || h.nextRemoveCheck > removeAt {
 				h.nextRemoveCheck = removeAt
 			}
-		} else if h.initialFor(chOpts) > 0 {
-			// A permanent map made short-lived while empty is permanent again.
+		} else {
+			// A permanent map which was short-lived while empty, or had a meta TTL
+			// before, is permanent again.
 			delete(h.removes, ch)
 		}
 
+		channel.ensureStream()
 		offset, _ := channel.stream.Add(streamPub, chOpts.StreamSize, 0, "")
 		streamPub.Offset = offset // Set offset on publication for delivery
 		streamPosition = StreamPosition{
@@ -1067,6 +1096,16 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 	return streamPosition, prevPub, SuppressReasonNone, nil
 }
 
+// touchNewMeta sets the life of a channel just created by an operation which may be
+// suppressed: it must not stay forever then.
+func (h *mapHub) touchNewMeta(ch string, chOpts MapChannelOptions) {
+	if initial := h.initialFor(chOpts); initial > 0 {
+		h.updateReadMetaTTL(ch, chOpts.MetaTTL, initial)
+	} else {
+		h.touchMeta(ch, chOpts)
+	}
+}
+
 // touchMeta extends the life of the channel by its meta TTL.
 func (h *mapHub) touchMeta(ch string, chOpts MapChannelOptions) {
 	if chOpts.MetaTTL <= 0 {
@@ -1091,7 +1130,7 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 		// The removal may come before the publish it is newer than.
 		channel = newMapChannel(chOpts)
 		h.channels[ch] = channel
-		h.touchMeta(ch, chOpts)
+		h.touchNewMeta(ch, chOpts)
 		ok = true
 	}
 	if !ok {
@@ -1113,7 +1152,7 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 		version, versionEpoch := channel.keyVersion(key)
 		if (opts.VersionEpoch == "" || opts.VersionEpoch == versionEpoch) && opts.Version < version {
 			// The entry, or its removal, is newer.
-			var pos StreamPosition
+			pos := StreamPosition{Epoch: h.ephemeralEpoch}
 			if channel.stream != nil {
 				pos = StreamPosition{Offset: channel.stream.Top(), Epoch: channel.stream.Epoch()}
 			}
@@ -1128,7 +1167,7 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 	// the signal to refetch state and retry; returning KeyNotFound here
 	// would break that flow across brokers.
 	if opts.ExpectedPosition != nil {
-		var pos StreamPosition
+		pos := StreamPosition{Epoch: h.ephemeralEpoch}
 		if channel.stream != nil {
 			pos = StreamPosition{Offset: channel.stream.Top(), Epoch: channel.stream.Epoch()}
 		}
@@ -1153,7 +1192,7 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 			// The version is valid as long as the epoch.
 			h.touchMeta(ch, chOpts)
 		}
-		var streamPosition StreamPosition
+		streamPosition := StreamPosition{Epoch: h.ephemeralEpoch}
 		if channel.stream != nil {
 			streamPosition = StreamPosition{
 				Offset: channel.stream.Top(),
@@ -1191,7 +1230,7 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 		PrevTags: changedTags(entry.Publication.Tags, removeTags),
 	}
 
-	var streamPosition StreamPosition
+	streamPosition := StreamPosition{Epoch: h.ephemeralEpoch}
 
 	// Add to stream if converging mode
 	if chOpts.Mode.HasStream() {
@@ -1214,11 +1253,13 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 			if h.nextRemoveCheck == 0 || h.nextRemoveCheck > removeAt {
 				h.nextRemoveCheck = removeAt
 			}
-		} else if h.initialFor(chOpts) > 0 {
-			// A permanent map made short-lived while empty is permanent again.
+		} else {
+			// A permanent map which was short-lived while empty, or had a meta TTL
+			// before, is permanent again.
 			delete(h.removes, ch)
 		}
 
+		channel.ensureStream()
 		offset, _ := channel.stream.Add(removePub, chOpts.StreamSize, 0, "")
 		removePub.Offset = offset
 		streamPosition = StreamPosition{
@@ -1231,6 +1272,7 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 			Epoch:  channel.stream.Epoch(),
 		}
 	}
+	h.freeEphemeral(ch)
 
 	return streamPosition, removePub, SuppressReasonNone, nil
 }
@@ -1262,6 +1304,9 @@ func (h *mapHub) getStream(ch string, opts MapReadStreamOptions) (MapStreamResul
 	if h.channelOptionsResolver != nil {
 		chOpts, err := ResolveAndValidateMapChannelOptions(h.channelOptionsResolver, ch)
 		if err == nil {
+			if chOpts.Mode.IsEphemeral() {
+				return MapStreamResult{Position: StreamPosition{Epoch: h.ephemeralEpoch}}, nil
+			}
 			metaTTL = chOpts.MetaTTL
 			if chOpts.Mode.HasStream() {
 				initial = h.initialFor(chOpts)
@@ -1378,9 +1423,11 @@ func (h *mapHub) getStream(ch string, opts MapReadStreamOptions) (MapStreamResul
 func (h *mapHub) getState(ch string, opts MapReadStateOptions) (MapStateResult, error) {
 	// Resolve MetaTTL from channel config.
 	var metaTTL, initial time.Duration
+	var ephemeral bool
 	if h.channelOptionsResolver != nil {
 		chOpts, err := ResolveAndValidateMapChannelOptions(h.channelOptionsResolver, ch)
 		if err == nil {
+			ephemeral = chOpts.Mode.IsEphemeral()
 			metaTTL = chOpts.MetaTTL
 			if chOpts.Mode.HasStream() {
 				initial = h.initialFor(chOpts)
@@ -1401,6 +1448,10 @@ func (h *mapHub) getState(ch string, opts MapReadStateOptions) (MapStateResult, 
 	// to create stream position (establishing the epoch for consistency).
 	h.RLock()
 	channel, ok := h.channels[ch]
+	if !ok && ephemeral {
+		h.RUnlock()
+		return MapStateResult{Position: StreamPosition{Epoch: h.ephemeralEpoch}}, nil
+	}
 	if !ok {
 		h.RUnlock()
 		// Channel not found — need write lock to create stream position.
@@ -1436,7 +1487,7 @@ func (h *mapHub) getState(ch string, opts MapReadStateOptions) (MapStateResult, 
 	defer channel.mu.Unlock()
 	defer h.RUnlock()
 
-	var streamPosition StreamPosition
+	streamPosition := StreamPosition{Epoch: h.ephemeralEpoch}
 	if channel.stream != nil {
 		streamPosition = StreamPosition{
 			Offset: channel.stream.Top(),
