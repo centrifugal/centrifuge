@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -652,5 +654,339 @@ func TestMemoryMapBroker_SuppressedCreatesExpiringChannel(t *testing.T) {
 				require.InDelta(t, time.Now().Add(want).UnixMilli(), broker.mapHub.removes["ch"], 10_000)
 			})
 		}
+	}
+}
+
+// The version of a removal is kept for removedVersionTTL within the epoch, so by
+// default the epoch lives not less.
+func TestMapDefaultMetaTTLKeepsRemovedVersions(t *testing.T) {
+	for _, tt := range []struct{ streamTTL, keyTTL, metaTTL, want time.Duration }{
+		{0, time.Minute, 0, time.Hour},
+		{0, 2 * time.Hour, 0, 2 * time.Hour},
+		{10 * time.Minute, time.Minute, 0, 100 * time.Minute},
+		{time.Minute, time.Minute, 5 * time.Minute, 5 * time.Minute},
+	} {
+		opts, err := ResolveAndValidateMapChannelOptions(func(string) MapChannelOptions {
+			return MapChannelOptions{Mode: MapModeRecoverable, StreamTTL: tt.streamTTL, KeyTTL: tt.keyTTL, MetaTTL: tt.metaTTL}
+		}, "ch")
+		require.NoError(t, err)
+		require.Equal(t, tt.want, opts.MetaTTL)
+	}
+}
+
+// testMapBrokerRemovalProlongsMeta: with a meta TTL of 2 seconds.
+func testMapBrokerRemovalProlongsMeta(t *testing.T, broker MapBroker, ch string) {
+	ctx := context.Background()
+	_, err := broker.Publish(ctx, ch, "other", MapPublishOptions{Data: []byte(`1`)})
+	require.NoError(t, err)
+	time.Sleep(1300 * time.Millisecond)
+	res, err := broker.Remove(ctx, ch, "k", MapRemoveOptions{Version: 7})
+	require.NoError(t, err)
+	require.Equal(t, SuppressReasonKeyNotFound, res.SuppressReason)
+	time.Sleep(1300 * time.Millisecond)
+	res, err = broker.Publish(ctx, ch, "k", MapPublishOptions{Data: []byte(`1`), Version: 5})
+	require.NoError(t, err)
+	require.Equal(t, SuppressReasonVersion, res.SuppressReason)
+}
+
+func TestMemoryMapBroker_RemovalProlongsMeta(t *testing.T) {
+	node, broker := newTestNodeWithMapBroker(t)
+	node.config.Map.GetMapChannelOptions = shortMapOptions
+	testMapBrokerRemovalProlongsMeta(t, broker, "prolong")
+}
+
+// newMapBrokerFunc returns a broker with the options, which gives h the publications.
+type newMapBrokerFunc func(t *testing.T, options func(string) MapChannelOptions, h BrokerEventHandler) MapBroker
+
+func newMemoryMapBrokerWithHandler(t *testing.T, options func(string) MapChannelOptions, h BrokerEventHandler) MapBroker {
+	node, err := New(Config{Map: MapConfig{GetMapChannelOptions: options}})
+	require.NoError(t, err)
+	broker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
+	require.NoError(t, err)
+	require.NoError(t, broker.RegisterEventHandler(h))
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+	return broker
+}
+
+// randomChannel generates a unique channel name for testing to avoid cross-test pollution.
+func randomChannel(prefix string) string {
+	return fmt.Sprintf("%s_%d_%d", prefix, time.Now().UnixNano(), rand.Intn(100000))
+}
+
+func fixedMapOptions(opts MapChannelOptions) func(string) MapChannelOptions {
+	return func(string) MapChannelOptions { return opts }
+}
+
+// The key modes work in every mode of a map.
+func testMapBrokerKeyModes(t *testing.T, newBroker newMapBrokerFunc) {
+	ctx := context.Background()
+	for _, opts := range []MapChannelOptions{
+		{Mode: MapModeEphemeral, KeyTTL: 2 * time.Second},
+		{Mode: MapModeRecoverable, KeyTTL: 2 * time.Second},
+		{Mode: MapModePersistent},
+	} {
+		t.Run(fmt.Sprintf("mode_%d", opts.Mode), func(t *testing.T) {
+			ch := randomChannel("key_modes")
+			var published atomic.Int32
+			broker := newBroker(t, fixedMapOptions(opts), &testBrokerEventHandler{
+				HandlePublicationFunc: func(_ string, pub *Publication, _ StreamPosition, _ bool, _ *Publication) error {
+					if !pub.Removed {
+						published.Add(1)
+					}
+					return nil
+				},
+			})
+			if s, ok := broker.(interface{ Subscribe(...string) error }); ok {
+				require.NoError(t, s.Subscribe(ch))
+			}
+			publish := func(data string, mode KeyMode, refresh bool) MapUpdateResult {
+				res, err := broker.Publish(ctx, ch, "slot", MapPublishOptions{Data: []byte(data), KeyMode: mode, RefreshTTLOnSuppress: refresh})
+				require.NoError(t, err)
+				return res
+			}
+			value := func() string {
+				res, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: -1})
+				require.NoError(t, err)
+				if len(res.Publications) == 0 {
+					return ""
+				}
+				return string(res.Publications[0].Data)
+			}
+			require.Equal(t, SuppressReasonKeyNotFound, publish("nobody", KeyModeIfExists, false).SuppressReason)
+			require.Empty(t, value())
+			require.False(t, publish("alice", KeyModeIfNew, false).Suppressed)
+			require.Equal(t, SuppressReasonKeyExists, publish("bob", KeyModeIfNew, false).SuppressReason)
+			require.Equal(t, "alice", value())
+			// Kept alive for longer than the TTL of the key.
+			for range 4 {
+				time.Sleep(time.Second)
+				require.Equal(t, SuppressReasonKeyExists, publish("bob", KeyModeIfNew, true).SuppressReason)
+			}
+			require.Equal(t, "alice", value())
+			require.False(t, publish("carol", KeyModeIfExists, false).Suppressed)
+			require.Equal(t, "carol", value())
+			require.Eventually(t, func() bool { return published.Load() == 2 }, 5*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+func TestMemoryMapBroker_KeyModes(t *testing.T) {
+	testMapBrokerKeyModes(t, newMemoryMapBrokerWithHandler)
+}
+
+// The removal of the last key is published when the meta TTL is the TTL of the key.
+func testMapBrokerLastKeyExpires(t *testing.T, newBroker newMapBrokerFunc) {
+	ch := randomChannel("last_key")
+	removed := make(chan string, 10)
+	broker := newBroker(t, fixedMapOptions(MapChannelOptions{
+		Mode: MapModeRecoverable, KeyTTL: 2 * time.Second, StreamTTL: 2 * time.Second, MetaTTL: 2 * time.Second,
+	}), &testBrokerEventHandler{
+		HandlePublicationFunc: func(_ string, pub *Publication, _ StreamPosition, _ bool, _ *Publication) error {
+			if pub.Removed {
+				removed <- pub.Key
+			}
+			return nil
+		},
+	})
+	if s, ok := broker.(interface{ Subscribe(...string) error }); ok {
+		require.NoError(t, s.Subscribe(ch))
+	}
+	_, err := broker.Publish(context.Background(), ch, "k", MapPublishOptions{Data: []byte(`1`)})
+	require.NoError(t, err)
+	// Position checks of subscribers keep the epoch.
+	deadline := time.After(8 * time.Second)
+	for {
+		select {
+		case key := <-removed:
+			require.Equal(t, "k", key)
+			return
+		case <-time.After(300 * time.Millisecond):
+			_, err = broker.ReadStream(context.Background(), ch, MapReadStreamOptions{})
+			require.NoError(t, err)
+		case <-deadline:
+			require.Fail(t, "no removal")
+		}
+	}
+}
+
+func TestMemoryMapBroker_LastKeyExpires(t *testing.T) {
+	testMapBrokerLastKeyExpires(t, newMemoryMapBrokerWithHandler)
+}
+
+// The same without position checks, which prolong the meta. The channels go after
+// their last key.
+func TestMemoryMapBroker_LastKeyExpiresWithoutReads(t *testing.T) {
+	const numChannels = 12
+	var removed atomic.Int32
+	broker := newMemoryMapBrokerWithHandler(t, fixedMapOptions(MapChannelOptions{
+		Mode: MapModeRecoverable, KeyTTL: 2 * time.Second, StreamTTL: 2 * time.Second, MetaTTL: 2 * time.Second,
+	}), &testBrokerEventHandler{
+		HandlePublicationFunc: func(_ string, pub *Publication, _ StreamPosition, _ bool, _ *Publication) error {
+			if pub.Removed {
+				removed.Add(1)
+			}
+			return nil
+		},
+	}).(*MemoryMapBroker)
+	for i := range numChannels {
+		_, err := broker.Publish(context.Background(), "ch"+strconv.Itoa(i), "k", MapPublishOptions{Data: []byte(`1`)})
+		require.NoError(t, err)
+		time.Sleep(70 * time.Millisecond) // Different moments between the checks, once a second.
+	}
+	require.Eventually(t, func() bool {
+		broker.mapHub.RLock()
+		defer broker.mapHub.RUnlock()
+		return len(broker.mapHub.channels) == 0 && len(broker.mapHub.removes) == 0
+	}, 15*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return removed.Load() == numChannels }, time.Second, 10*time.Millisecond,
+		"every removal is published")
+}
+
+// A map which becomes persistent keeps what is published to it from then on.
+// Before that it has a state, or was only read.
+func testMapBrokerBecomesPersistent(t *testing.T, newBroker newMapBrokerFunc, state bool) {
+	ctx := context.Background()
+	ch := randomChannel("becomes_persistent")
+	var persistent atomic.Bool
+	broker := newBroker(t, func(string) MapChannelOptions {
+		if persistent.Load() {
+			return MapChannelOptions{Mode: MapModePersistent}
+		}
+		return MapChannelOptions{Mode: MapModeRecoverable, KeyTTL: 2 * time.Second, StreamTTL: 2 * time.Second, MetaTTL: 3 * time.Second}
+	}, &testBrokerEventHandler{})
+	publish := func(key string) StreamPosition {
+		res, err := broker.Publish(ctx, ch, key, MapPublishOptions{Data: []byte(`1`)})
+		require.NoError(t, err)
+		return res.Position
+	}
+	if state {
+		publish("again")
+	} else {
+		_, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: -1})
+		require.NoError(t, err)
+	}
+	persistent.Store(true)
+	publish("new")
+	epoch := publish("again").Epoch
+	time.Sleep(6 * time.Second)
+	res, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: -1})
+	require.NoError(t, err)
+	require.Len(t, res.Publications, 2)
+	require.Equal(t, epoch, res.Position.Epoch)
+}
+
+func TestMemoryMapBroker_BecomesPersistent(t *testing.T) {
+	testMapBrokerBecomesPersistent(t, newMemoryMapBrokerWithHandler, true)
+	testMapBrokerBecomesPersistent(t, newMemoryMapBrokerWithHandler, false)
+}
+
+// The first change after the switch to persistent is a removal: the meta TTL set
+// before it is dropped too.
+func TestMemoryMapBroker_BecomesPersistentByRemoval(t *testing.T) {
+	ctx := context.Background()
+	opts := MapChannelOptions{Mode: MapModeRecoverable, KeyTTL: time.Minute}
+	broker := newMemoryMapBrokerWithHandler(t, func(string) MapChannelOptions { return opts }, &testBrokerEventHandler{}).(*MemoryMapBroker)
+	_, err := broker.Publish(ctx, "ch", "k", MapPublishOptions{Data: []byte(`1`)})
+	require.NoError(t, err)
+	_, ok := mapRemoveIn(broker, "ch")
+	require.True(t, ok)
+	opts = MapChannelOptions{Mode: MapModePersistent}
+	res, err := broker.Remove(ctx, "ch", "k", MapRemoveOptions{})
+	require.NoError(t, err)
+	require.False(t, res.Suppressed)
+	_, ok = mapRemoveIn(broker, "ch")
+	require.False(t, ok)
+}
+
+// An ephemeral channel has no meta TTL, it goes with its last key.
+func TestMemoryMapBroker_EphemeralChannelsFreed(t *testing.T) {
+	ctx := context.Background()
+	mode := MapModeEphemeral
+	broker := newMemoryMapBrokerWithHandler(t, func(string) MapChannelOptions {
+		return MapChannelOptions{Mode: mode, KeyTTL: time.Second}
+	}, &testBrokerEventHandler{}).(*MemoryMapBroker)
+	channels := func() int {
+		broker.mapHub.RLock()
+		defer broker.mapHub.RUnlock()
+		return len(broker.mapHub.channels)
+	}
+	publish := func(ch string, opts MapPublishOptions) {
+		opts.Data = []byte(`1`)
+		_, err := broker.Publish(ctx, ch, "k", opts)
+		require.NoError(t, err)
+	}
+	_, err := broker.ReadState(ctx, "read", MapReadStateOptions{Limit: -1})
+	require.NoError(t, err)
+	_, err = broker.ReadStream(ctx, "read", MapReadStreamOptions{})
+	require.NoError(t, err)
+	publish("suppressed", MapPublishOptions{KeyMode: KeyModeIfExists})
+	require.Zero(t, channels())
+	publish("removed", MapPublishOptions{})
+	publish("expired", MapPublishOptions{})
+	require.Equal(t, 2, channels())
+	_, err = broker.Remove(ctx, "removed", "k", MapRemoveOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 1, channels())
+	require.Eventually(t, func() bool { return channels() == 0 }, 5*time.Second, 10*time.Millisecond)
+
+	// With a stream from now on.
+	publish("switched", MapPublishOptions{})
+	mode = MapModeRecoverable
+	publish("switched", MapPublishOptions{})
+	res, err := broker.ReadStream(ctx, "switched", MapReadStreamOptions{Filter: StreamFilter{Limit: -1}})
+	require.NoError(t, err)
+	require.Len(t, res.Publications, 1)
+	require.NotEmpty(t, res.Position.Epoch)
+}
+
+// A removal with a version before the first publication makes a channel which is
+// not left forever.
+func TestMemoryMapBroker_RemovalMetaTTLInitial(t *testing.T) {
+	broker := newMemoryMapBrokerWithHandler(t, fixedMapOptions(MapChannelOptions{
+		Mode: MapModePersistent, MetaTTLInitial: time.Minute,
+	}), &testBrokerEventHandler{}).(*MemoryMapBroker)
+	_, err := broker.Remove(context.Background(), "ch", "k", MapRemoveOptions{Version: 1})
+	require.NoError(t, err)
+	broker.mapHub.RLock()
+	defer broker.mapHub.RUnlock()
+	require.Contains(t, broker.mapHub.channels, "ch")
+	require.Contains(t, broker.mapHub.removes, "ch")
+}
+
+// The first subscribe after an ephemeral map gets a stream: its state comes with the
+// epoch of the stream.
+func TestMemoryMapBroker_EphemeralBecomesRecoverable(t *testing.T) {
+	for _, mode := range []MapMode{MapModeRecoverable, MapModePersistent} {
+		var changed atomic.Bool
+		opts := MapChannelOptions{Mode: mode}
+		if mode == MapModeRecoverable {
+			opts.KeyTTL = time.Minute
+		}
+		node, err := New(Config{Map: MapConfig{GetMapChannelOptions: func(string) MapChannelOptions {
+			if changed.Load() {
+				return opts
+			}
+			return MapChannelOptions{Mode: MapModeEphemeral, KeyTTL: time.Minute}
+		}}})
+		require.NoError(t, err)
+		require.NoError(t, node.Run())
+		defer func() { _ = node.Shutdown(context.Background()) }()
+		node.OnConnect(func(client *Client) {
+			client.OnSubscribe(func(_ SubscribeEvent, cb SubscribeCallback) {
+				cb(SubscribeReply{Options: SubscribeOptions{Type: SubscriptionTypeMap}}, nil)
+			})
+		})
+		_, err = node.MapPublish(context.Background(), "ch", "k", MapPublishOptions{Data: []byte(`1`)})
+		require.NoError(t, err)
+		changed.Store(true)
+
+		result := subscribeMapClient(t, newTestConnectedClientV2(t, node, "user"), &protocol.SubscribeRequest{
+			Channel: "ch", Type: int32(SubscriptionTypeMap), Phase: MapPhaseState, Limit: 100,
+		})
+		require.Equal(t, MapPhaseLive, result.Phase)
+		require.Len(t, result.State, 1)
+		stream, err := node.mapBroker.ReadStream(context.Background(), "ch", MapReadStreamOptions{})
+		require.NoError(t, err)
+		require.Equal(t, stream.Position.Epoch, result.Epoch)
 	}
 }

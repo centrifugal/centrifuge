@@ -4929,6 +4929,10 @@ func isStreamRecovered(
 		nextOffset := cmdOffset + 1
 		recovered = historyResult.Publications[0].Offset == nextOffset &&
 			historyResult.Publications[len(historyResult.Publications)-1].Offset == latestOffset
+		// A hole in the history is a lost publication.
+		for i := 1; recovered && i < len(historyResult.Publications); i++ {
+			recovered = historyResult.Publications[i].Offset == nextOffset+uint64(i)
+		}
 	}
 	if !recovered {
 		return nil, false

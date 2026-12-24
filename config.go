@@ -53,7 +53,8 @@ type MapChannelOptions struct {
 	// Zero = auto-derived (1 minute) for Recoverable/Persistent. Must be 0 for Ephemeral.
 	StreamTTL time.Duration
 	// MetaTTL sets how long stream metadata (epoch, offset) is retained.
-	// Zero = auto-derived: Recoverable: StreamTTL*10, Persistent: permanent (no expiry).
+	// Zero = auto-derived: Recoverable: the largest of StreamTTL*10, KeyTTL and an hour,
+	// Persistent: permanent (no expiry).
 	// Must be 0 for Ephemeral.
 	MetaTTL time.Duration
 	// MetaTTLInitial overrides Config.HistoryMetaTTLInitial for the channel: the

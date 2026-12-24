@@ -1486,49 +1486,38 @@ func idempotentRouteKey(resultKey channelID) string {
 	return string(resultKey) + ".route"
 }
 
+// resultCacheKey returns the key of an idempotent publish result. The channel and the
+// idempotency key are separated by a dot, so with a dot in the idempotency key "b.c" in
+// the channel "a" would be "c" in "a.b". Such a key has the length of the channel. In
+// Redis Cluster without sharded PUB/SUB the separator is "}.".
 func (b *RedisBroker) resultCacheKey(s *RedisShard, ch string, idempotencyKey string) channelID {
-	if !s.isCluster {
-		// Fast path: prefix + ".result." + ch + "." + idempotencyKey
-		var builder strings.Builder
-		builder.Grow(len(b.config.Prefix) + 9 + len(ch) + 1 + len(idempotencyKey))
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".result.")
-		builder.WriteString(ch)
-		builder.WriteByte('.')
-		builder.WriteString(idempotencyKey)
-		return channelID(builder.String())
+	taggedCh, separator := ch, "."
+	if s.isCluster {
+		if b.config.NumShardedPubSubPartitions > 0 {
+			taggedCh = "{" + b.pubSubPartitionHashTag(consistentIndex(ch, b.config.NumShardedPubSubPartitions)) + "}." + ch
+		} else {
+			taggedCh, separator = "{"+ch+"}", "}."
+		}
 	}
-
-	var builder strings.Builder
-
-	if b.config.NumShardedPubSubPartitions > 0 {
-		// Sharded cluster: prefix + ".result." + "{" + idx + "}." + ch + "." + idempotencyKey
-		idx := consistentIndex(ch, b.config.NumShardedPubSubPartitions)
-		idxStr := b.pubSubPartitionHashTag(idx)
-		capacity := len(b.config.Prefix) + 9 + 1 + len(idxStr) + 2 + len(ch) + 1 + len(idempotencyKey)
-		builder.Grow(capacity)
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".result.{")
-		builder.WriteString(idxStr)
-		builder.WriteString("}.")
-		builder.WriteString(ch)
-		builder.WriteByte('.')
-		builder.WriteString(idempotencyKey)
-	} else {
-		// Non-sharded cluster: prefix + ".result." + "{" + ch + "}" + "." + idempotencyKey
-		capacity := len(b.config.Prefix) + 9 + 1 + len(ch) + 2 + len(idempotencyKey)
-		builder.Grow(capacity)
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".result.{")
-		builder.WriteString(ch)
-		builder.WriteString("}.")
-		builder.WriteString(idempotencyKey)
+	if strings.Contains(idempotencyKey, separator) {
+		return channelID(b.config.Prefix + ".streams.idempotency." + strconv.Itoa(len(ch)) + "." + taggedCh + "." + idempotencyKey)
 	}
+	return channelID(b.config.Prefix + ".result." + taggedCh + "." + idempotencyKey)
+}
 
-	return channelID(builder.String())
+// separateHistoryKeys tells that the history of the channel would be in the key of the
+// meta of another one: ".stream."+"meta.room" is ".stream.meta."+"room". Both the history
+// and the meta of such a channel have other names: with only one of them renamed, nodes of
+// v0.40.1 and older would share the offsets but not the publications. Not in Redis Cluster,
+// where a hash tag goes after the infix.
+func separateHistoryKeys(s *RedisShard, ch string) bool {
+	return !s.isCluster && strings.HasPrefix(ch, "meta.")
 }
 
 func (b *RedisBroker) historyListKey(s *RedisShard, ch string) channelID {
+	if separateHistoryKeys(s, ch) {
+		return channelID(b.config.Prefix + ".lists.data." + ch)
+	}
 	if !s.isCluster {
 		// Fast path: prefix + ".list." + ch
 		var builder strings.Builder
@@ -1566,6 +1555,9 @@ func (b *RedisBroker) historyListKey(s *RedisShard, ch string) channelID {
 }
 
 func (b *RedisBroker) historyStreamKey(s *RedisShard, ch string) channelID {
+	if separateHistoryKeys(s, ch) {
+		return channelID(b.config.Prefix + ".streams.data." + ch)
+	}
 	if !s.isCluster {
 		// Fast path: prefix + ".stream." + ch
 		var builder strings.Builder
@@ -1603,6 +1595,12 @@ func (b *RedisBroker) historyStreamKey(s *RedisShard, ch string) channelID {
 }
 
 func (b *RedisBroker) historyMetaKey(s *RedisShard, ch string) channelID {
+	if separateHistoryKeys(s, ch) {
+		if b.config.UseLists {
+			return channelID(b.config.Prefix + ".lists.meta." + ch)
+		}
+		return channelID(b.config.Prefix + ".streams.meta." + ch)
+	}
 	infix := ".stream.meta."
 	if b.config.UseLists {
 		infix = ".list.meta."

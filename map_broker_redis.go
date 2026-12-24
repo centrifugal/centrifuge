@@ -423,20 +423,21 @@ func (e *RedisMapBroker) stateExpireKey(s *RedisShard, ch string) string {
 }
 
 // removedKey and removedOrderKey have the versions of removed keys, see
-// MapRemoveOptions.Version.
+// MapRemoveOptions.Version. Not under ":state:": there the key would be the
+// state of a channel "removed:"+ch.
 func (e *RedisMapBroker) removedKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ":state:removed:")
+	return e.buildKey(s, ch, ":state_removed:")
 }
 
 func (e *RedisMapBroker) removedOrderKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ":state:removed_order:")
+	return e.buildKey(s, ch, ":state_removed_order:")
 }
 
 // tagsKey is a hash of the tags of the entries, as encodeSortedTags returns them, for
 // a publish to compare its tags with. Nodes of a version before it don't update it:
 // while they publish to a map too, a change of tags may be missed.
 func (e *RedisMapBroker) tagsKey(s *RedisShard, ch string) string {
-	return e.buildKey(s, ch, ":state:tags:")
+	return e.buildKey(s, ch, ":state_tags:")
 }
 
 // encodeSortedTags returns the tags as they are in an encoded Publication, but in
@@ -455,6 +456,19 @@ func encodeSortedTags(tags map[string]string) (string, error) {
 	}
 	slices.Sort(fields)
 	return strings.Join(fields, ""), nil
+}
+
+// redisStateCleanupMargin is how long the state keys live at least after the last
+// entry expired, for the cleanup to publish its removal.
+const redisStateCleanupMargin = 10 * time.Minute
+
+// redisStateTTL is the TTL of the keys with the state of a map: its meta TTL, but
+// always longer than the TTL of an entry. Zero: permanent.
+func redisStateTTL(chOpts MapChannelOptions) time.Duration {
+	if chOpts.MetaTTL <= 0 {
+		return 0
+	}
+	return max(chOpts.MetaTTL, chOpts.KeyTTL+redisStateCleanupMargin)
 }
 
 func (e *RedisMapBroker) stateMetaKey(s *RedisShard, ch string) string {
@@ -490,7 +504,16 @@ func (e *RedisMapBroker) cleanupRegistrationKeys(s *RedisShard) []string {
 	return keys
 }
 
+// resultCacheKey has the length of the channel if there is a dot in the idempotency key,
+// see RedisBroker.resultCacheKey.
 func (e *RedisMapBroker) resultCacheKey(s *RedisShard, ch string, idempotencyKey string) string {
+	if strings.Contains(idempotencyKey, ".") {
+		taggedCh := ch
+		if s.isCluster {
+			taggedCh = "{" + e.pubSubPartitionHashTag(consistentIndex(ch, e.conf.NumShardedPubSubPartitions)) + "}." + ch
+		}
+		return e.conf.Prefix + ".maps.idempotency." + strconv.Itoa(len(ch)) + "." + taggedCh + "." + idempotencyKey
+	}
 	if !s.isCluster {
 		var builder strings.Builder
 		builder.Grow(len(e.conf.Prefix) + 9 + len(ch) + 1 + len(idempotencyKey))
@@ -520,8 +543,17 @@ func (e *RedisMapBroker) resultCacheKey(s *RedisShard, ch string, idempotencyKey
 }
 
 // buildKey is a helper function to build Redis keys with proper cluster hash tag support
+//
+// ":state:"+"order:room" would be the key of the order of "room". All keys of channels
+// which start as such a kind have other names: ".maps.state."+"order:room",
+// ".maps.state_order."+"order:room". Not only the state, for the map to start with a new
+// epoch after v0.40.1 and older. Not in Redis Cluster, where a hash tag goes after the
+// infix. New kinds must not start with ":state:", see removedKey.
 func (e *RedisMapBroker) buildKey(s *RedisShard, ch string, infix string) string {
 	if !s.isCluster {
+		if strings.HasPrefix(ch, "order:") || strings.HasPrefix(ch, "expire:") || strings.HasPrefix(ch, "meta:") {
+			return e.conf.Prefix + ".maps." + strings.ReplaceAll(strings.Trim(infix, ":"), ":", "_") + "." + ch
+		}
 		var builder strings.Builder
 		builder.Grow(len(e.conf.Prefix) + len(infix) + len(ch))
 		builder.WriteString(e.conf.Prefix)
@@ -851,6 +883,7 @@ func (e *RedisMapBroker) Publish(ctx context.Context, ch string, key string, opt
 			e.initialMetaTTL(chOpts),             // empty meta TTL (made permanent again)
 			"0",                                  // removed_version_ttl
 			encodedTags,                          // tags, to compare with the replaced entry's
+			millis(redisStateTTL(chOpts)),        // state_expire
 		},
 	).ToArray()
 	if err != nil {
@@ -1011,23 +1044,25 @@ func (e *RedisMapBroker) Remove(ctx context.Context, ch string, key string, opts
 			"0",          // use_delta
 			strconv.FormatUint(opts.Version, 10),
 			opts.VersionEpoch,
-			"1",                        // is_leave (this triggers removal)
-			"0",                        // score
-			"0",                        // map_member_ttl
-			"0",                        // use_hpexpire
-			channelForCleanup,          // channel_for_cleanup (for cleanup registration)
-			"",                         // key_mode (not used for unpublish)
-			"0",                        // refresh_ttl_on_suppress (not used for unpublish)
-			expectedOffset,             // expected_offset (for CAS)
-			expectedEpoch,              // expected_epoch (for CAS)
-			"",                         // state_payload (not used for unpublish)
-			nilKey,                     // nil_key (slot-aligned placeholder for unused KEYS)
-			versionField,               // version_field (pre-computed "v:KEY" or "")
-			versionEpochField,          // version_epoch_field (pre-computed "ve:KEY" or "")
-			strconv.FormatInt(now, 10), // now (current time in milliseconds)
-			copyEntryTags,              // copy_entry_tags (publish with the removed entry's tags)
-			e.initialMetaTTL(chOpts),   // empty meta TTL (made permanent again)
-			millis(removedVersionTTL),  // removed_version_ttl
+			"1",                           // is_leave (this triggers removal)
+			"0",                           // score
+			"0",                           // map_member_ttl
+			"0",                           // use_hpexpire
+			channelForCleanup,             // channel_for_cleanup (for cleanup registration)
+			"",                            // key_mode (not used for unpublish)
+			"0",                           // refresh_ttl_on_suppress (not used for unpublish)
+			expectedOffset,                // expected_offset (for CAS)
+			expectedEpoch,                 // expected_epoch (for CAS)
+			"",                            // state_payload (not used for unpublish)
+			nilKey,                        // nil_key (slot-aligned placeholder for unused KEYS)
+			versionField,                  // version_field (pre-computed "v:KEY" or "")
+			versionEpochField,             // version_epoch_field (pre-computed "ve:KEY" or "")
+			strconv.FormatInt(now, 10),    // now (current time in milliseconds)
+			copyEntryTags,                 // copy_entry_tags (publish with the removed entry's tags)
+			e.initialMetaTTL(chOpts),      // empty meta TTL (made permanent again)
+			millis(removedVersionTTL),     // removed_version_ttl
+			"",                            // tags (not used for unpublish)
+			millis(redisStateTTL(chOpts)), // state_expire
 		},
 	).ToArray()
 	if err != nil {
@@ -1192,10 +1227,7 @@ func (e *RedisMapBroker) readSingleKeyWithOpts(ctx context.Context, ch string, o
 func (e *RedisMapBroker) readUnorderedState(ctx context.Context, ch string, opts MapReadStateOptions, chOpts MapChannelOptions) (MapStateResult, error) {
 	s := e.getShard(ch)
 
-	stateTTL := "0"
-	if chOpts.MetaTTL > 0 {
-		stateTTL = millis(chOpts.MetaTTL)
-	}
+	stateTTL := millis(redisStateTTL(chOpts))
 
 	// Cursor must be "0" to start for Redis HSCAN
 	cursor := opts.Cursor
@@ -1447,10 +1479,7 @@ func (e *RedisMapBroker) readUnorderedState(ctx context.Context, ch string, opts
 func (e *RedisMapBroker) readOrderedState(ctx context.Context, ch string, opts MapReadStateOptions, chOpts MapChannelOptions) (MapStateResult, error) {
 	s := e.getShard(ch)
 
-	stateTTL := "0"
-	if chOpts.MetaTTL > 0 {
-		stateTTL = millis(chOpts.MetaTTL)
-	}
+	stateTTL := millis(redisStateTTL(chOpts))
 
 	// Parse cursor: "score\x00key" format
 	cursorScore := ""

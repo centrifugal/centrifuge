@@ -4866,3 +4866,30 @@ func TestClose_TransportTeardownNotGatedByInFlightPresenceTick(t *testing.T) {
 		"presence added by the in-flight tick must still be removed by the cleanup")
 	require.Zero(t, node.hub.NumSubscribers(channel))
 }
+
+// A hole in the history is not a recovered stream, also when its first and last
+// publications are the expected ones.
+func TestIsStreamRecovered_Hole(t *testing.T) {
+	history := func(top uint64, offsets ...uint64) HistoryResult {
+		res := HistoryResult{StreamPosition: StreamPosition{Offset: top, Epoch: "e"}}
+		for _, offset := range offsets {
+			res.Publications = append(res.Publications, &Publication{Offset: offset})
+		}
+		return res
+	}
+	for _, tt := range []struct {
+		history   HistoryResult
+		recovered bool
+	}{
+		{history(5), true},
+		{history(6, 6), true},
+		{history(8, 6, 7, 8), true},
+		{history(8, 6, 8), false},
+		{history(9, 6, 8, 8, 9), false},
+		{history(8, 7, 8), false},
+		{history(8, 6, 7), false},
+	} {
+		_, recovered := isStreamRecovered(tt.history, 5, "e", nil, nil)
+		require.Equal(t, tt.recovered, recovered, "%v", tt.history.Publications)
+	}
+}

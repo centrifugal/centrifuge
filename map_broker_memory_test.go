@@ -2720,7 +2720,7 @@ func TestResolveAndValidateMapChannelOptions(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 100, opts.StreamSize, "auto StreamSize")
 		require.Equal(t, time.Minute, opts.StreamTTL, "auto StreamTTL")
-		require.Equal(t, 10*time.Minute, opts.MetaTTL, "auto MetaTTL for recoverable")
+		require.Equal(t, time.Hour, opts.MetaTTL, "auto MetaTTL for recoverable")
 	})
 
 	t.Run("persistent auto defaults no MetaTTL", func(t *testing.T) {

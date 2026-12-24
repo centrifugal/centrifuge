@@ -321,7 +321,8 @@ end
 -- map_meta_expire sets the TTL of a map meta (milliseconds, 0: permanent).
 -- With empty_ttl set, a meta whose stream has no publications (top 0) gets
 -- the shorter of the two, and a permanent meta that got it while empty is
--- made permanent again once it has publications. below_half: the meta of a
+-- made permanent again once it has publications. So is one which got a TTL from
+-- a node with other options of the map. below_half: the meta of a
 -- map without publications with more than half its TTL left isn't extended,
 -- one above it is shortened. A map with publications is always extended: its
 -- reads extend its state, which an expired meta would make stale.
@@ -334,9 +335,7 @@ local function map_meta_expire(meta_key, meta_ttl, empty_ttl, below_half, top)
         target = empty_ttl
     end
     if target == 0 then
-        if empty_ttl > 0 and redis.call("pttl", meta_key) > 0 then
-            redis.call("persist", meta_key)
-        end
+        redis.call("persist", meta_key)
         return
     end
     if below_half and empty then

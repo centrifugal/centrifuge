@@ -788,7 +788,7 @@ func (m *RedisPresenceManager) userHashKey(s *RedisShard, ch string) channelID {
 // of their expiry in hash field TTL mode). Used with the sweep only.
 func (m *RedisPresenceManager) markKey(s *RedisShard, ch string) channelID {
 	if m.config.UseHashFieldTTL {
-		return m.presenceKey(s, ch, ".presence.jl.expire.")
+		return m.presenceKey(s, ch, ".presence.jl_expire.")
 	}
 	return m.presenceKey(s, ch, ".presence.jl.")
 }

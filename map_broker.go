@@ -473,11 +473,9 @@ func ResolveAndValidateMapChannelOptions(resolver func(channel string) MapChanne
 		// Auto-derive MetaTTL.
 		if opts.MetaTTL == 0 {
 			if opts.Mode.HasExpiry() {
-				opts.MetaTTL = opts.StreamTTL * 10
-				// Ensure auto-derived MetaTTL is at least KeyTTL.
-				if opts.KeyTTL > 0 && opts.MetaTTL < opts.KeyTTL {
-					opts.MetaTTL = opts.KeyTTL
-				}
+				// At least KeyTTL, and the time versions of removed keys are kept:
+				// they are valid within the epoch only.
+				opts.MetaTTL = max(opts.StreamTTL*10, opts.KeyTTL, removedVersionTTL)
 			}
 			// For Persistent, MetaTTL stays 0 (permanent).
 		}
