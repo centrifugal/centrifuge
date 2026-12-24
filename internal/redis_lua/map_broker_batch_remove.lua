@@ -20,6 +20,7 @@ Returns: { removed_count, final_offset_string, epoch }
 -- KEYS[6] = state order zset key (always passed, ZREM is no-op if key doesn't exist)
 -- KEYS[7] = state meta key (for per-key version cleanup)
 -- KEYS[8] = lineage token key
+-- KEYS[9] = tags hash key
 
 -- ==== ARGV ====
 -- ARGV[1]  = num_entries (number of entries to process)
@@ -41,6 +42,7 @@ local cleanup_registration_key = KEYS[5]
 local state_order_key = KEYS[6]
 local state_meta_key = KEYS[7]
 local token_key = KEYS[8]
+local tags_key = KEYS[9]
 
 local num_entries = tonumber(ARGV[1])
 local channel = ARGV[2]
@@ -76,12 +78,16 @@ local lineage_reset = false
 
 if not streamless then
     local token, ancestor = lineage_token(token_key)
-    local dropped
-    current_epoch, dropped = lineage_map_meta(meta_key, stream_key, token, ancestor)
+    local dropped, dropped_top
+    current_epoch, dropped, dropped_top = lineage_map_meta(meta_key, stream_key, token, ancestor)
     lineage_reset = dropped ~= false and dropped ~= nil
     if not current_epoch then
         current_epoch = new_epoch_if_empty
-        lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped)
+        lineage_map_create(meta_key, state_meta_key, current_epoch, token, dropped, dropped_top)
+        -- There may be nothing to remove below, the meta must not stay forever then.
+        if meta_expire ~= '0' then
+            redis.call("pexpire", meta_key, meta_expire)
+        end
     end
 else
     current_epoch = new_epoch_if_empty
@@ -129,6 +135,7 @@ for i = 0, num_entries - 1 do
 
         -- Remove from state hash, expire zset, and order zset.
         redis.call("hdel", state_hash_key, entry_key)
+        redis.call("hdel", tags_key, entry_key)
         redis.call("zrem", state_expire_key, entry_key)
         redis.call("zrem", state_order_key, entry_key)
         -- Clean up per-key version fields from state meta

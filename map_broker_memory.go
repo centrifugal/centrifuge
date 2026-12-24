@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -191,6 +192,9 @@ func (e *MemoryMapBroker) Remove(ctx context.Context, ch string, key string, opt
 	if chOpts.Mode.IsEphemeral() {
 		if opts.ExpectedPosition != nil {
 			return MapUpdateResult{}, errors.New("CAS (ExpectedPosition) requires recoverable or persistent mode")
+		}
+		if opts.Version > 0 {
+			return MapUpdateResult{}, errors.New("version-based dedup requires recoverable or persistent mode")
 		}
 	}
 
@@ -395,6 +399,77 @@ type mapChannel struct {
 	sortedKeysDirty bool             // true if sortedKeys needs rebuilding
 	lastSortOrdered bool             // tracks whether last sort used ordered or unordered
 	lastSortAsc     bool             // tracks last sort direction for ordered state
+
+	removedVersions map[string]removedVersion // versions of removed keys, see MapRemoveOptions.Version
+	removedOrder    []removedKey              // in the order they expire
+}
+
+// changedTags returns Publication.PrevTags for a publication with tags which
+// replaces, or removes, an entry with prev.
+func changedTags(prev, tags map[string]string) map[string]string {
+	if maps.Equal(prev, tags) {
+		return nil
+	}
+	if prev == nil {
+		return map[string]string{}
+	}
+	return prev
+}
+
+// removedVersion is the version a key was removed with.
+type removedVersion struct {
+	version  uint64
+	epoch    string
+	expireAt int64 // UnixMilli.
+}
+
+func newMapChannel(chOpts MapChannelOptions) *mapChannel {
+	return &mapChannel{
+		stream:  memstream.New(),
+		state:   make(map[string]*stateEntry),
+		ordered: chOpts.ordered,
+		scores:  make(map[string]int64),
+	}
+}
+
+// keyVersion returns the version of the key, or the one it was removed with.
+func (c *mapChannel) keyVersion(key string) (uint64, string) {
+	if entry, ok := c.state[key]; ok {
+		return entry.Version, entry.VersionEpoch
+	}
+	if removed, ok := c.removedVersions[key]; ok && removed.expireAt > time.Now().UnixMilli() {
+		return removed.version, removed.epoch
+	}
+	return 0, ""
+}
+
+// rememberRemovedVersion keeps the version a key is removed with for
+// removedVersionTTL, and forgets the expired ones.
+func (c *mapChannel) rememberRemovedVersion(key string, version uint64, epoch string) {
+	now := time.Now().UnixMilli()
+	n := 0
+	for _, old := range c.removedOrder {
+		if old.expireAt > now {
+			break
+		}
+		if removed, ok := c.removedVersions[old.key]; ok && removed.expireAt <= now {
+			delete(c.removedVersions, old.key)
+		}
+		n++
+	}
+	c.removedOrder = c.removedOrder[n:]
+	if c.removedVersions == nil {
+		c.removedVersions = make(map[string]removedVersion)
+	}
+	expireAt := now + removedVersionTTL.Milliseconds()
+	c.removedVersions[key] = removedVersion{version: version, epoch: epoch, expireAt: expireAt}
+	c.removedOrder = append(c.removedOrder, removedKey{key: key, expireAt: expireAt})
+}
+
+// removedKey is an item of mapChannel.removedOrder.
+type removedKey struct {
+	key      string
+	expireAt int64
 }
 
 type stateEntry struct {
@@ -789,13 +864,17 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 
 	channel, ok := h.channels[ch]
 	if !ok {
-		channel = &mapChannel{
-			stream:  memstream.New(),
-			state:   make(map[string]*stateEntry),
-			ordered: chOpts.ordered,
-			scores:  make(map[string]int64),
-		}
+		channel = newMapChannel(chOpts)
 		h.channels[ch] = channel
+		if chOpts.Mode.HasStream() {
+			// The publication may be suppressed below, the channel must not stay
+			// forever then.
+			if initial := h.initialFor(chOpts); initial > 0 {
+				h.updateReadMetaTTL(ch, chOpts.MetaTTL, initial)
+			} else {
+				h.touchMeta(ch, chOpts)
+			}
+		}
 	} else if chOpts.ordered && !channel.ordered {
 		channel.ordered = true
 		channel.sortedKeysDirty = true
@@ -806,15 +885,13 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 	// (KeyMode, CAS) report meaningful intent failures last.
 	// Version is gated by HasStream — streamless channels skip dedup.
 	if chOpts.Mode.HasStream() && key != "" && opts.Version > 0 {
-		if existing, ok := channel.state[key]; ok {
-			if (opts.VersionEpoch == "" || opts.VersionEpoch == existing.VersionEpoch) &&
-				opts.Version <= existing.Version {
-				var pos StreamPosition
-				if channel.stream != nil {
-					pos = StreamPosition{Offset: channel.stream.Top(), Epoch: channel.stream.Epoch()}
-				}
-				return pos, nil, SuppressReasonVersion, nil
+		version, versionEpoch := channel.keyVersion(key)
+		if (opts.VersionEpoch == "" || opts.VersionEpoch == versionEpoch) && opts.Version <= version {
+			var pos StreamPosition
+			if channel.stream != nil {
+				pos = StreamPosition{Offset: channel.stream.Top(), Epoch: channel.stream.Epoch()}
 			}
+			return pos, nil, SuppressReasonVersion, nil
 		}
 	}
 
@@ -884,6 +961,10 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 		}
 	}
 
+	if existing, ok := channel.state[key]; ok && key != "" {
+		streamPub.PrevTags = changedTags(existing.Publication.Tags, opts.Tags)
+	}
+
 	var streamPosition StreamPosition
 
 	// Handle stream
@@ -942,11 +1023,9 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 		version := opts.Version
 		versionEpoch := opts.VersionEpoch
 		if version == 0 {
-			if existing, ok := channel.state[key]; ok {
-				version = existing.Version
-				versionEpoch = existing.VersionEpoch
-			}
+			version, versionEpoch = channel.keyVersion(key)
 		}
+		delete(channel.removedVersions, key)
 		statePub.Offset = streamPosition.Offset
 		entry := &stateEntry{
 			Key:          key,
@@ -988,11 +1067,33 @@ func (h *mapHub) add(ch string, key string, statePub *Publication, streamPub *Pu
 	return streamPosition, prevPub, SuppressReasonNone, nil
 }
 
+// touchMeta extends the life of the channel by its meta TTL.
+func (h *mapHub) touchMeta(ch string, chOpts MapChannelOptions) {
+	if chOpts.MetaTTL <= 0 {
+		return
+	}
+	removeAt := time.Now().UnixMilli() + chOpts.MetaTTL.Milliseconds()
+	if _, ok := h.removes[ch]; !ok {
+		heap.Push(&h.removeQueue, &priority.Item{Value: ch, Priority: removeAt})
+	}
+	h.removes[ch] = removeAt
+	if h.nextRemoveCheck == 0 || h.nextRemoveCheck > removeAt {
+		h.nextRemoveCheck = removeAt
+	}
+}
+
 func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts MapRemoveOptions) (StreamPosition, *Publication, SuppressReason, error) {
 	h.Lock()
 	defer h.Unlock()
 
 	channel, ok := h.channels[ch]
+	if !ok && opts.Version > 0 && opts.ExpectedPosition == nil {
+		// The removal may come before the publish it is newer than.
+		channel = newMapChannel(chOpts)
+		h.channels[ch] = channel
+		h.touchMeta(ch, chOpts)
+		ok = true
+	}
 	if !ok {
 		// Channel doesn't exist. When CAS is requested, the caller's
 		// ExpectedPosition cannot match (no meta yet) — mirror the Redis
@@ -1007,6 +1108,18 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 
 	var removeTags map[string]string
 	entry, keyExists := channel.state[key]
+
+	if opts.Version > 0 {
+		version, versionEpoch := channel.keyVersion(key)
+		if (opts.VersionEpoch == "" || opts.VersionEpoch == versionEpoch) && opts.Version < version {
+			// The entry, or its removal, is newer.
+			var pos StreamPosition
+			if channel.stream != nil {
+				pos = StreamPosition{Offset: channel.stream.Top(), Epoch: channel.stream.Epoch()}
+			}
+			return pos, nil, SuppressReasonVersion, nil
+		}
+	}
 
 	// CAS check runs BEFORE the missing-key short-circuit so we mirror the
 	// Redis broker's Lua behavior (map_broker_add.lua: is_leave=1 with
@@ -1026,6 +1139,10 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 			pos.Epoch != opts.ExpectedPosition.Epoch {
 			return pos, entry.Publication, SuppressReasonPositionMismatch, nil
 		}
+	}
+
+	if opts.Version > 0 {
+		channel.rememberRemovedVersion(key, opts.Version, opts.VersionEpoch)
 	}
 
 	if !keyExists {
@@ -1066,6 +1183,8 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 		Removed: true,
 		Time:    time.Now().UnixMilli(),
 		Tags:    removeTags,
+
+		PrevTags: changedTags(entry.Publication.Tags, removeTags),
 	}
 
 	var streamPosition StreamPosition

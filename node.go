@@ -1791,7 +1791,20 @@ func pubFromProto(pub *protocol.Publication) *Publication {
 		Removed: pub.GetRemoved(),
 		Score:   pub.GetScore(),
 		Version: pub.GetVersion(),
+
+		PrevTags: prevTagsFromProto(pub),
 	}
+}
+
+// prevTagsFromProto returns Publication.PrevTags of a publication from a broker.
+func prevTagsFromProto(pub *protocol.Publication) map[string]string {
+	if !pub.GetTagsChanged() {
+		return nil
+	}
+	if tags := pub.GetPrevTags(); tags != nil {
+		return tags
+	}
+	return map[string]string{}
 }
 
 // PresenceStatsResult wraps presence stats.

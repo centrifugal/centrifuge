@@ -70,7 +70,13 @@ type Buffer[T any] struct {
 	queue [][]T
 	// queueSize is the size of the queued items which are not written yet.
 	queueSize int
-	phase     bufferPhase
+	// latestOf is set by StartQueueingLatest.
+	latestOf func(T) (string, bool)
+	// skip is set by StartQueueingLatest.
+	skip func(T) bool
+	// sizes has the counted size of each queued item, with latestOf only.
+	sizes []int
+	phase bufferPhase
 	// pubsOverflowed is set when the collected publications don't fit into the
 	// limit: they are dropped then. overflowed is the same for the queue.
 	pubsOverflowed bool
@@ -109,6 +115,64 @@ func (s *PubSubSync[T]) StartBuffering(channel string) *Buffer[T] {
 // then StopBuffering or CancelBuffering.
 func (s *PubSubSync[T]) StartQueueing(channel string) *Buffer[T] {
 	return s.start(channel, phaseQueueing)
+}
+
+// StartQueueingLatest is StartQueueing for a queue where a later item replaces the
+// earlier ones with the same key: latestOf returns the key of an item, false for
+// an item which must be kept. When the queue doesn't fit into the limit, the
+// replaced items are dropped first. Publications skip returns true for are not
+// queued: ones the subscriber doesn't get must neither replace others nor take the
+// limit. It is for a queue which is filled for long, while a client loads the state
+// of a map.
+func (s *PubSubSync[T]) StartQueueingLatest(channel string, latestOf func(T) (string, bool), skip func(T) bool) *Buffer[T] {
+	b := s.start(channel, phaseQueueing)
+	b.mu.Lock()
+	b.latestOf = latestOf
+	b.skip = skip
+	b.mu.Unlock()
+	return b
+}
+
+// dropReplaced drops the queued items replaced by a later one, and next's key. It
+// reports whether this freed enough to be worth it: a queue which stays more
+// than half full of the limit would be scanned again and again.
+func (s *PubSubSync[T]) dropReplaced(b *Buffer[T], next T, maxSize int) bool {
+	if b.latestOf == nil {
+		return false
+	}
+	seen := make(map[string]struct{})
+	if key, ok := b.latestOf(next); ok {
+		seen[key] = struct{}{}
+	}
+	items := make([]T, 0, len(b.sizes))
+	for _, chunk := range b.queue {
+		items = append(items, chunk...)
+	}
+	keep := make([]bool, len(items))
+	for i := len(items) - 1; i >= 0; i-- {
+		key, ok := b.latestOf(items[i])
+		if ok {
+			if _, replaced := seen[key]; replaced {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		keep[i] = true
+	}
+	sizes := b.sizes
+	b.queue, b.sizes = nil, nil
+	released := 0
+	for i, item := range items {
+		if keep[i] {
+			b.enqueue(item)
+			b.sizes = append(b.sizes, sizes[i])
+		} else {
+			released += sizes[i]
+		}
+	}
+	b.queueSize -= released
+	s.release(released)
+	return b.queueSize <= maxSize/2
 }
 
 func (s *PubSubSync[T]) start(channel string, phase bufferPhase) *Buffer[T] {
@@ -178,20 +242,26 @@ func (s *PubSubSync[T]) SyncPublication(channel string, pub *protocol.Publicatio
 		b.pubs = append(b.pubs, pub)
 		return true
 	case phaseQueueing:
-		if b.overflowed {
+		if b.overflowed || (b.skip != nil && b.skip(item)) {
 			return true
 		}
 		counted, ok := reserve(&s.held, size, maxSize)
+		if !ok && s.dropReplaced(b, item, maxSize) {
+			counted, ok = reserve(&s.held, size, maxSize)
+		}
 		if !ok {
 			// Too much to keep. The subscriber learns about it from StopBuffering.
 			b.overflowed = true
-			b.queue = nil
+			b.queue, b.sizes = nil, nil
 			s.release(b.queueSize)
 			b.queueSize = 0
 			return true
 		}
 		b.queueSize += counted
 		b.enqueue(item)
+		if b.latestOf != nil {
+			b.sizes = append(b.sizes, counted)
+		}
 		return true
 	default:
 		// Stopped: everything queued has been written already.
@@ -234,6 +304,9 @@ func (s *PubSubSync[T]) SyncItem(channel string, size int, item T, maxSize int) 
 	}
 	b.queueSize += counted
 	b.enqueue(item)
+	if b.latestOf != nil {
+		b.sizes = append(b.sizes, counted)
+	}
 	return true
 }
 
@@ -256,6 +329,8 @@ func (s *PubSubSync[T]) DropItems(channel string, drop func(T) bool, size func(T
 	}
 	removed, released := 0, 0
 	var kept [][]T
+	var sizes []int // Of the kept items, see Buffer.sizes.
+	i := 0
 	for _, chunk := range b.queue {
 		for _, item := range chunk {
 			if drop(item) {
@@ -263,8 +338,13 @@ func (s *PubSubSync[T]) DropItems(channel string, drop func(T) bool, size func(T
 				if maxSize > 0 {
 					released += size(item)
 				}
+				i++
 				continue
 			}
+			if b.latestOf != nil {
+				sizes = append(sizes, b.sizes[i])
+			}
+			i++
 			n := len(kept)
 			if n == 0 || len(kept[n-1]) == cap(kept[n-1]) {
 				kept = append(kept, make([]T, 0, cap(chunk)))
@@ -273,7 +353,7 @@ func (s *PubSubSync[T]) DropItems(channel string, drop func(T) bool, size func(T
 			kept[n-1] = append(kept[n-1], item)
 		}
 	}
-	b.queue = kept
+	b.queue, b.sizes = kept, sizes
 	b.queueSize -= released
 	s.release(released)
 	return removed
@@ -391,7 +471,9 @@ func (s *PubSubSync[T]) StopBuffering(b *Buffer[T], write func(T)) (overflowed b
 			return overflowed
 		}
 		queue, queueSize := b.queue, b.queueSize
-		b.queue, b.queueSize = nil, 0
+		b.queue, b.sizes, b.queueSize = nil, nil, 0
+		// The state is written: from here on every item is.
+		b.latestOf = nil
 		b.mu.Unlock()
 		for _, chunk := range queue {
 			for _, item := range chunk {
@@ -424,7 +506,7 @@ func (s *PubSubSync[T]) stopLocked(b *Buffer[T]) {
 	b.pubsSize, b.queueSize = 0, 0
 	b.phase = phaseStopped
 	b.pubs = nil
-	b.queue = nil
+	b.queue, b.sizes = nil, nil
 }
 
 // remove deletes b from the map, unless a newer subscribe attempt to the channel

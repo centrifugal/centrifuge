@@ -7,7 +7,7 @@ replace github.com/centrifugal/centrifuge => ../
 require (
 	github.com/centrifugal/centrifuge v0.40.1
 	github.com/centrifugal/centrifuge-go v0.13.0
-	github.com/centrifugal/protocol v0.23.1
+	github.com/centrifugal/protocol v0.23.2-0.20261223190753-a60f6b1c9920
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/cristalhq/jwt/v5 v5.4.0

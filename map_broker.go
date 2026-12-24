@@ -227,7 +227,23 @@ type MapRemoveOptions struct {
 	// Tags to include in the removal publication. When not set, tags are automatically
 	// read from the existing state entry (if available).
 	Tags map[string]string
+
+	// Version makes the removal a part of the per-key order of
+	// MapPublishOptions.Version: it is suppressed when the key has a higher
+	// version, and later publications which don't have a higher version than the
+	// removal are suppressed, so a late one doesn't bring the key back. The version
+	// is kept for an hour after the removal, also when the key didn't exist, or
+	// until the channel gets a new epoch.
+	// Without Version the removal forgets the version of the key. Requires
+	// a mode with a stream.
+	Version uint64
+	// VersionEpoch scopes Version, as MapPublishOptions.VersionEpoch.
+	VersionEpoch string
 }
+
+// removedVersionTTL is how long the version of a removed key is kept, see
+// MapRemoveOptions.Version. It bounds how late a publication may come.
+const removedVersionTTL = time.Hour
 
 // StreamFilter controls which publications are returned from ReadStream.
 type StreamFilter struct {
