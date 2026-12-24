@@ -430,7 +430,7 @@ func (c *Client) handleMapSubscribeCommand(
 
 	if req.Cursor != "" {
 		if !hasState {
-			return ErrorPermissionDenied
+			return c.mapContinuationError(req.Channel)
 		}
 		catchUpChOpts, _ := c.node.resolveMapChannelOptions(req.Channel)
 		if c.isMapCatchUpExpired(state, catchUpChOpts) {
@@ -664,7 +664,7 @@ func (c *Client) handleMapStatePhase(
 			c.node.logger.log(newLogEntry(LogLevelInfo, "map subscription not authorized", map[string]any{
 				"channel": channel, "user": c.user, "client": c.uid,
 			}))
-			return ErrorPermissionDenied
+			return c.mapContinuationError(channel)
 		}
 		// Use stored options.
 		reply.Options = state.options
@@ -1333,7 +1333,7 @@ func (c *Client) handleMapStreamPhase(
 			c.node.logger.log(newLogEntry(LogLevelInfo, "map subscription not authorized for stream", map[string]any{
 				"channel": channel, "user": c.user, "client": c.uid,
 			}))
-			return ErrorPermissionDenied
+			return c.mapContinuationError(channel)
 		}
 		// Recovery mode: create subscription state on the fly.
 		// Client is reconnecting with offset/epoch, skip state phase.
@@ -1614,7 +1614,7 @@ func (c *Client) handleMapLivePhase(
 	}
 	if !hasState && attempt == nil {
 		// A continuation whose reservation is gone.
-		return ErrorPermissionDenied
+		return c.mapContinuationError(channel)
 	}
 
 	if hasState {
@@ -1940,6 +1940,28 @@ var errMapSubscribeClosed = DisconnectConnectionClosed
 func (c *Client) channelReservedLocked(channel string) bool {
 	_, ok := c.channels[channel]
 	return ok
+}
+
+// mapContinuationError returns the error of a continuation request which finds no
+// reservation. The request was validated without c.mu held since, so meanwhile:
+//   - a concurrent request may have taken the load live: the client is subscribed,
+//     and ErrorPermissionDenied would tell it that it is not;
+//   - a server unsubscribe may have removed the load or the subscription, but not
+//     written its push yet: ErrorPermissionDenied must come after the push, so wait
+//     for it, as a new subscribe does (see addPendingLeaveLocked).
+func (c *Client) mapContinuationError(channel string) error {
+	c.mu.RLock()
+	leaving := c.tracking != nil && c.tracking.channelLeaves.has(channel)
+	c.mu.RUnlock()
+	if leaving {
+		c.waitUntil(func() bool { return !c.tracking.channelLeaves.has(channel) }, pendingUnsubscribesSubscribeTimeout.get())
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.channelReservedLocked(channel) {
+		return ErrorAlreadySubscribed
+	}
+	return ErrorPermissionDenied
 }
 
 // cleanupContinuationMapSubscribing removes the channel's map subscribing state
