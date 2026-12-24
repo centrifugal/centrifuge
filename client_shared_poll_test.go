@@ -2978,9 +2978,14 @@ func TestSharedPollAutoNotify_ExistingKeyNoNotify(t *testing.T) {
 	trackSharedPollClient(t, client1, "test:channel", []*protocol.KeyedItem{
 		{Key: "key1", Version: 0},
 	})
-	require.Eventually(t, func() bool { return callCount.Load() >= 1 },
-		5*time.Second, 10*time.Millisecond,
-		"expected cold-key auto-poll to fire")
+	// The key is warm when the data of the first poll has arrived: while the poll is
+	// in flight a new subscriber waits for it, without a call.
+	require.Eventually(t, func() bool {
+		client1.mu.RLock()
+		defer client1.mu.RUnlock()
+		ks := client1.keyed.trackedKeys["test:channel"]["key1"]
+		return ks != nil && ks.version >= 1
+	}, 5*time.Second, 10*time.Millisecond, "expected cold-key auto-poll to fire")
 
 	// Client2 tracks the same key with version=0 → warm key → triggers
 	// notify for near-immediate delivery (call #2). version=0 means
