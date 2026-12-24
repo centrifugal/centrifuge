@@ -504,7 +504,16 @@ func (e *RedisMapBroker) cleanupRegistrationKeys(s *RedisShard) []string {
 	return keys
 }
 
+// resultCacheKey has the length of the channel if there is a dot in the idempotency key,
+// see RedisBroker.resultCacheKey.
 func (e *RedisMapBroker) resultCacheKey(s *RedisShard, ch string, idempotencyKey string) string {
+	if strings.Contains(idempotencyKey, ".") {
+		taggedCh := ch
+		if s.isCluster {
+			taggedCh = "{" + e.pubSubPartitionHashTag(consistentIndex(ch, e.conf.NumShardedPubSubPartitions)) + "}." + ch
+		}
+		return e.conf.Prefix + ".maps.idempotency." + strconv.Itoa(len(ch)) + "." + taggedCh + "." + idempotencyKey
+	}
 	if !s.isCluster {
 		var builder strings.Builder
 		builder.Grow(len(e.conf.Prefix) + 9 + len(ch) + 1 + len(idempotencyKey))
@@ -534,8 +543,17 @@ func (e *RedisMapBroker) resultCacheKey(s *RedisShard, ch string, idempotencyKey
 }
 
 // buildKey is a helper function to build Redis keys with proper cluster hash tag support
+//
+// ":state:"+"order:room" would be the key of the order of "room". All keys of channels
+// which start as such a kind have other names: ".maps.state."+"order:room",
+// ".maps.state_order."+"order:room". Not only the state, for the map to start with a new
+// epoch after v0.40.1 and older. Not in Redis Cluster, where a hash tag goes after the
+// infix. New kinds must not start with ":state:", see removedKey.
 func (e *RedisMapBroker) buildKey(s *RedisShard, ch string, infix string) string {
 	if !s.isCluster {
+		if strings.HasPrefix(ch, "order:") || strings.HasPrefix(ch, "expire:") || strings.HasPrefix(ch, "meta:") {
+			return e.conf.Prefix + ".maps." + strings.ReplaceAll(strings.Trim(infix, ":"), ":", "_") + "." + ch
+		}
 		var builder strings.Builder
 		builder.Grow(len(e.conf.Prefix) + len(infix) + len(ch))
 		builder.WriteString(e.conf.Prefix)

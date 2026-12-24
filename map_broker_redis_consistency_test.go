@@ -5,6 +5,7 @@ package centrifuge
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -308,17 +309,68 @@ func TestRedisMapBroker_BecomesPersistent(t *testing.T) {
 	})
 }
 
-// The keys of a channel are not those of the state of another one.
-func TestRedisMapBroker_RemovedAndTagsKeys(t *testing.T) {
+// Channels don't share keys, whatever their names are, and only the channels which could
+// have new ones.
+func TestRedisMapBroker_KeysOfChannelsDiffer(t *testing.T) {
+	broker := &RedisMapBroker{conf: RedisMapBrokerConfig{Prefix: "p", NumShardedPubSubPartitions: 1}}
+	parts := []string{"room", "a", "state", "order", "expire", "meta", "tags", "removed", "removed_order", "stream", "nil", "4", ""}
+	var names []string
+	for _, x := range parts {
+		names = append(names, x)
+		for _, y := range parts {
+			names = append(names, x+":"+y, x+"."+y)
+			for _, z := range parts {
+				names = append(names, x+":"+y+":"+z)
+			}
+		}
+	}
+	for _, cluster := range []bool{false, true} {
+		shard := &RedisShard{isCluster: cluster}
+		owners := map[string]string{}
+		add := func(key string, owner string) {
+			if prev, ok := owners[key]; ok && prev != owner {
+				require.Fail(t, "shared key", "%s: %s and %s", key, prev, owner)
+			}
+			owners[key] = owner
+		}
+		for _, ch := range names {
+			for kind, key := range map[string]string{
+				"stream": broker.streamKey(shard, ch), "meta": broker.metaKey(shard, ch), "state": broker.stateHashKey(shard, ch),
+				"order": broker.stateOrderKey(shard, ch), "expire": broker.stateExpireKey(shard, ch), "state meta": broker.stateMetaKey(shard, ch),
+				"removed": broker.removedKey(shard, ch), "removed order": broker.removedOrderKey(shard, ch), "tags": broker.tagsKey(shard, ch),
+			} {
+				add(key, kind+" of "+strconv.Quote(ch))
+			}
+			for _, key := range []string{"a", "a.b", "4.a", "a:b", "."} {
+				add(broker.resultCacheKey(shard, ch, key), "result of "+strconv.Quote(key)+" in "+strconv.Quote(ch))
+			}
+			renamed := !cluster && (strings.HasPrefix(ch, "order:") || strings.HasPrefix(ch, "expire:") || strings.HasPrefix(ch, "meta:"))
+			require.Equal(t, renamed, strings.HasPrefix(broker.stateHashKey(shard, ch), "p.maps."), ch)
+			require.Equal(t, renamed, strings.HasPrefix(broker.metaKey(shard, ch), "p.maps."), ch)
+		}
+	}
+}
+
+// Channels with names which shared keys before.
+func TestRedisMapBroker_ChannelsWithSimilarNames(t *testing.T) {
 	runMapBrokerTest(t, func(t *testing.T, mb redisMapBrokerFactory) {
+		ctx := context.Background()
 		node, _ := New(Config{Map: MapConfig{GetMapChannelOptions: shortMapOptions}})
 		broker := mb.make(t, node)
-		shard := broker.shards[0].shard
-		for _, prefix := range []string{"removed:", "removed_order:", "tags:"} {
-			state := broker.stateHashKey(shard, prefix+"room")
-			require.NotContains(t, []string{
-				broker.removedKey(shard, "room"), broker.removedOrderKey(shard, "room"), broker.tagsKey(shard, "room"),
-			}, state)
+		room := randomChannel("room")
+		channels := []string{room, "order:" + room, "expire:" + room, "meta:" + room, "tags:" + room, "removed:" + room, "removed_order:" + room}
+		for range 2 {
+			for _, ch := range channels {
+				_, err := broker.Publish(ctx, ch, "k", MapPublishOptions{Data: []byte(`"` + ch + `"`)})
+				require.NoError(t, err, ch)
+			}
+		}
+		for _, ch := range channels {
+			res, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: -1})
+			require.NoError(t, err, ch)
+			require.Len(t, res.Publications, 1, ch)
+			require.Equal(t, `"`+ch+`"`, string(res.Publications[0].Data))
+			require.Equal(t, uint64(2), res.Position.Offset)
 		}
 	})
 }
@@ -372,4 +424,21 @@ func TestRedisMapBroker_BecomesPersistentNodeByNode(t *testing.T) {
 			})
 		})
 	}
+}
+
+// What v0.40.1 left of a map which has other keys now: the map starts empty and with
+// another epoch, for its subscribers to load it again.
+func TestRedisMapBroker_PreviousKeysOfRenamedMap(t *testing.T) {
+	ctx := context.Background()
+	node, _ := New(Config{Map: MapConfig{GetMapChannelOptions: shortMapOptions}})
+	broker := redisMapBrokerFactory{mapBrokerVariants[0]}.make(t, node)
+	client := broker.shards[0].shard.client
+	ch := "order:" + randomChannel("room")
+	require.NoError(t, client.Do(ctx, client.B().Hset().Key(broker.conf.Prefix+":meta:"+ch).FieldValue().FieldValue("e", "previous").FieldValue("s", "5").Build()).Error())
+	require.NoError(t, client.Do(ctx, client.B().Hset().Key(broker.conf.Prefix+":state:"+ch).FieldValue().FieldValue("k", "x").Build()).Error())
+	res, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: -1})
+	require.NoError(t, err)
+	require.Empty(t, res.Publications)
+	require.NotEqual(t, "previous", res.Position.Epoch)
+	require.Zero(t, res.Position.Offset)
 }
