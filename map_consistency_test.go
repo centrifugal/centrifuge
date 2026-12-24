@@ -904,3 +904,41 @@ func TestMemoryMapBroker_RemovalMetaTTLInitial(t *testing.T) {
 	require.Contains(t, broker.mapHub.channels, "ch")
 	require.Contains(t, broker.mapHub.removes, "ch")
 }
+
+// The first subscribe after an ephemeral map gets a stream: its state comes with the
+// epoch of the stream.
+func TestMemoryMapBroker_EphemeralBecomesRecoverable(t *testing.T) {
+	for _, mode := range []MapMode{MapModeRecoverable, MapModePersistent} {
+		var changed atomic.Bool
+		opts := MapChannelOptions{Mode: mode}
+		if mode == MapModeRecoverable {
+			opts.KeyTTL = time.Minute
+		}
+		node, err := New(Config{Map: MapConfig{GetMapChannelOptions: func(string) MapChannelOptions {
+			if changed.Load() {
+				return opts
+			}
+			return MapChannelOptions{Mode: MapModeEphemeral, KeyTTL: time.Minute}
+		}}})
+		require.NoError(t, err)
+		require.NoError(t, node.Run())
+		defer func() { _ = node.Shutdown(context.Background()) }()
+		node.OnConnect(func(client *Client) {
+			client.OnSubscribe(func(_ SubscribeEvent, cb SubscribeCallback) {
+				cb(SubscribeReply{Options: SubscribeOptions{Type: SubscriptionTypeMap}}, nil)
+			})
+		})
+		_, err = node.MapPublish(context.Background(), "ch", "k", MapPublishOptions{Data: []byte(`1`)})
+		require.NoError(t, err)
+		changed.Store(true)
+
+		result := subscribeMapClient(t, newTestConnectedClientV2(t, node, "user"), &protocol.SubscribeRequest{
+			Channel: "ch", Type: int32(SubscriptionTypeMap), Phase: MapPhaseState, Limit: 100,
+		})
+		require.Equal(t, MapPhaseLive, result.Phase)
+		require.Len(t, result.State, 1)
+		stream, err := node.mapBroker.ReadStream(context.Background(), "ch", MapReadStreamOptions{})
+		require.NoError(t, err)
+		require.Equal(t, stream.Position.Epoch, result.Epoch)
+	}
+}
