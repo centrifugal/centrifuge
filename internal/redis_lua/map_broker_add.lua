@@ -58,6 +58,8 @@ Publishing format (via PUBLISH/SPUBLISH):
 -- ARGV[28] = TTL of a meta without publications
 -- ARGV[29] = removed_version_ttl (milliseconds, on removal with a version)
 -- ARGV[30] = tags of the publication as encoded tags fields in sorted order, optional
+-- ARGV[31] = state_expire: TTL of the state keys (milliseconds, optional, default meta_expire).
+--            Longer than the TTL of an entry: the cleanup must find it to publish its removal.
 
 -- Local variables from KEYS
 local stream_key = KEYS[1]
@@ -80,6 +82,7 @@ local stream_size = ARGV[3]
 local stream_ttl = ARGV[4]
 local channel = ARGV[5]
 local meta_expire = ARGV[6]
+local state_expire = ARGV[31] or ARGV[6]
 local new_epoch_if_empty = ARGV[7]
 local publish_command = ARGV[8]
 local result_key_expire = ARGV[9]
@@ -208,23 +211,96 @@ end
 
 -- The versions of removed keys: removed_key has "expire_at:version:version_epoch" by
 -- key, removed_order_key the keys by expire_at. Both live as long as the last of them.
-local function remember_removed_version(epoch)
-    -- Drop some of the expired: more than is added, so they don't pile up.
-    local expired = redis.call("zrangebyscore", removed_order_key, "-inf", now, "LIMIT", 0, 100)
-    for i = 1, #expired do
-        redis.call("zrem", removed_order_key, expired[i])
-        redis.call("hdel", removed_key, expired[i])
+local remember_removed_version
+if is_leave == "1" and version ~= "0" then
+    remember_removed_version = function(epoch)
+        -- Drop some of the expired: more than is added, so they don't pile up.
+        local expired = redis.call("zrangebyscore", removed_order_key, "-inf", now, "LIMIT", 0, 100)
+        for i = 1, #expired do
+            redis.call("zrem", removed_order_key, expired[i])
+            redis.call("hdel", removed_key, expired[i])
+        end
+        -- They are valid with the state meta of the same epoch, as the state is.
+        redis.call("hset", state_meta_key, "epoch", epoch)
+        if meta_expire ~= '0' then
+            redis.call("pexpire", state_meta_key, tonumber(state_expire))
+        end
+        local expire_at = string.format("%.0f", now + removed_version_ttl)
+        redis.call("hset", removed_key, message_key, expire_at .. ":" .. version .. ":" .. version_epoch)
+        redis.call("zadd", removed_order_key, expire_at, message_key)
+        redis.call("pexpire", removed_key, removed_version_ttl)
+        redis.call("pexpire", removed_order_key, removed_version_ttl)
     end
-    -- They are valid with the state meta of the same epoch, as the state is.
-    redis.call("hset", state_meta_key, "epoch", epoch)
-    if meta_expire ~= '0' then
-        redis.call("pexpire", state_meta_key, tonumber(meta_expire))
+end
+
+-- check_key_mode returns the reason to suppress the publication by its key mode, if any.
+-- Like the function above it is made only when it is needed: a closure with this many
+-- variables takes about 1 us to create, on each publish.
+local check_key_mode
+if key_mode ~= "" then
+    check_key_mode = function()
+        if key_mode ~= "" and message_key ~= "" and state_hash_key ~= "" and is_leave ~= "1" then
+            local key_exists = redis.call("hexists", state_hash_key, message_key) == 1
+            if key_mode == "if_new" and key_exists then
+                -- KeyModeIfNew but key already exists - suppress
+                -- But optionally refresh TTL if refresh_ttl_on_suppress is set
+                if refresh_ttl_on_suppress == "1" and tonumber(keyed_member_ttl) > 0 then
+                    local expire_at = now + tonumber(keyed_member_ttl)
+                    local ttl = tonumber(keyed_member_ttl)
+
+                    -- Update expire zset with new expiry time (per-key tracking)
+                    if state_expire_key ~= '' then
+                        redis.call("zadd", state_expire_key, expire_at, message_key)
+                    end
+
+                    -- Update cleanup registration with new expiry
+                    if cleanup_registration_key ~= '' and channel_for_cleanup ~= '' then
+                        local current_score = redis.call("zscore", cleanup_registration_key, channel_for_cleanup)
+                        if not current_score or tonumber(current_score) > expire_at then
+                            redis.call("zadd", cleanup_registration_key, expire_at, channel_for_cleanup)
+                        end
+                    end
+
+                    -- Refresh per-field TTL if using HPEXPIRE
+                    if use_hpexpire == "1" then
+                        redis.call("hpexpire", state_hash_key, ttl, "FIELDS", "1", message_key)
+                    end
+                    -- Container-level safety net EXPIRE using MetaTTL (not per-key TTL).
+                    -- Without refreshing meta_key + stream_key here, an idle channel
+                    -- whose keys are being kept alive can still lose meta + stream to
+                    -- TTL, forcing an epoch reset on the next publish.
+                    if meta_expire ~= '0' then
+                        local me = tonumber(state_expire)
+                        if state_expire_key ~= '' then
+                            redis.call("pexpire", state_expire_key, me)
+                        end
+                        if use_hpexpire ~= "1" then
+                            redis.call("pexpire", state_hash_key, me)
+                        end
+                        if meta_key ~= '' then
+                            redis.call("pexpire", meta_key, tonumber(meta_expire))
+                        end
+                        -- Without the state meta the next publish wipes the state.
+                        if state_meta_key ~= '' then
+                            redis.call("pexpire", state_meta_key, me)
+                        end
+                        if state_order_key ~= '' then
+                            redis.call("pexpire", state_order_key, me)
+                        end
+                        redis.call("pexpire", tags_key, me)
+                    end
+                    if stream_key ~= '' and tonumber(stream_ttl) > 0 then
+                        redis.call("pexpire", stream_key, tonumber(stream_ttl))
+                    end
+                end
+                return "key_exists"
+            end
+            if key_mode == "if_exists" and not key_exists then
+                -- KeyModeIfExists but key doesn't exist - suppress
+                return "key_not_found"
+            end
+        end
     end
-    local expire_at = string.format("%.0f", now + removed_version_ttl)
-    redis.call("hset", removed_key, message_key, expire_at .. ":" .. version .. ":" .. version_epoch)
-    redis.call("zadd", removed_order_key, expire_at, message_key)
-    redis.call("pexpire", removed_key, removed_version_ttl)
-    redis.call("pexpire", removed_order_key, removed_version_ttl)
 end
 
 -- ==== Step 0: Idempotency check ====
@@ -320,68 +396,10 @@ if meta_key ~= '' then
     end
 
     -- ==== Step 2b: KeyMode check (BEFORE incrementing offset) ====
-    if key_mode ~= "" and message_key ~= "" and state_hash_key ~= "" and is_leave ~= "1" then
-        local key_exists = redis.call("hexists", state_hash_key, message_key) == 1
-        if key_mode == "if_new" and key_exists then
-            -- KeyModeIfNew but key already exists - suppress
-            -- But optionally refresh TTL if refresh_ttl_on_suppress is set
-            if refresh_ttl_on_suppress == "1" and tonumber(keyed_member_ttl) > 0 then
-                local expire_at = now + tonumber(keyed_member_ttl)
-                local ttl = tonumber(keyed_member_ttl)
-
-                -- Update expire zset with new expiry time (per-key tracking)
-                if state_expire_key ~= '' then
-                    redis.call("zadd", state_expire_key, expire_at, message_key)
-                end
-
-                -- Update cleanup registration with new expiry
-                if cleanup_registration_key ~= '' and channel_for_cleanup ~= '' then
-                    local current_score = redis.call("zscore", cleanup_registration_key, channel_for_cleanup)
-                    if not current_score or tonumber(current_score) > expire_at then
-                        redis.call("zadd", cleanup_registration_key, expire_at, channel_for_cleanup)
-                    end
-                end
-
-                -- Refresh per-field TTL if using HPEXPIRE
-                if use_hpexpire == "1" then
-                    redis.call("hpexpire", state_hash_key, ttl, "FIELDS", "1", message_key)
-                end
-                -- Container-level safety net EXPIRE using MetaTTL (not per-key TTL).
-                -- Without refreshing meta_key + stream_key here, an idle channel
-                -- whose keys are being kept alive can still lose meta + stream to
-                -- TTL, forcing an epoch reset on the next publish.
-                if meta_expire ~= '0' then
-                    local me = tonumber(meta_expire)
-                    if state_expire_key ~= '' then
-                        redis.call("pexpire", state_expire_key, me)
-                    end
-                    if use_hpexpire ~= "1" then
-                        redis.call("pexpire", state_hash_key, me)
-                    end
-                    if meta_key ~= '' then
-                        redis.call("pexpire", meta_key, me)
-                    end
-                    -- Without the state meta the next publish wipes the state.
-                    if state_meta_key ~= '' then
-                        redis.call("pexpire", state_meta_key, me)
-                    end
-                    if state_order_key ~= '' then
-                        redis.call("pexpire", state_order_key, me)
-                    end
-                    redis.call("pexpire", tags_key, me)
-                end
-                if stream_key ~= '' and tonumber(stream_ttl) > 0 then
-                    redis.call("pexpire", stream_key, tonumber(stream_ttl))
-                end
-            end
-            local current_offset = redis.call("hget", meta_key, "s") or 0
-            return { tonumber(current_offset), current_epoch, "key_exists" }
-        end
-        if key_mode == "if_exists" and not key_exists then
-            -- KeyModeIfExists but key doesn't exist - suppress
-            local current_offset = redis.call("hget", meta_key, "s") or 0
-            return { tonumber(current_offset), current_epoch, "key_not_found" }
-        end
+    local key_mode_reason = check_key_mode and check_key_mode()
+    if key_mode_reason then
+        local current_offset = redis.call("hget", meta_key, "s") or 0
+        return { tonumber(current_offset), current_epoch, key_mode_reason }
     end
 
     -- ==== Step 2c: CAS position check (BEFORE incrementing offset) ====
@@ -455,6 +473,11 @@ else
         if redis.call("hexists", state_hash_key, message_key) == 0 then
             return { 0, current_epoch, "key_not_found" }
         end
+    end
+
+    local key_mode_reason = check_key_mode and check_key_mode()
+    if key_mode_reason then
+        return { 0, current_epoch, key_mode_reason }
     end
 end
 
@@ -535,7 +558,7 @@ if message_key ~= "" and state_hash_key ~= "" and is_leave ~= "1" then
         redis.call("hset", tags_key, message_key, new_tags)
     end
     if meta_expire ~= '0' then
-        redis.call("pexpire", tags_key, tonumber(meta_expire))
+        redis.call("pexpire", tags_key, tonumber(state_expire))
     end
 end
 
@@ -559,7 +582,7 @@ if state_hash_key ~= '' and is_leave ~= "1" then
         end
         -- Container-level safety net EXPIRE using MetaTTL (not per-key TTL)
         if meta_expire ~= '0' then
-            local me = tonumber(meta_expire)
+            local me = tonumber(state_expire)
             redis.call("pexpire", state_hash_key, me)
             redis.call("pexpire", state_order_key, me)
             redis.call("pexpire", state_expire_key, me)
@@ -583,7 +606,7 @@ if state_hash_key ~= '' and is_leave ~= "1" then
         end
         -- Container-level safety net EXPIRE using MetaTTL (not per-key TTL)
         if meta_expire ~= '0' then
-            local me = tonumber(meta_expire)
+            local me = tonumber(state_expire)
             if state_expire_key ~= '' then
                 redis.call("pexpire", state_expire_key, me)
             end
@@ -591,6 +614,11 @@ if state_hash_key ~= '' and is_leave ~= "1" then
                 redis.call("pexpire", state_hash_key, me)
             end
         end
+    end
+
+    if ttl == 0 and not created and state_expire_key ~= '' then
+        -- The entry may have had a TTL before.
+        redis.call("zrem", state_expire_key, message_key)
     end
 
     if created and meta_key ~= "" and state_meta_key ~= "" then
@@ -617,13 +645,24 @@ if state_hash_key ~= '' and is_leave ~= "1" then
 
     -- Update state metadata with current epoch
     if state_meta_key ~= '' then
-        redis.call("hset", state_meta_key, "epoch", current_epoch)
-        redis.call("hset", state_meta_key, "updated_at", tostring(now))
+        local new_state = redis.call("hset", state_meta_key, "epoch", current_epoch, "updated_at", tostring(now)) > 0
         -- State meta should persist as long as stream meta (meta_expire).
         -- Do NOT fall back to keyed_member_ttl - it's per-key TTL (e.g. 30s for
         -- presence) which is too short and causes premature epoch invalidation.
         if meta_expire ~= '0' then
-            redis.call("pexpire", state_meta_key, tonumber(meta_expire))
+            redis.call("pexpire", state_meta_key, tonumber(state_expire))
+        else
+            -- A permanent map. It may have been one which expires before: its keys
+            -- have a TTL then, or only the meta if there was no state.
+            if redis.call("persist", state_meta_key) == 1 or new_state then
+                redis.call("persist", meta_key)
+                redis.call("persist", state_hash_key)
+                redis.call("persist", state_expire_key)
+                redis.call("persist", tags_key)
+                if state_order_key ~= '' then
+                    redis.call("persist", state_order_key)
+                end
+            end
         end
     end
 end
