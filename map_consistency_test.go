@@ -654,3 +654,41 @@ func TestMemoryMapBroker_SuppressedCreatesExpiringChannel(t *testing.T) {
 		}
 	}
 }
+
+// The version of a removal is kept for removedVersionTTL within the epoch, so by
+// default the epoch lives not less.
+func TestMapDefaultMetaTTLKeepsRemovedVersions(t *testing.T) {
+	for _, tt := range []struct{ streamTTL, keyTTL, metaTTL, want time.Duration }{
+		{0, time.Minute, 0, time.Hour},
+		{0, 2 * time.Hour, 0, 2 * time.Hour},
+		{10 * time.Minute, time.Minute, 0, 100 * time.Minute},
+		{time.Minute, time.Minute, 5 * time.Minute, 5 * time.Minute},
+	} {
+		opts, err := ResolveAndValidateMapChannelOptions(func(string) MapChannelOptions {
+			return MapChannelOptions{Mode: MapModeRecoverable, StreamTTL: tt.streamTTL, KeyTTL: tt.keyTTL, MetaTTL: tt.metaTTL}
+		}, "ch")
+		require.NoError(t, err)
+		require.Equal(t, tt.want, opts.MetaTTL)
+	}
+}
+
+// testMapBrokerRemovalProlongsMeta: with a meta TTL of 2 seconds.
+func testMapBrokerRemovalProlongsMeta(t *testing.T, broker MapBroker, ch string) {
+	ctx := context.Background()
+	_, err := broker.Publish(ctx, ch, "other", MapPublishOptions{Data: []byte(`1`)})
+	require.NoError(t, err)
+	time.Sleep(1300 * time.Millisecond)
+	res, err := broker.Remove(ctx, ch, "k", MapRemoveOptions{Version: 7})
+	require.NoError(t, err)
+	require.Equal(t, SuppressReasonKeyNotFound, res.SuppressReason)
+	time.Sleep(1300 * time.Millisecond)
+	res, err = broker.Publish(ctx, ch, "k", MapPublishOptions{Data: []byte(`1`), Version: 5})
+	require.NoError(t, err)
+	require.Equal(t, SuppressReasonVersion, res.SuppressReason)
+}
+
+func TestMemoryMapBroker_RemovalProlongsMeta(t *testing.T) {
+	node, broker := newTestNodeWithMapBroker(t)
+	node.config.Map.GetMapChannelOptions = shortMapOptions
+	testMapBrokerRemovalProlongsMeta(t, broker, "prolong")
+}

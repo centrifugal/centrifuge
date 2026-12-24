@@ -1149,6 +1149,10 @@ func (h *mapHub) remove(ch string, key string, chOpts MapChannelOptions, opts Ma
 		// Key doesn't exist, nothing to remove. No CAS was requested, so
 		// surface KeyNotFound — same as Redis's path when expected_offset
 		// is unset and the key is missing.
+		if opts.Version > 0 {
+			// The version is valid as long as the epoch.
+			h.touchMeta(ch, chOpts)
+		}
 		var streamPosition StreamPosition
 		if channel.stream != nil {
 			streamPosition = StreamPosition{
