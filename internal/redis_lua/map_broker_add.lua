@@ -653,9 +653,8 @@ if state_hash_key ~= '' and is_leave ~= "1" then
             redis.call("pexpire", state_meta_key, tonumber(state_expire))
         else
             -- A permanent map. It may have been one which expires before: its keys
-            -- have a TTL then, or only the meta if there was no state.
+            -- have a TTL then. map_meta_expire did the same for the meta.
             if redis.call("persist", state_meta_key) == 1 or new_state then
-                redis.call("persist", meta_key)
                 redis.call("persist", state_hash_key)
                 redis.call("persist", state_expire_key)
                 redis.call("persist", tags_key)
