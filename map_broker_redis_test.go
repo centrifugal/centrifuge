@@ -5,7 +5,6 @@ package centrifuge
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"strconv"
 	"strings"
 	"testing"
@@ -276,11 +275,6 @@ func runMapBrokerTest(t *testing.T, body func(t *testing.T, mb redisMapBrokerFac
 			body(t, redisMapBrokerFactory{variant: v})
 		})
 	}
-}
-
-// randomChannel generates a unique channel name for testing to avoid cross-test pollution.
-func randomChannel(prefix string) string {
-	return fmt.Sprintf("%s_%d_%d", prefix, time.Now().UnixNano(), rand.Intn(100000))
 }
 
 // newTestRedisMapBroker builds a standalone (single-node, port 6379) RedisMapBroker.

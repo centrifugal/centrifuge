@@ -2439,7 +2439,7 @@ func TestRedisBroker_ClusterHashTags_Consistency(t *testing.T) {
 
 	// Get the stream key (used for history)
 	streamKey := broker.historyStreamKey(clusterShard, channelName)
-	require.Equal(t, "centrifuge.stream.{test-channel}", string(streamKey))
+	require.Equal(t, "centrifuge.stream.data.{test-channel}", string(streamKey))
 
 	// Both should have the same hash tag {test-channel}, ensuring they're in the same slot.
 	require.Contains(t, string(channelID), "{test-channel}")

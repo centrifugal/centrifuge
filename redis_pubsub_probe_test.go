@@ -859,25 +859,25 @@ func TestRedisBrokersResubscribeOnlyOwnChannels(t *testing.T) {
 	})
 	require.Equal(t, MapPhaseLive, result.Phase)
 
-	redisChannel := string(b.messageChannelID(s, channel))
-	numSub := func() int64 {
+	numSubOf := func(redisChannel string) int64 {
 		res, err := probeTestRedisDo(t, "127.0.0.1:6379", "PUBSUB", "NUMSUB", redisChannel).ToArray()
 		require.NoError(t, err)
 		n, err := res[1].AsInt64()
 		require.NoError(t, err)
 		return n
 	}
+	numSub := func() int64 { return numSubOf(mb.messageChannelID(s, channel)) }
 	require.Eventually(t, func() bool { return numSub() == 1 }, 5*time.Second, 20*time.Millisecond)
 
 	// Kill all PUB/SUB connections: both brokers' loops reconnect and resubscribe.
 	require.NoError(t, probeTestRedisDo(t, "127.0.0.1:6379", "CLIENT", "KILL", "TYPE", "pubsub").Error())
 	redisShardChannel := string(b.pubSubShardChannelID(0, 0, false))
 	require.Eventually(t, func() bool {
-		chans, err := probeTestRedisDo(t, "127.0.0.1:6379", "PUBSUB", "CHANNELS", redisShardChannel).ToArray()
-		return err == nil && len(chans) > 0 && numSub() >= 1
+		return numSubOf(redisShardChannel) >= 1 && numSub() >= 1
 	}, 10*time.Second, 50*time.Millisecond, "PUB/SUB loops did not come back")
 	time.Sleep(500 * time.Millisecond) // Both loops resubscribed.
-	require.Equal(t, int64(1), numSub(), "the map channel is subscribed by a broker which does not own it")
+	require.Equal(t, int64(1), numSub())
+	require.Zero(t, numSubOf(string(b.messageChannelID(s, channel))), "the map channel is subscribed by a broker which does not own it")
 
 	drainSink(sink)
 	_, err = mb.Publish(context.Background(), channel, "k", MapPublishOptions{Data: []byte(`{"once":true}`)})
@@ -1064,14 +1064,14 @@ func TestRedisMapBrokerWrappedResubscribes(t *testing.T) {
 	})
 	require.Equal(t, MapPhaseLive, result.Phase)
 
-	redisChannel := string(b.messageChannelID(s, channel))
-	numSub := func() int64 {
+	numSubOf := func(redisChannel string) int64 {
 		res, err := probeTestRedisDo(t, "127.0.0.1:6379", "PUBSUB", "NUMSUB", redisChannel).ToArray()
 		require.NoError(t, err)
 		n, err := res[1].AsInt64()
 		require.NoError(t, err)
 		return n
 	}
+	numSub := func() int64 { return numSubOf(mb.messageChannelID(s, channel)) }
 	require.Eventually(t, func() bool { return numSub() == 1 }, 5*time.Second, 20*time.Millisecond)
 
 	require.NoError(t, probeTestRedisDo(t, "127.0.0.1:6379", "CLIENT", "KILL", "TYPE", "pubsub").Error())

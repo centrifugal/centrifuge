@@ -707,6 +707,11 @@ func newMemoryMapBrokerWithHandler(t *testing.T, options func(string) MapChannel
 	return broker
 }
 
+// randomChannel generates a unique channel name for testing to avoid cross-test pollution.
+func randomChannel(prefix string) string {
+	return fmt.Sprintf("%s_%d_%d", prefix, time.Now().UnixNano(), rand.Intn(100000))
+}
+
 func fixedMapOptions(opts MapChannelOptions) func(string) MapChannelOptions {
 	return func(string) MapChannelOptions { return opts }
 }

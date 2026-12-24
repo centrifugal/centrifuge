@@ -67,10 +67,10 @@ const (
 	redisControlChannelSuffix = ".control"
 	// redisNodeChannelPrefix is a suffix for node channel.
 	redisNodeChannelPrefix = ".node."
-	// redisClientChannelPrefix is a prefix before channel name for client messages.
-	redisClientChannelPrefix = ".client."
+	// redisMessageChannelPrefix is a prefix before channel name in PUB/SUB.
+	redisMessageChannelPrefix = ".stream.pubsub."
 	// redisPubSubShardChannelSuffix is a suffix in channel name which we use to establish a sharded PUB/SUB connection.
-	redisPubSubShardChannelSuffix = ".shard"
+	redisPubSubShardChannelSuffix = ".stream.shard"
 )
 
 var _ Broker = (*RedisBroker)(nil)
@@ -393,7 +393,7 @@ func NewRedisBroker(n *Node, config RedisBrokerConfig) (*RedisBroker, error) {
 		}
 	}
 	b.shardChannel = config.Prefix + redisPubSubShardChannelSuffix
-	b.messagePrefix = config.Prefix + redisClientChannelPrefix
+	b.messagePrefix = config.Prefix + redisMessageChannelPrefix
 	b.nodeChannel = string(b.nodeChannelID(n.ID()))
 	b.controlChannel = config.Prefix + redisControlChannelSuffix
 
@@ -1486,164 +1486,42 @@ func idempotentRouteKey(resultKey channelID) string {
 	return string(resultKey) + ".route"
 }
 
-func (b *RedisBroker) resultCacheKey(s *RedisShard, ch string, idempotencyKey string) channelID {
+// channelKey returns a key of the channel: prefix, type (".stream", or ".list" with
+// UseLists), kind, channel, suffix. No kind may be a prefix of another one, or channels
+// could share a key: ".stream." + "meta.room" was ".stream.meta." + "room".
+//
+// The channel is in a hash tag in Redis Cluster, with sharded PUB/SUB its partition is.
+func (b *RedisBroker) channelKey(s *RedisShard, kind string, ch string, suffix string) channelID {
+	keyType := ".stream"
+	if b.config.UseLists {
+		keyType = ".list"
+	}
 	if !s.isCluster {
-		// Fast path: prefix + ".result." + ch + "." + idempotencyKey
-		var builder strings.Builder
-		builder.Grow(len(b.config.Prefix) + 9 + len(ch) + 1 + len(idempotencyKey))
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".result.")
-		builder.WriteString(ch)
-		builder.WriteByte('.')
-		builder.WriteString(idempotencyKey)
-		return channelID(builder.String())
+		return channelID(b.config.Prefix + keyType + kind + ch + suffix)
 	}
-
-	var builder strings.Builder
-
 	if b.config.NumShardedPubSubPartitions > 0 {
-		// Sharded cluster: prefix + ".result." + "{" + idx + "}." + ch + "." + idempotencyKey
-		idx := consistentIndex(ch, b.config.NumShardedPubSubPartitions)
-		idxStr := b.pubSubPartitionHashTag(idx)
-		capacity := len(b.config.Prefix) + 9 + 1 + len(idxStr) + 2 + len(ch) + 1 + len(idempotencyKey)
-		builder.Grow(capacity)
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".result.{")
-		builder.WriteString(idxStr)
-		builder.WriteString("}.")
-		builder.WriteString(ch)
-		builder.WriteByte('.')
-		builder.WriteString(idempotencyKey)
-	} else {
-		// Non-sharded cluster: prefix + ".result." + "{" + ch + "}" + "." + idempotencyKey
-		capacity := len(b.config.Prefix) + 9 + 1 + len(ch) + 2 + len(idempotencyKey)
-		builder.Grow(capacity)
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".result.{")
-		builder.WriteString(ch)
-		builder.WriteString("}.")
-		builder.WriteString(idempotencyKey)
+		tag := b.pubSubPartitionHashTag(consistentIndex(ch, b.config.NumShardedPubSubPartitions))
+		return channelID(b.config.Prefix + keyType + kind + "{" + tag + "}." + ch + suffix)
 	}
+	return channelID(b.config.Prefix + keyType + kind + "{" + ch + "}" + suffix)
+}
 
-	return channelID(builder.String())
+func (b *RedisBroker) resultCacheKey(s *RedisShard, ch string, idempotencyKey string) channelID {
+	// With the length of the channel, as both the channel and the idempotency key may
+	// contain any separator.
+	return b.channelKey(s, ".idempotency."+strconv.Itoa(len(ch))+".", ch, "."+idempotencyKey)
 }
 
 func (b *RedisBroker) historyListKey(s *RedisShard, ch string) channelID {
-	if !s.isCluster {
-		// Fast path: prefix + ".list." + ch
-		var builder strings.Builder
-		builder.Grow(len(b.config.Prefix) + 6 + len(ch))
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".list.")
-		builder.WriteString(ch)
-		return channelID(builder.String())
-	}
-
-	var builder strings.Builder
-
-	if b.config.NumShardedPubSubPartitions > 0 {
-		// Sharded cluster: prefix + ".list." + "{" + idx + "}." + ch
-		idx := consistentIndex(ch, b.config.NumShardedPubSubPartitions)
-		idxStr := b.pubSubPartitionHashTag(idx)
-		capacity := len(b.config.Prefix) + 6 + 1 + len(idxStr) + 2 + len(ch)
-		builder.Grow(capacity)
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".list.{")
-		builder.WriteString(idxStr)
-		builder.WriteString("}.")
-		builder.WriteString(ch)
-	} else {
-		// Non-sharded cluster: prefix + ".list." + "{" + ch + "}"
-		capacity := len(b.config.Prefix) + 6 + 1 + len(ch) + 1
-		builder.Grow(capacity)
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".list.{")
-		builder.WriteString(ch)
-		builder.WriteByte('}')
-	}
-
-	return channelID(builder.String())
+	return b.channelKey(s, ".data.", ch, "")
 }
 
 func (b *RedisBroker) historyStreamKey(s *RedisShard, ch string) channelID {
-	if !s.isCluster {
-		// Fast path: prefix + ".stream." + ch
-		var builder strings.Builder
-		builder.Grow(len(b.config.Prefix) + 8 + len(ch))
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".stream.")
-		builder.WriteString(ch)
-		return channelID(builder.String())
-	}
-
-	var builder strings.Builder
-
-	if b.config.NumShardedPubSubPartitions > 0 {
-		// Sharded cluster: prefix + ".stream." + "{" + idx + "}." + ch
-		idx := consistentIndex(ch, b.config.NumShardedPubSubPartitions)
-		idxStr := b.pubSubPartitionHashTag(idx)
-		capacity := len(b.config.Prefix) + 8 + 1 + len(idxStr) + 2 + len(ch)
-		builder.Grow(capacity)
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".stream.{")
-		builder.WriteString(idxStr)
-		builder.WriteString("}.")
-		builder.WriteString(ch)
-	} else {
-		// Non-sharded cluster: prefix + ".stream." + "{" + ch + "}"
-		capacity := len(b.config.Prefix) + 8 + 1 + len(ch) + 1
-		builder.Grow(capacity)
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(".stream.{")
-		builder.WriteString(ch)
-		builder.WriteByte('}')
-	}
-
-	return channelID(builder.String())
+	return b.channelKey(s, ".data.", ch, "")
 }
 
 func (b *RedisBroker) historyMetaKey(s *RedisShard, ch string) channelID {
-	infix := ".stream.meta."
-	if b.config.UseLists {
-		infix = ".list.meta."
-	}
-
-	if !s.isCluster {
-		// Fast path: prefix + infix + ch
-		var builder strings.Builder
-		builder.Grow(len(b.config.Prefix) + len(infix) + len(ch))
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(infix)
-		builder.WriteString(ch)
-		return channelID(builder.String())
-	}
-
-	var builder strings.Builder
-
-	if b.config.NumShardedPubSubPartitions > 0 {
-		// Sharded cluster: prefix + infix + "{" + idx + "}." + ch
-		idx := consistentIndex(ch, b.config.NumShardedPubSubPartitions)
-		idxStr := b.pubSubPartitionHashTag(idx)
-		capacity := len(b.config.Prefix) + len(infix) + 1 + len(idxStr) + 2 + len(ch)
-		builder.Grow(capacity)
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(infix)
-		builder.WriteByte('{')
-		builder.WriteString(idxStr)
-		builder.WriteString("}.")
-		builder.WriteString(ch)
-	} else {
-		// Non-sharded cluster: prefix + infix + "{" + ch + "}"
-		capacity := len(b.config.Prefix) + len(infix) + 1 + len(ch) + 1
-		builder.Grow(capacity)
-		builder.WriteString(b.config.Prefix)
-		builder.WriteString(infix)
-		builder.WriteByte('{')
-		builder.WriteString(ch)
-		builder.WriteByte('}')
-	}
-
-	return channelID(builder.String())
+	return b.channelKey(s, ".meta.", ch, "")
 }
 
 func (b *RedisBroker) extractChannel(isCluster bool, chID channelID) string {

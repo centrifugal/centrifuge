@@ -5,6 +5,7 @@ package centrifuge
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -308,17 +309,52 @@ func TestRedisMapBroker_BecomesPersistent(t *testing.T) {
 	})
 }
 
-// The keys of a channel are not those of the state of another one.
-func TestRedisMapBroker_RemovedAndTagsKeys(t *testing.T) {
+// Channels don't share keys, whatever their names are.
+func TestRedisMapBroker_KeysOfChannelsDiffer(t *testing.T) {
+	broker := &RedisMapBroker{conf: RedisMapBrokerConfig{Prefix: "p", NumShardedPubSubPartitions: 1}}
+	for _, cluster := range []bool{false, true} {
+		shard := &RedisShard{isCluster: cluster}
+		keys := func(ch string) []string {
+			return []string{
+				broker.streamKey(shard, ch), broker.metaKey(shard, ch), broker.stateHashKey(shard, ch),
+				broker.stateOrderKey(shard, ch), broker.stateExpireKey(shard, ch), broker.stateMetaKey(shard, ch),
+				broker.removedKey(shard, ch), broker.removedOrderKey(shard, ch), broker.tagsKey(shard, ch),
+			}
+		}
+		// No key but for its channel is the beginning of another one, so nothing
+		// a channel starts with makes them equal.
+		infixes := keys("")
+		infixes = append(infixes, broker.buildKey(shard, "", ".map.nil."), broker.buildKey(shard, "", ".map.idempotency."))
+		for i, a := range infixes {
+			for j, b := range infixes {
+				require.False(t, i != j && strings.HasPrefix(b, a), "%s %s", a, b)
+			}
+		}
+		require.NotEqual(t, broker.resultCacheKey(shard, "a.b", "c"), broker.resultCacheKey(shard, "a", "b.c"))
+		require.NotEqual(t, broker.resultCacheKey(shard, "a:b", "c"), broker.resultCacheKey(shard, "a", "b:c"))
+	}
+}
+
+// Channels with names which shared keys before.
+func TestRedisMapBroker_ChannelsWithSimilarNames(t *testing.T) {
 	runMapBrokerTest(t, func(t *testing.T, mb redisMapBrokerFactory) {
+		ctx := context.Background()
 		node, _ := New(Config{Map: MapConfig{GetMapChannelOptions: shortMapOptions}})
 		broker := mb.make(t, node)
-		shard := broker.shards[0].shard
-		for _, prefix := range []string{"removed:", "removed_order:", "tags:"} {
-			state := broker.stateHashKey(shard, prefix+"room")
-			require.NotContains(t, []string{
-				broker.removedKey(shard, "room"), broker.removedOrderKey(shard, "room"), broker.tagsKey(shard, "room"),
-			}, state)
+		room := randomChannel("room")
+		channels := []string{room, "order:" + room, "expire:" + room, "meta:" + room, "tags:" + room, "removed:" + room, "removed_order:" + room}
+		for range 2 {
+			for _, ch := range channels {
+				_, err := broker.Publish(ctx, ch, "k", MapPublishOptions{Data: []byte(`"` + ch + `"`)})
+				require.NoError(t, err, ch)
+			}
+		}
+		for _, ch := range channels {
+			res, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: -1})
+			require.NoError(t, err, ch)
+			require.Len(t, res.Publications, 1, ch)
+			require.Equal(t, `"`+ch+`"`, string(res.Publications[0].Data))
+			require.Equal(t, uint64(2), res.Position.Offset)
 		}
 	})
 }
