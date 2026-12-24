@@ -460,6 +460,19 @@ func (h *mapHub) freeEphemeral(ch string) {
 	}
 }
 
+// anyKeyExpireAt returns when one of the keys with a TTL expires, 0 without such keys.
+func (c *mapChannel) anyKeyExpireAt() int64 {
+	if c == nil {
+		return 0
+	}
+	for _, entry := range c.state {
+		if entry.ExpireAt > 0 {
+			return entry.ExpireAt
+		}
+	}
+	return 0
+}
+
 // keyVersion returns the version of the key, or the one it was removed with.
 func (c *mapChannel) keyVersion(key string) (uint64, string) {
 	if entry, ok := c.state[key]; ok {
@@ -621,6 +634,13 @@ func (h *mapHub) removeChannels() {
 				continue
 			}
 			if exp <= expireAt {
+				if keyExpireAt := h.channels[ch].anyKeyExpireAt(); keyExpireAt > 0 {
+					// The removals of the keys are not published yet, see expireKeys.
+					removeAt := max(keyExpireAt, time.Now().UnixMilli()) + 1000
+					h.removes[ch] = removeAt
+					heap.Push(&h.removeQueue, &priority.Item{Value: ch, Priority: removeAt})
+					continue
+				}
 				delete(h.removes, ch)
 				delete(h.channels, ch)
 			} else {

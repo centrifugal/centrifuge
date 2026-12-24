@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -807,6 +808,35 @@ func TestMemoryMapBroker_LastKeyExpires(t *testing.T) {
 	testMapBrokerLastKeyExpires(t, newMemoryMapBrokerWithHandler)
 }
 
+// The same without position checks, which prolong the meta. The channels go after
+// their last key.
+func TestMemoryMapBroker_LastKeyExpiresWithoutReads(t *testing.T) {
+	const numChannels = 12
+	var removed atomic.Int32
+	broker := newMemoryMapBrokerWithHandler(t, fixedMapOptions(MapChannelOptions{
+		Mode: MapModeRecoverable, KeyTTL: 2 * time.Second, StreamTTL: 2 * time.Second, MetaTTL: 2 * time.Second,
+	}), &testBrokerEventHandler{
+		HandlePublicationFunc: func(_ string, pub *Publication, _ StreamPosition, _ bool, _ *Publication) error {
+			if pub.Removed {
+				removed.Add(1)
+			}
+			return nil
+		},
+	}).(*MemoryMapBroker)
+	for i := range numChannels {
+		_, err := broker.Publish(context.Background(), "ch"+strconv.Itoa(i), "k", MapPublishOptions{Data: []byte(`1`)})
+		require.NoError(t, err)
+		time.Sleep(70 * time.Millisecond) // Different moments between the checks, once a second.
+	}
+	require.Eventually(t, func() bool {
+		broker.mapHub.RLock()
+		defer broker.mapHub.RUnlock()
+		return len(broker.mapHub.channels) == 0 && len(broker.mapHub.removes) == 0
+	}, 15*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return removed.Load() == numChannels }, time.Second, 10*time.Millisecond,
+		"every removal is published")
+}
+
 // A map which becomes persistent keeps what is published to it from then on.
 // Before that it has a state, or was only read.
 func testMapBrokerBecomesPersistent(t *testing.T, newBroker newMapBrokerFunc, state bool) {
@@ -843,6 +873,24 @@ func testMapBrokerBecomesPersistent(t *testing.T, newBroker newMapBrokerFunc, st
 func TestMemoryMapBroker_BecomesPersistent(t *testing.T) {
 	testMapBrokerBecomesPersistent(t, newMemoryMapBrokerWithHandler, true)
 	testMapBrokerBecomesPersistent(t, newMemoryMapBrokerWithHandler, false)
+}
+
+// The first change after the switch to persistent is a removal: the meta TTL set
+// before it is dropped too.
+func TestMemoryMapBroker_BecomesPersistentByRemoval(t *testing.T) {
+	ctx := context.Background()
+	opts := MapChannelOptions{Mode: MapModeRecoverable, KeyTTL: time.Minute}
+	broker := newMemoryMapBrokerWithHandler(t, func(string) MapChannelOptions { return opts }, &testBrokerEventHandler{}).(*MemoryMapBroker)
+	_, err := broker.Publish(ctx, "ch", "k", MapPublishOptions{Data: []byte(`1`)})
+	require.NoError(t, err)
+	_, ok := mapRemoveIn(broker, "ch")
+	require.True(t, ok)
+	opts = MapChannelOptions{Mode: MapModePersistent}
+	res, err := broker.Remove(ctx, "ch", "k", MapRemoveOptions{})
+	require.NoError(t, err)
+	require.False(t, res.Suppressed)
+	_, ok = mapRemoveIn(broker, "ch")
+	require.False(t, ok)
 }
 
 // An ephemeral channel has no meta TTL, it goes with its last key.
