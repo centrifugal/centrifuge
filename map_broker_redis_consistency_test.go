@@ -322,3 +322,54 @@ func TestRedisMapBroker_RemovedAndTagsKeys(t *testing.T) {
 		}
 	})
 }
+
+// A map becomes persistent while a node with the previous options still works with it:
+// the TTL it sets is dropped by the next publication.
+func TestRedisMapBroker_BecomesPersistentNodeByNode(t *testing.T) {
+	ctx := context.Background()
+	for name, op := range map[string]func(b *RedisMapBroker, ch string) error{
+		"position_check": func(b *RedisMapBroker, ch string) error {
+			_, err := b.ReadStream(ctx, ch, MapReadStreamOptions{})
+			return err
+		},
+		"remove": func(b *RedisMapBroker, ch string) error {
+			_, err := b.Remove(ctx, ch, "first", MapRemoveOptions{})
+			return err
+		},
+		"publish": func(b *RedisMapBroker, ch string) error {
+			_, err := b.Publish(ctx, ch, "first", MapPublishOptions{Data: []byte(`2`)})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runMapBrokerTest(t, func(t *testing.T, mb redisMapBrokerFactory) {
+				newNode := func(opts MapChannelOptions) *Node {
+					node, err := New(Config{Map: MapConfig{GetMapChannelOptions: fixedMapOptions(opts)}})
+					require.NoError(t, err)
+					return node
+				}
+				previous := mb.makeCustom(t, newNode(MapChannelOptions{
+					Mode: MapModeRecoverable, KeyTTL: time.Minute, StreamTTL: time.Minute, MetaTTL: time.Minute,
+				}), nil, nil)
+				broker := mb.makeCustom(t, newNode(MapChannelOptions{Mode: MapModePersistent}), nil, func(c *RedisMapBrokerConfig) {
+					c.Prefix = previous.conf.Prefix
+				})
+				ch := randomChannel("node_by_node")
+				publish := func(b *RedisMapBroker, key string) {
+					_, err := b.Publish(ctx, ch, key, MapPublishOptions{Data: []byte(`1`)})
+					require.NoError(t, err)
+				}
+				publish(previous, "first")
+				publish(broker, "second")
+				require.NoError(t, op(previous, ch))
+				publish(broker, "third")
+				s := broker.getShard(ch).shard
+				for _, key := range []string{broker.metaKey(s, ch), broker.stateMetaKey(s, ch), broker.stateHashKey(s, ch)} {
+					ttl, err := s.client.Do(ctx, s.client.B().Pttl().Key(key).Build()).AsInt64()
+					require.NoError(t, err)
+					require.Equal(t, int64(-1), ttl, key)
+				}
+			})
+		})
+	}
+}
