@@ -2076,7 +2076,8 @@ func (e *RedisMapBroker) ReadStream(ctx context.Context, ch string, opts MapRead
 	var offset string
 	if opts.Filter.Since != nil {
 		if opts.Filter.Reverse {
-			if opts.Filter.Since.Offset == 0 {
+			if opts.Filter.Since.Offset <= 1 {
+				// Nothing is before the first offset, and the script reads 0 as the top.
 				includePubs = false
 			} else {
 				offset = strconv.FormatUint(opts.Filter.Since.Offset-1, 10)
