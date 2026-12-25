@@ -989,6 +989,12 @@ func (b *RedisBroker) publish(ctx context.Context, s *shardWrapper, ch string, d
 		if err := resp.Error(); err != nil && !rueidis.IsRedisNil(err) {
 			return PublishResult{}, err
 		}
+		if resultExpire != "" {
+			// Only a remembered result is an array.
+			if _, err := resp.ToArray(); err == nil {
+				return PublishResult{Suppressed: true, SuppressReason: SuppressReasonIdempotency}, nil
+			}
+		}
 		return PublishResult{}, nil
 	}
 
@@ -1050,8 +1056,9 @@ func (b *RedisBroker) publish(ctx context.Context, s *shardWrapper, ch string, d
 	if len(replies) < 2 {
 		return PublishResult{}, errors.New("wrong Redis reply")
 	}
+	// The result of a publication without history has no offset.
 	offset, err := replies[0].AsInt64()
-	if err != nil {
+	if err != nil && !rueidis.IsRedisNil(err) {
 		return PublishResult{}, errors.New("wrong Redis reply offset")
 	}
 	epoch, err := replies[1].ToString()
