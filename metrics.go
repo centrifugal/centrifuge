@@ -1366,11 +1366,11 @@ func (m *metrics) publicationWriteLagEnabled() bool {
 	return m.publicationWriteLagHistogram != nil
 }
 
-// observePublicationWriteLag observes the time from pubTimeMilli (Publication.Time)
-// to nowMilli, when the publication was written to the transport of client c.
-// Clocks of nodes may differ: negative lag is observed as zero.
-func (m *metrics) observePublicationWriteLag(transport string, ch string, pubTimeMilli int64, nowMilli int64, c *Client) {
-	lagMilli := max(nowMilli-pubTimeMilli, 0)
+// observePublicationWriteLag observes lagMilli, the time from Publication.Time to
+// when the publication was written to the transport of client c. Clocks of nodes
+// may differ: negative lag is observed as zero.
+func (m *metrics) observePublicationWriteLag(transport string, ch string, lagMilli int64, c *Client) {
+	lagMilli = max(lagMilli, 0)
 	// Use the client label combination cached at connect time, like transport
 	// messages sent, so the hot path does not allocate.
 	var clientLabelValues []string
