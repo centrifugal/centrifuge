@@ -54,9 +54,12 @@ func (s *Stream) Add(v any, size int, version uint64, versionEpoch string) (uint
 		s.list.Remove(el)
 		delete(s.index, item.Offset)
 	}
-	s.version = AppVersion{
-		Version: version,
-		Epoch:   versionEpoch,
+	// An item without a version keeps the last version, so older ones are still skipped after it.
+	if version > 0 {
+		s.version = AppVersion{
+			Version: version,
+			Epoch:   versionEpoch,
+		}
 	}
 	return s.top, nil
 }

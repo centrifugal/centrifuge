@@ -334,6 +334,41 @@ func TestMemoryBrokerPublishSkipOldVersion(t *testing.T) {
 	require.Equal(t, 2, numPubs)
 }
 
+func TestMemoryBrokerPublishWithoutVersionKeepsVersion(t *testing.T) {
+	t.Parallel()
+	e := testMemoryBroker()
+	defer func() { _ = e.node.Shutdown(context.Background()) }()
+
+	channel := uuid.NewString()
+	publish := func(data string, version uint64, versionEpoch string) PublishResult {
+		res, err := e.Publish(context.Background(), channel, []byte(data), PublishOptions{
+			HistorySize:  10,
+			HistoryTTL:   time.Minute,
+			Version:      version,
+			VersionEpoch: versionEpoch,
+		})
+		require.NoError(t, err)
+		return res
+	}
+
+	require.False(t, publish("v2", 2, "xyz").Suppressed)
+	require.False(t, publish("no version", 0, "").Suppressed)
+
+	res := publish("v1", 1, "xyz")
+	require.True(t, res.Suppressed, "version 1 is published after version 2 and a publication without a version")
+	require.Equal(t, SuppressReasonVersion, res.SuppressReason)
+	require.False(t, publish("v3", 3, "xyz").Suppressed)
+	require.True(t, publish("v3 again", 3, "xyz").Suppressed)
+
+	pubs, _, err := e.History(context.Background(), channel, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
+	require.NoError(t, err)
+	var data []string
+	for _, pub := range pubs {
+		data = append(data, string(pub.Data))
+	}
+	require.Equal(t, []string{"v2", "no version", "v3"}, data)
+}
+
 func TestMemoryBrokerSubscribeUnsubscribe(t *testing.T) {
 	t.Parallel()
 	e := testMemoryBroker()
