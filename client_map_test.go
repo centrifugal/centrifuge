@@ -3107,6 +3107,20 @@ func TestMapSubscribe_CatchUpTimeout_PhaseTransition(t *testing.T) {
 	require.ErrorIs(t, err, DisconnectSlow)
 }
 
+// expireMapLoad makes a map load past a catch-up timeout of an hour. With a short
+// timeout instead, the timer which ends an abandoned streamless load would race
+// with the test.
+func expireMapLoad(t *testing.T, client *Client, channel string) {
+	t.Helper()
+	client.mu.Lock()
+	state, ok := client.mapSubscribing[channel]
+	if ok {
+		state.startedAt = time.Now().Add(-2 * time.Hour).UnixNano()
+	}
+	client.mu.Unlock()
+	require.True(t, ok)
+}
+
 func TestMapSubscribe_CatchUpTimeout_Sweep(t *testing.T) {
 	t.Parallel()
 	node, broker := newTestNodeWithMapBroker(t)
@@ -3115,7 +3129,7 @@ func TestMapSubscribe_CatchUpTimeout_Sweep(t *testing.T) {
 			Mode:                    MapModeEphemeral,
 			KeyTTL:                  60 * time.Second,
 			MinPageSize:             1,
-			SubscribeCatchUpTimeout: time.Nanosecond,
+			SubscribeCatchUpTimeout: time.Hour,
 		}
 	}
 
@@ -3157,11 +3171,8 @@ func TestMapSubscribe_CatchUpTimeout_Sweep(t *testing.T) {
 	})
 	require.NotEmpty(t, result.Cursor)
 
-	// Verify ch_a is in mapSubscribing.
-	client.mu.RLock()
-	_, hasA := client.mapSubscribing["ch_a"]
-	client.mu.RUnlock()
-	require.True(t, hasA)
+	// ch_a is in mapSubscribing.
+	expireMapLoad(t, client, "ch_a")
 
 	// Now start a fresh subscription on ch_b — this triggers sweep that should
 	// clean up expired ch_a state (but ch_b itself proceeds normally).
@@ -3175,7 +3186,7 @@ func TestMapSubscribe_CatchUpTimeout_Sweep(t *testing.T) {
 
 	// ch_a should have been swept.
 	client.mu.RLock()
-	_, hasA = client.mapSubscribing["ch_a"]
+	_, hasA := client.mapSubscribing["ch_a"]
 	client.mu.RUnlock()
 	require.False(t, hasA, "expired ch_a catch-up should be swept")
 }
@@ -3286,7 +3297,7 @@ func TestMapSubscribe_CatchUpTimeout_SweptForgotten(t *testing.T) {
 			Mode:                    MapModeEphemeral,
 			KeyTTL:                  60 * time.Second,
 			MinPageSize:             1,
-			SubscribeCatchUpTimeout: time.Nanosecond,
+			SubscribeCatchUpTimeout: time.Hour,
 		}
 	}
 	ctx := context.Background()
@@ -3311,6 +3322,8 @@ func TestMapSubscribe_CatchUpTimeout_SweptForgotten(t *testing.T) {
 			Limit:   1,
 		})
 		require.NotEmpty(t, result.Cursor)
+		// The next subscribe sweeps it.
+		expireMapLoad(t, client, ch)
 	}
 	client.mu.Lock()
 	_, sweptA := client.tracking.mapSubscribeSwept["ch_a"]

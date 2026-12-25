@@ -188,7 +188,7 @@ func TestObservePublicationWriteLagNegative(t *testing.T) {
 	})
 	require.NoError(t, err)
 	// The publishing node's clock is ahead.
-	m.observePublicationWriteLag(transportWebsocket, "ch", 2000, 1000, nil)
+	m.observePublicationWriteLag(transportWebsocket, "ch", -1000, nil)
 	obs, err := m.publicationWriteLagHistogram.GetMetricWithLabelValues(transportWebsocket, "")
 	require.NoError(t, err)
 	var out dto.Metric

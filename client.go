@@ -796,12 +796,15 @@ func (c *Client) writeEncodedPushData(data []byte, ch string, key string, frameT
 // publication time (Publication.Time), used to observe the publication write lag
 // once the push is written to the transport.
 func (c *Client) writeEncodedPublicationData(data []byte, ch string, key string, pubTime int64, batchConfig ChannelBatchConfig) error {
-	return c.writeQueueItem(queue.Item{
+	item := queue.Item{
 		Data:      data,
 		Key:       key,
 		FrameType: protocol.FrameTypePushPublication,
-		PubTime:   pubTime,
-	}, ch, batchConfig)
+	}
+	if pubTime > 0 && c.node.metrics.publicationWriteLagEnabled() {
+		item.PubTime = uint32(pubTime)
+	}
+	return c.writeQueueItem(item, ch, batchConfig)
 }
 
 func (c *Client) writeQueueItem(item queue.Item, ch string, batchConfig ChannelBatchConfig) error {
@@ -4480,8 +4483,8 @@ func (c *Client) startWriter(batchDelay time.Duration, maxMessagesInFrame int, q
 				writeMu.Lock()
 				defer writeMu.Unlock()
 				err := c.transport.Write(item.Data)
-				if err == nil && item.PubTime > 0 && c.node.metrics.publicationWriteLagEnabled() {
-					c.node.metrics.observePublicationWriteLag(c.transport.Name(), item.Channel, item.PubTime, time.Now().UnixMilli(), c)
+				if err == nil && item.PubTime != 0 {
+					c.node.metrics.observePublicationWriteLag(c.transport.Name(), item.Channel, item.PubTimeLag(time.Now().UnixMilli()), c)
 				}
 				if err != nil {
 					if c.node.logger.enabled(LogLevelTrace) {
@@ -4594,13 +4597,13 @@ func (c *Client) startWriter(batchDelay time.Duration, maxMessagesInFrame int, q
 func (c *Client) observePublicationWriteLag(transportName string, items []queue.Item) {
 	var nowMilli int64
 	for i := range items {
-		if items[i].PubTime <= 0 {
+		if items[i].PubTime == 0 {
 			continue
 		}
 		if nowMilli == 0 {
 			nowMilli = time.Now().UnixMilli()
 		}
-		c.node.metrics.observePublicationWriteLag(transportName, items[i].Channel, items[i].PubTime, nowMilli, c)
+		c.node.metrics.observePublicationWriteLag(transportName, items[i].Channel, items[i].PubTimeLag(nowMilli), c)
 	}
 }
 
