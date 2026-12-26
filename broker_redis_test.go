@@ -443,6 +443,14 @@ func TestRedisBrokerPublishIdempotent(t *testing.T) {
 			require.Equal(t, res1.StreamPosition, res2.StreamPosition)
 			require.True(t, res2.Suppressed)
 			require.Equal(t, SuppressReasonIdempotency, res2.SuppressReason)
+
+			// Repeated without history, it still returns the remembered position.
+			res3, err := b.Publish(context.Background(), "channel", rawData, PublishOptions{
+				IdempotencyKey: "publish_with_history",
+			})
+			require.NoError(t, err)
+			require.NotZero(t, res3.StreamPosition)
+			require.Equal(t, res2, res3)
 		})
 	}
 }
