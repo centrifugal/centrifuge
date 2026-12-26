@@ -990,9 +990,18 @@ func (b *RedisBroker) publish(ctx context.Context, s *shardWrapper, ch string, d
 			return PublishResult{}, err
 		}
 		if resultExpire != "" {
-			// Only a remembered result is an array.
-			if _, err := resp.ToArray(); err == nil {
-				return PublishResult{Suppressed: true, SuppressReason: SuppressReasonIdempotency}, nil
+			// Only a remembered result is an array. Checked without ToArray, which
+			// allocates an error for the reply of every new publication.
+			if msg, err := resp.ToMessage(); err == nil && msg.IsArray() {
+				replies, err := msg.ToArray()
+				if err != nil {
+					return PublishResult{}, err
+				}
+				sp, err := parsePublishPosition(replies)
+				if err != nil {
+					return PublishResult{}, err
+				}
+				return PublishResult{StreamPosition: sp, Suppressed: true, SuppressReason: SuppressReasonIdempotency}, nil
 			}
 		}
 		return PublishResult{}, nil
@@ -1053,20 +1062,12 @@ func (b *RedisBroker) publish(ctx context.Context, s *shardWrapper, ch string, d
 	if err != nil {
 		return PublishResult{}, err
 	}
-	if len(replies) < 2 {
-		return PublishResult{}, errors.New("wrong Redis reply")
-	}
-	// The result of a publication without history has no offset.
-	offset, err := replies[0].AsInt64()
-	if err != nil && !rueidis.IsRedisNil(err) {
-		return PublishResult{}, errors.New("wrong Redis reply offset")
-	}
-	epoch, err := replies[1].ToString()
+	sp, err := parsePublishPosition(replies)
 	if err != nil {
-		return PublishResult{}, errors.New("wrong Redis reply epoch")
+		return PublishResult{}, err
 	}
-	epoch = b.lin(s.shard).epochExt("stream", b.config.Name, string(historyMetaKey), epoch)
-	result := PublishResult{StreamPosition: StreamPosition{Offset: uint64(offset), Epoch: epoch}}
+	sp.Epoch = b.lin(s.shard).epochExt("stream", b.config.Name, string(historyMetaKey), sp.Epoch)
+	result := PublishResult{StreamPosition: sp}
 	if len(replies) >= 3 {
 		fromCacheStr, err := replies[2].ToString()
 		if err != nil {
@@ -1089,6 +1090,23 @@ func (b *RedisBroker) publish(ctx context.Context, s *shardWrapper, ch string, d
 	}
 
 	return result, nil
+}
+
+// parsePublishPosition reads the offset and epoch a publish script replies with.
+func parsePublishPosition(replies []rueidis.RedisMessage) (StreamPosition, error) {
+	if len(replies) < 2 {
+		return StreamPosition{}, errors.New("wrong Redis reply")
+	}
+	// The remembered result of a publication without history has no offset.
+	offset, err := replies[0].AsInt64()
+	if err != nil && !rueidis.IsRedisNil(err) {
+		return StreamPosition{}, errors.New("wrong Redis reply offset")
+	}
+	epoch, err := replies[1].ToString()
+	if err != nil {
+		return StreamPosition{}, errors.New("wrong Redis reply epoch")
+	}
+	return StreamPosition{Offset: uint64(offset), Epoch: epoch}, nil
 }
 
 // Subscribe - see Broker.Subscribe.

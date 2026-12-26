@@ -269,6 +269,13 @@ func TestMemoryBrokerPublishIdempotentWithHistory(t *testing.T) {
 	require.Equal(t, sp1.StreamPosition, sp2.StreamPosition)
 	require.True(t, sp2.Suppressed)
 	require.Equal(t, SuppressReasonIdempotency, sp2.SuppressReason)
+
+	// Repeated without history, it still returns the remembered position.
+	sp3, err := e.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
+		IdempotencyKey: "test",
+	})
+	require.NoError(t, err)
+	require.Equal(t, sp2, sp3)
 	require.Equal(t, 1, numPubs)
 }
 
