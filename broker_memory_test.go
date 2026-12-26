@@ -1049,7 +1049,11 @@ func testBrokerHistoryReverseSince(t *testing.T, broker Broker) {
 		require.NoError(t, err)
 		epoch = res.Epoch
 	}
-	for since, want := range [][]uint64{nil, nil, {1}, {2, 1}} {
+	for since, want := range [][]uint64{
+		nil, nil, {1}, {2, 1}, {3, 2, 1}, {4, 3, 2, 1},
+		// Above the top.
+		{5, 4, 3, 2, 1}, {5, 4, 3, 2, 1}, {5, 4, 3, 2, 1},
+	} {
 		pubs, sp, err := broker.History(ctx, ch, HistoryOptions{
 			Filter: HistoryFilter{Since: &StreamPosition{Offset: uint64(since), Epoch: epoch}, Limit: -1, Reverse: true},
 		})

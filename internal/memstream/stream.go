@@ -97,9 +97,13 @@ func (s *Stream) Clear() {
 
 // Get items since provided position.
 // If seq is zero then elements since current first element in stream will be returned.
+// A reverse read from an offset above the top starts from the top.
 func (s *Stream) Get(offset uint64, useOffset bool, limit int, reverse bool) ([]Item, uint64, error) {
-	if useOffset && offset >= s.top+1 {
-		return nil, s.top, nil
+	if useOffset && offset > s.top {
+		if !reverse {
+			return nil, s.top, nil
+		}
+		useOffset = false
 	}
 
 	var el *list.Element

@@ -555,6 +555,10 @@ func (h *historyShard) getLocked(ch string, opts HistoryOptions) ([]*Publication
 
 	streamOffset := since.Offset + 1
 	if filter.Reverse {
+		if since.Offset == 0 {
+			// Nothing is before the first offset.
+			return nil, streamPosition, nil
+		}
 		streamOffset = since.Offset - 1
 	}
 
