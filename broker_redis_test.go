@@ -1856,6 +1856,22 @@ func TestRedisHistoryIterationReverse(t *testing.T) {
 	}
 }
 
+func TestRedisHistoryReverseSince(t *testing.T) {
+	t.Parallel()
+	for _, tt := range historyRedisTests {
+		t.Run(tt.Name, func(t *testing.T) {
+			if !tt.UseStreams {
+				t.Skip("lists don't support reverse reads")
+			}
+			node := testNode(t)
+			broker := newTestRedisBroker(t, node, tt.UseStreams, tt.UseCluster, tt.Port)
+			defer func() { _ = node.Shutdown(context.Background()) }()
+			defer stopRedisBroker(broker)
+			testBrokerHistoryReverseSince(t, broker)
+		})
+	}
+}
+
 func BenchmarkRedisHistoryIteration(b *testing.B) {
 	for _, tt := range historyBenchRedisTests {
 		b.Run(tt.Name, func(b *testing.B) {

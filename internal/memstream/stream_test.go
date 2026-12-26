@@ -162,6 +162,26 @@ func TestStreamOffsetReverseNonExistingOffset(t *testing.T) {
 	require.Len(t, items, 0)
 }
 
+func TestStreamOffsetAboveTop(t *testing.T) {
+	s := New()
+	items, _, err := s.Get(1, true, -1, true)
+	require.NoError(t, err)
+	require.Empty(t, items)
+	for i := 0; i < 3; i++ {
+		_, err := s.Add([]byte("elem"), 2, 0, "")
+		require.NoError(t, err)
+	}
+	items, _, err = s.Get(10, true, -1, false)
+	require.NoError(t, err)
+	require.Empty(t, items)
+	items, top, err := s.Get(10, true, -1, true)
+	require.NoError(t, err)
+	require.Equal(t, uint64(3), top)
+	require.Len(t, items, 2)
+	require.Equal(t, uint64(3), items[0].Offset)
+	require.Equal(t, uint64(2), items[1].Offset)
+}
+
 func TestStreamTopVersion(t *testing.T) {
 	s := New()
 	require.Equal(t, uint64(0), s.TopVersion())

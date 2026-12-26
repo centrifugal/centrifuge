@@ -247,8 +247,9 @@ const removedVersionTTL = time.Hour
 
 // StreamFilter controls which publications are returned from ReadStream.
 type StreamFilter struct {
-	// Since filters to publications after this position. Only publications
-	// with Offset > Since.Offset are returned. The epoch must match.
+	// Since filters to publications after this position: only publications
+	// with Offset > Since.Offset are returned. With Reverse these are the
+	// publications before it, with Offset < Since.Offset. The epoch must match.
 	Since *StreamPosition
 
 	// Limit controls maximum publications returned:

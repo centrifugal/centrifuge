@@ -1423,6 +1423,11 @@ func (h *mapHub) getStream(ch string, opts MapReadStreamOptions) (MapStreamResul
 
 	streamOffset := since.Offset + 1
 	if filter.Reverse {
+		if since.Offset == 0 {
+			// Nothing is before the first offset.
+			h.RUnlock()
+			return MapStreamResult{Position: streamPosition}, nil
+		}
 		streamOffset = since.Offset - 1
 	}
 

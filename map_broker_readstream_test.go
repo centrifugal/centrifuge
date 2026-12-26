@@ -210,17 +210,6 @@ func testMapBrokerReadStream(t *testing.T, factory mapBrokerFactory) {
 				wantLast:  "data_1",
 			},
 			{
-				name: "since_2_reverse",
-				filter: StreamFilter{
-					Since:   &StreamPosition{Offset: 2, Epoch: epoch},
-					Limit:   -1,
-					Reverse: true,
-				},
-				wantCount: 1,
-				wantFirst: "data_1",
-				wantLast:  "data_1",
-			},
-			{
 				name: "since_0_reverse",
 				filter: StreamFilter{
 					Since:   &StreamPosition{Offset: 0, Epoch: epoch},
@@ -238,6 +227,50 @@ func testMapBrokerReadStream(t *testing.T, factory mapBrokerFactory) {
 				},
 				wantCount: 0,
 			},
+			{
+				name: "since_2_reverse",
+				filter: StreamFilter{
+					Since:   &StreamPosition{Offset: 2, Epoch: epoch},
+					Limit:   -1,
+					Reverse: true,
+				},
+				wantCount: 1,
+				wantFirst: "data_1",
+				wantLast:  "data_1",
+			},
+			{
+				name: "since_next_to_top_reverse",
+				filter: StreamFilter{
+					Since:   &StreamPosition{Offset: 6, Epoch: epoch},
+					Limit:   -1,
+					Reverse: true,
+				},
+				wantCount: 5,
+				wantFirst: "data_5",
+				wantLast:  "data_1",
+			},
+			{
+				name: "since_beyond_top_reverse",
+				filter: StreamFilter{
+					Since:   &StreamPosition{Offset: 10, Epoch: epoch},
+					Limit:   -1,
+					Reverse: true,
+				},
+				wantCount: 5,
+				wantFirst: "data_5",
+				wantLast:  "data_1",
+			},
+			{
+				name: "since_beyond_top_reverse_limit_2",
+				filter: StreamFilter{
+					Since:   &StreamPosition{Offset: 10, Epoch: epoch},
+					Limit:   2,
+					Reverse: true,
+				},
+				wantCount: 2,
+				wantFirst: "data_5",
+				wantLast:  "data_4",
+			},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -254,6 +287,33 @@ func testMapBrokerReadStream(t *testing.T, factory mapBrokerFactory) {
 				}
 			})
 		}
+	})
+
+	t.Run("reverse_pages", func(t *testing.T) {
+		broker := factory(t)
+		ch := fmt.Sprintf("reverse_pages_%d", time.Now().UnixNano())
+		publishN(t, broker, ch, 5, 100)
+
+		// Each page is read since the last offset of the previous one, until a
+		// page is empty.
+		var pages [][]uint64
+		var since *StreamPosition
+		for range 10 {
+			result, err := broker.ReadStream(ctx, ch, MapReadStreamOptions{
+				Filter: StreamFilter{Since: since, Limit: 2, Reverse: true},
+			})
+			require.NoError(t, err)
+			var page []uint64
+			for _, pub := range result.Publications {
+				page = append(page, pub.Offset)
+			}
+			pages = append(pages, page)
+			if len(page) == 0 {
+				break
+			}
+			since = &StreamPosition{Offset: page[len(page)-1], Epoch: result.Position.Epoch}
+		}
+		require.Equal(t, [][]uint64{{5, 4}, {3, 2}, {1}, nil}, pages)
 	})
 
 	t.Run("with_removals", func(t *testing.T) {
