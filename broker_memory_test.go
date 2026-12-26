@@ -1037,6 +1037,39 @@ outer:
 	}
 }
 
+// testBrokerHistoryReverseSince reads from the broker: Node rejects a reverse
+// read since offset 0.
+func testBrokerHistoryReverseSince(t *testing.T, broker Broker) {
+	t.Helper()
+	ctx := context.Background()
+	ch := randString(10)
+	var epoch string
+	for range 5 {
+		res, err := broker.Publish(ctx, ch, []byte("{}"), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
+		require.NoError(t, err)
+		epoch = res.Epoch
+	}
+	for since, want := range [][]uint64{nil, nil, {1}, {2, 1}} {
+		pubs, sp, err := broker.History(ctx, ch, HistoryOptions{
+			Filter: HistoryFilter{Since: &StreamPosition{Offset: uint64(since), Epoch: epoch}, Limit: -1, Reverse: true},
+		})
+		require.NoError(t, err)
+		require.Equal(t, StreamPosition{Offset: 5, Epoch: epoch}, sp)
+		var got []uint64
+		for _, pub := range pubs {
+			got = append(got, pub.Offset)
+		}
+		require.Equal(t, want, got, "since %d", since)
+	}
+}
+
+func TestMemoryBrokerHistoryReverseSince(t *testing.T) {
+	t.Parallel()
+	e := testMemoryBroker()
+	defer func() { _ = e.node.Shutdown(context.Background()) }()
+	testBrokerHistoryReverseSince(t, e)
+}
+
 func TestMemoryBrokerHistoryIteration(t *testing.T) {
 	t.Parallel()
 	e := testMemoryBroker()

@@ -1753,9 +1753,11 @@ func (b *RedisBroker) historyStream(ctx context.Context, s *RedisShard, ch strin
 	var offset uint64
 	if filter.Since != nil {
 		if filter.Reverse {
-			offset = filter.Since.Offset - 1
-			if offset == 0 {
+			if filter.Since.Offset <= 1 {
+				// Nothing is before the first offset.
 				includePubs = "0"
+			} else {
+				offset = filter.Since.Offset - 1
 			}
 		} else {
 			offset = filter.Since.Offset + 1
