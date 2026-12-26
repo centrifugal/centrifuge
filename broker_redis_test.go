@@ -370,8 +370,9 @@ func TestRedisBrokerPublishNoPubSub(t *testing.T) {
 	// which must not be reported as a failure - neither the first time nor
 	// when the result is found remembered.
 	for i := 0; i < 2; i++ {
-		_, err = b.Publish(context.Background(), "channel", []byte(`{}`), PublishOptions{IdempotencyKey: "key"})
+		res, err = b.Publish(context.Background(), "channel", []byte(`{}`), PublishOptions{IdempotencyKey: "key"})
 		require.NoError(t, err, "attempt %d", i)
+		require.Equal(t, i == 1, res.Suppressed, "attempt %d", i)
 	}
 }
 
@@ -385,15 +386,27 @@ func TestRedisBrokerPublishIdempotent(t *testing.T) {
 			defer func() { _ = node.Shutdown(context.Background()) }()
 			defer stopRedisBroker(b)
 
-			_, err := b.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
+			res, err := b.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
 				IdempotencyKey: "publish_no_history",
 			})
 			require.NoError(t, err)
+			require.Equal(t, PublishResult{}, res)
 
-			_, err = b.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
+			res, err = b.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
 				IdempotencyKey: "publish_no_history",
 			})
 			require.NoError(t, err)
+			require.Equal(t, PublishResult{Suppressed: true, SuppressReason: SuppressReasonIdempotency}, res,
+				"a repeated publication without history is not reported as suppressed")
+
+			// The key is remembered for a publication with history too.
+			res, err = b.Publish(context.Background(), "channel", testPublicationData(), PublishOptions{
+				HistorySize:    4,
+				HistoryTTL:     time.Second,
+				IdempotencyKey: "publish_no_history",
+			})
+			require.NoError(t, err)
+			require.Equal(t, PublishResult{Suppressed: true, SuppressReason: SuppressReasonIdempotency}, res)
 
 			rawData := []byte("{}")
 
@@ -3131,6 +3144,9 @@ func TestRedisBrokerIdempotentPublishDuringSlotMigration(t *testing.T) {
 	res, err := b.Publish(context.Background(), "idem", []byte("after"), opts)
 	require.NoError(t, err)
 	require.False(t, res.Suppressed, "the failed publication must not have been remembered")
+	res, err = b.Publish(context.Background(), "idem", []byte("again"), opts)
+	require.NoError(t, err)
+	require.True(t, res.Suppressed)
 	require.Eventually(t, func() bool { return len(received()) > 0 }, 5*time.Second, 10*time.Millisecond)
 	require.Equal(t, []string{"after"}, received())
 }
