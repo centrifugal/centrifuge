@@ -209,6 +209,35 @@ func testMapBrokerReadStream(t *testing.T, factory mapBrokerFactory) {
 				wantFirst: "data_2",
 				wantLast:  "data_1",
 			},
+			{
+				name: "since_2_reverse",
+				filter: StreamFilter{
+					Since:   &StreamPosition{Offset: 2, Epoch: epoch},
+					Limit:   -1,
+					Reverse: true,
+				},
+				wantCount: 1,
+				wantFirst: "data_1",
+				wantLast:  "data_1",
+			},
+			{
+				name: "since_0_reverse",
+				filter: StreamFilter{
+					Since:   &StreamPosition{Offset: 0, Epoch: epoch},
+					Limit:   -1,
+					Reverse: true,
+				},
+				wantCount: 0,
+			},
+			{
+				name: "since_1_reverse",
+				filter: StreamFilter{
+					Since:   &StreamPosition{Offset: 1, Epoch: epoch},
+					Limit:   -1,
+					Reverse: true,
+				},
+				wantCount: 0,
+			},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
