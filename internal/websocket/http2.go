@@ -25,7 +25,13 @@ type http2Stream struct {
 
 	mu     sync.RWMutex // Held for reading while the response writer is used.
 	closed bool
+
+	deadlineMu sync.Mutex // Protects closing, held while the write deadline is set.
+	closing    bool
 }
+
+// closeWriteWait bounds the writes in progress when the stream is closed.
+const closeWriteWait = time.Second
 
 // use calls fn, which uses the response writer, unless the stream is closed.
 func (s *http2Stream) use(fn func() error) error {
@@ -58,10 +64,21 @@ func (s *http2Stream) Flush() error {
 	return s.use(s.rc.Flush)
 }
 
-// Close ends reads, waits for writes in progress - these are bounded by their
-// write deadline - and makes the following ones fail.
+// Close ends reads, waits for writes in progress and makes the following ones
+// fail. It sets a write deadline of its own, which can't be changed after that:
+// a write in progress may have none, as another goroutine clears the deadline
+// after its own write.
 func (s *http2Stream) Close() error {
 	err := s.ReadCloser.Close()
+	_ = s.use(func() error {
+		s.deadlineMu.Lock()
+		defer s.deadlineMu.Unlock()
+		if s.closing {
+			return nil
+		}
+		s.closing = true
+		return s.rc.SetWriteDeadline(time.Now().Add(closeWriteWait))
+	})
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
@@ -95,5 +112,12 @@ func (s *http2Stream) SetReadDeadline(t time.Time) error {
 
 // SetWriteDeadline ...
 func (s *http2Stream) SetWriteDeadline(t time.Time) error {
-	return s.use(func() error { return s.rc.SetWriteDeadline(t) })
+	return s.use(func() error {
+		s.deadlineMu.Lock()
+		defer s.deadlineMu.Unlock()
+		if s.closing {
+			return net.ErrClosed
+		}
+		return s.rc.SetWriteDeadline(t)
+	})
 }

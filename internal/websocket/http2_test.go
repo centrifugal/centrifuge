@@ -93,3 +93,49 @@ func TestHTTP2StreamCloseWaitsForWrite(t *testing.T) {
 	close(w.release)
 	wg.Wait()
 }
+
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// The write deadline of a frame may be cleared by another goroutine which just
+// finished its own write. Close must not wait for such a frame until a client
+// which does not read goes away.
+func TestHTTP2StreamCloseBoundsWriteWithoutDeadline(t *testing.T) {
+	closed := make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.Flush()
+		started := make(chan struct{})
+		stream := &http2Stream{ReadCloser: r.Body, rc: rc, Writer: writerFunc(func(p []byte) (int, error) {
+			close(started)
+			return w.Write(p)
+		})}
+		writeErr := make(chan error, 1)
+		go func() {
+			// More than the client accepts without reading the response.
+			_, err := stream.Write(make([]byte, 32<<20))
+			writeErr <- err
+		}()
+		<-started
+		_ = stream.Close()
+		if <-writeErr != nil {
+			close(closed)
+		}
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	defer server.CloseClientConnections()
+
+	resp, err := server.Client().Get(server.URL)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, 2, resp.ProtoMajor)
+
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "Close waits for a write without a deadline")
+	}
+}
