@@ -1042,7 +1042,7 @@ outer:
 func testBrokerHistoryReverseSince(t *testing.T, broker Broker) {
 	t.Helper()
 	ctx := context.Background()
-	ch := randString(10)
+	ch := "reverse_since_" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	var epoch string
 	for range 5 {
 		res, err := broker.Publish(ctx, ch, []byte("{}"), PublishOptions{HistorySize: 10, HistoryTTL: time.Minute})
