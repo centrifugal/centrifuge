@@ -16,7 +16,9 @@ import (
 // With a max delay each one waits a random part of it first. A waiting
 // subscription is marked with flagInsufficientState in the critical section which
 // detected the loss and gets no publications from then on: the client recovers
-// them, in order, when it resubscribes.
+// them, in order, when it resubscribes. Only the mark is set there. The max delay
+// is asked for afterwards, without locks: an application's function may use the
+// client. A subscription which has none is marked too and ended at once.
 //
 // The wait of a client-side subscription ends with an unsubscribe of exactly that
 // subscription. Server-side subscriptions end with a disconnect, so the
@@ -65,61 +67,54 @@ func (c *Client) heldByInsufficientStateLocked(ch string, chCtx ChannelContext, 
 }
 
 // insufficientStateLocked is handleInsufficientState for callers holding c.mu.
+// With a max delay function it only marks the subscription here, the rest is done
+// without locks by endInsufficientState.
 func (c *Client) insufficientStateLocked(ch string, subGen uint64, serverSide bool) {
-	if c.delayInsufficientStateLocked(ch, subGen) {
+	if c.node.config.GetInsufficientStateMaxDelay == nil {
+		go c.tellInsufficientState(ch, subGen, serverSide)
 		return
 	}
-	go c.handleInsufficientState(ch, subGen, serverSide)
-}
-
-func (c *Client) delayInsufficientState(ch string, subGen uint64) bool {
-	if c.node.config.GetInsufficientStateMaxDelay == nil {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.delayInsufficientStateLocked(ch, subGen)
-}
-
-// delayInsufficientStateLocked makes the subscription wait before the client is
-// told about insufficient state. It returns false if the client must be told now.
-// A non-zero subGen restricts it to that subscription.
-func (c *Client) delayInsufficientStateLocked(ch string, subGen uint64) bool {
-	if c.node.config.GetInsufficientStateMaxDelay == nil {
-		return false
-	}
-	maxDelay := c.node.config.GetInsufficientStateMaxDelay(ch)
-	if maxDelay <= 0 || c.status == statusClosed {
-		return false
-	}
 	chCtx, ok := c.channels[ch]
-	if ok && subGen != 0 && chCtx.subGen != subGen {
-		return true // it ended, the client subscribed again: nothing to tell
+	if !ok || subGen != 0 && chCtx.subGen != subGen {
+		return // it ended: nothing to tell
 	}
-	if !ok || !channelHasFlag(chCtx.flags, flagSubscribed) || !channelHasFlag(chCtx.flags, flagPositioning) {
-		return false
+	if !channelHasFlag(chCtx.flags, flagSubscribed) || !channelHasFlag(chCtx.flags, flagPositioning) {
+		go c.tellInsufficientState(ch, subGen, serverSide)
+		return
 	}
 	if channelHasFlag(chCtx.flags, flagInsufficientState) {
-		return true
+		return // it waits already
 	}
 	chCtx.flags |= flagInsufficientState
 	c.channels[ch] = chCtx
+	go c.endInsufficientState(ch, chCtx.subGen, serverSide)
+}
+
+// endInsufficientState ends a marked subscription: after a random delay, or at
+// once if the channel has none. It calls the function of an application, so no
+// locks may be held.
+func (c *Client) endInsufficientState(ch string, subGen uint64, serverSide bool) {
+	maxDelay := c.node.config.GetInsufficientStateMaxDelay(ch)
+	if maxDelay <= 0 {
+		c.tellInsufficientState(ch, subGen, serverSide)
+		return
+	}
 	delay := rand.N(maxDelay) //nolint:gosec // Spreads load. Not security-sensitive.
 	if c.node.logger.enabled(LogLevelDebug) {
 		c.node.logger.log(newLogEntry(LogLevelDebug, "client insufficient state delayed", map[string]any{"channel": ch, "user": c.user, "client": c.uid, "delay": delay.String()}))
 	}
-	if c.isAsyncUnsubscribe(channelHasFlag(chCtx.flags, flagServerSide)) {
-		gen := chCtx.subGen
-		time.AfterFunc(delay, func() { c.handleAsyncUnsubscribe(ch, gen, unsubscribeInsufficientState) })
-		return true
+	if c.isAsyncUnsubscribe(serverSide) {
+		time.AfterFunc(delay, func() { c.tellInsufficientState(ch, subGen, serverSide) })
+		return
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	now := time.Now()
 	if !c.insufficientStateAt.IsZero() && !c.insufficientStateAt.After(now.Add(maxDelay)) {
-		return true // the pending timer is early enough
+		return // the pending timer is early enough
 	}
 	c.insufficientStateAt = now.Add(delay)
 	time.AfterFunc(delay, c.disconnectInsufficientState)
-	return true
 }
 
 // disconnectInsufficientState ends the wait of the server-side subscriptions.

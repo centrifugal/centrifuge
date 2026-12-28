@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -236,8 +237,7 @@ func TestInsufficientStateSpread_WithoutPositioning(t *testing.T) {
 	s := newSpreadTest(t, nil, constDelay(1000*time.Hour))
 	subscribeClientV2(t, s.client, "plain")
 	s.client.handleInsufficientState("plain", 0, false)
-	unsubscribed, _ := s.events()
-	require.Len(t, unsubscribed, 1)
+	require.Eventually(t, func() bool { u, _ := s.events(); return len(u) == 1 }, 5*time.Second, time.Millisecond)
 }
 
 // The timer of a subscription which ended does not end the next one.
@@ -264,7 +264,11 @@ func TestInsufficientStateSpread_ServerSide(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		subs["ch"+strconv.Itoa(i)] = SubscribeOptions{EnableRecovery: true}
 	}
-	s := newSpreadTest(t, subs, constDelay(1000*time.Hour))
+	var asked atomic.Int64
+	s := newSpreadTest(t, subs, func(string) time.Duration {
+		asked.Add(1)
+		return 1000 * time.Hour
+	})
 	at := func() time.Time {
 		s.client.mu.RLock()
 		defer s.client.mu.RUnlock()
@@ -276,14 +280,16 @@ func TestInsufficientStateSpread_ServerSide(t *testing.T) {
 		s.publish("ch" + strconv.Itoa(i))
 		require.True(t, s.waits("ch"+strconv.Itoa(i)))
 		if i == 0 {
+			require.Eventually(t, func() bool { return !at().IsZero() }, 5*time.Second, time.Millisecond)
 			first = at()
-			require.False(t, first.IsZero())
 		}
 	}
 	s.publish("ch0")
 	require.Empty(t, s.received("ch0"))
 	s.publish("ch19")
 	require.Equal(t, []uint64{1}, s.received("ch19"), "other channels go on")
+	require.Eventually(t, func() bool { return asked.Load() == 19 }, 5*time.Second, time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 	require.Equal(t, first, at(), "one wait for the connection")
 
 	// The subscription which started the wait ends: the others still wait.
@@ -635,5 +641,59 @@ func TestInsufficientStateSpread_NothingAfterLoss(t *testing.T) {
 			require.Equal(t, start+lost-1, got[len(got)-1])
 			require.True(t, s.waits("ch"))
 		})
+	}
+}
+
+// The option's function may use the client: no locks are held when it is called.
+func TestInsufficientStateSpread_OptionCalledWithoutLocks(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []string{"gap", "check", "resync"} {
+		for _, maxDelay := range []time.Duration{0, 1000 * time.Hour} {
+			t.Run(fmt.Sprintf("%s_%v", cause, maxDelay), func(t *testing.T) {
+				t.Parallel()
+				called := make(chan struct{}, 100)
+				var s *spreadTest
+				s = newSpreadTest(t, nil, func(ch string) time.Duration {
+					// A writer: would also wait for a read lock.
+					s.client.mu.Lock()
+					_ = s.client.channels[ch]
+					s.client.mu.Unlock()
+					// Subscribing takes the lock of the channel's hub shard.
+					_ = s.client.Subscribe("other", WithRecovery(true))
+					_ = s.node.hub.NumSubscribers(ch)
+					called <- struct{}{}
+					return maxDelay
+				})
+				s.publish("ch")
+				subscribeClientV2(t, s.client, "ch")
+				s.lose("ch")
+				go func() {
+					switch cause {
+					case "gap":
+						_, _ = s.node.Publish("ch", []byte(`{}`), WithHistory(100, time.Minute))
+					case "check":
+						s.client.mu.Lock()
+						chCtx := s.client.channels["ch"]
+						chCtx.positionCheckTime = 0
+						s.client.channels["ch"] = chCtx
+						s.client.mu.Unlock()
+						s.node.config.ClientChannelPositionCheckDelay = time.Second
+						s.client.updatePresence()
+					case "resync":
+						s.node.resyncLocalSubscribers("ch")
+					}
+				}()
+				select {
+				case <-called:
+				case <-time.After(5 * time.Second):
+					require.Fail(t, "deadlock")
+				}
+				if maxDelay > 0 {
+					require.Eventually(t, func() bool { return s.waits("ch") }, 5*time.Second, time.Millisecond)
+				} else {
+					require.Eventually(t, func() bool { return !s.client.IsSubscribed("ch") }, 5*time.Second, time.Millisecond)
+				}
+			})
+		}
 	}
 }

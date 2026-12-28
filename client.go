@@ -1560,7 +1560,10 @@ func (c *Client) checkPosition(checkDelay time.Duration, ch string, chCtx Channe
 	chContext, ok := c.channels[ch]
 	ended := !ok || chContext.subGen != checkedSubGen
 	moved := !ended && chContext.streamPosition != position
-	delayed := !ended && !moved && !wentBack && c.delayInsufficientStateLocked(ch, checkedSubGen)
+	handled := !ended && !moved && !wentBack && c.node.config.GetInsufficientStateMaxDelay != nil
+	if handled {
+		c.insufficientStateLocked(ch, checkedSubGen, channelHasFlag(chContext.flags, flagServerSide))
+	}
 	c.mu.Unlock()
 	if ended {
 		// The subscription ended during the check, the client may have
@@ -1573,7 +1576,7 @@ func (c *Client) checkPosition(checkDelay time.Duration, ch string, chCtx Channe
 		// again later, the position check time is not moved.
 		return true
 	}
-	return delayed
+	return handled
 }
 
 // Profile returns the application context this connection belongs to, as
@@ -5890,10 +5893,13 @@ func (c *Client) getSubscribeCommandReply(res *protocol.SubscribeResult) (*proto
 // insufficient: the async unsubscribe is restricted to it, so a fresh
 // subscription that replaced it in the meantime is left alone.
 func (c *Client) handleInsufficientState(ch string, subGen uint64, serverSide bool) {
-	if c.delayInsufficientState(ch, subGen) {
+	if c.node.config.GetInsufficientStateMaxDelay == nil {
+		c.tellInsufficientState(ch, subGen, serverSide)
 		return
 	}
-	c.tellInsufficientState(ch, subGen, serverSide)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.insufficientStateLocked(ch, subGen, serverSide)
 }
 
 func (c *Client) tellInsufficientState(ch string, subGen uint64, serverSide bool) {
