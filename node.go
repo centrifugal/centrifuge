@@ -2167,6 +2167,9 @@ func (n *Node) checkPosition(ch string, clientPosition StreamPosition, historyMe
 		// The last publications were lost: they are being repaired.
 		return false, errPositionNotChecked
 	}
+	if n.config.GetInsufficientStateMaxDelay != nil && clientPosition.isAheadOf(streamTop) {
+		return false, errStreamWentBack
+	}
 	return valid, nil
 }
 

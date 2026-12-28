@@ -158,7 +158,13 @@ func (c *channelMedium) broadcastPublication(pub *Publication, sp StreamPosition
 }
 
 func (c *channelMedium) broadcastInsufficientState() {
-	bp := queuedPub{prevPub: nil, isInsufficientState: true}
+	c.broadcastInsufficientStateAt(StreamPosition{})
+}
+
+// broadcastInsufficientStateAt is broadcastInsufficientState with the stream top
+// read, for subscribers to see if the stream went back (see errStreamWentBack).
+func (c *channelMedium) broadcastInsufficientStateAt(streamTop StreamPosition) {
+	bp := queuedPub{prevPub: nil, sp: streamTop, isInsufficientState: true}
 	c.mu.Lock()
 	c.positionCheckTime = c.nowFn().UnixNano()
 	c.mu.Unlock()
@@ -177,7 +183,9 @@ func (c *channelMedium) broadcast(qp queuedPub) {
 	if qp.isInsufficientState {
 		// using math.MaxUint64 as a special offset to trigger insufficient state.
 		pubToBroadcast = &Publication{Offset: math.MaxUint64}
-		spToBroadcast.Offset = math.MaxUint64
+		if spToBroadcast.Epoch == "" {
+			spToBroadcast.Offset = math.MaxUint64
+		}
 	}
 
 	prevPub := qp.prevPub
@@ -249,7 +257,7 @@ func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time
 		if c.verifyReceivedTop(streamTop, clientPosition) {
 			return false, nil
 		}
-		c.broadcastInsufficientState()
+		c.broadcastInsufficientStateAt(streamTop)
 		return false, nil
 	}
 	c.mu.Lock()
