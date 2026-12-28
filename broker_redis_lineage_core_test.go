@@ -130,6 +130,62 @@ func TestRedisLineage_IdleProbeOpensGate(t *testing.T) {
 	require.Eventually(t, func() bool { return lineageRotations(b) > rot }, 5*time.Second, 10*time.Millisecond)
 }
 
+// In Redis Cluster the probe calls a primary the node doesn't call, also while
+// the node keeps calling another one.
+func TestRedisLineage_IdleProbeOtherPrimaryBusy(t *testing.T) {
+	for _, tt := range lineageRedisTests {
+		if !tt.Gate || !tt.UseCluster {
+			continue
+		}
+		t.Run(tt.Name, func(t *testing.T) {
+			interval := 200 * time.Millisecond
+			setLineageProbeInterval(t, interval)
+			b := newLineageTestBroker(t, tt, false)
+			s := b.shards[0].shard
+			l := b.lin(s)
+			ch := "lineage_probe_" + randString(6)
+			lineagePublish(t, b, ch, 1)
+
+			primaries, err := l.primaries(context.Background())
+			require.NoError(t, err)
+			require.Greater(t, len(primaries), 1)
+			busySlot := l.slotIndex(string(b.historyMetaKey(s, ch)))
+			var idleSlots []int
+			for _, p := range primaries {
+				busy := false
+				for _, r := range p.slots {
+					busy = busy || (r[0] <= busySlot && busySlot <= r[1])
+				}
+				if !busy {
+					idleSlots = append(idleSlots, int(redisKeySlot(p.key)))
+				}
+			}
+			require.Len(t, idleSlots, len(primaries)-1)
+
+			// waitCalling keeps calling the busy primary until cond.
+			waitCalling := func(cond func() bool, msg string) {
+				t.Helper()
+				deadline := time.Now().Add(10 * time.Second)
+				for !cond() {
+					require.True(t, time.Now().Before(deadline), msg)
+					lineagePublish(t, b, ch, 1)
+				}
+			}
+			for _, slot := range idleSlots {
+				waitCalling(func() bool { return l.token(slot) != "" }, "an idle primary is not probed")
+			}
+			before := make(map[int]string)
+			for _, slot := range idleSlots {
+				before[slot] = l.token(slot)
+			}
+			flushScripts(t, s) // A restart or a promotion, emulated.
+			for _, slot := range idleSlots {
+				waitCalling(func() bool { return l.token(slot) != before[slot] }, "a changed idle primary did not rotate")
+			}
+		})
+	}
+}
+
 // Each mode stamps its own field: switching a broker between the gate and
 // INFO (or nodes in both modes during a rollout) keeps every epoch.
 func TestRedisLineage_ModeSwitchKeepsEpochs(t *testing.T) {
