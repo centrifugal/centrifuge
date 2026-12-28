@@ -3,9 +3,11 @@ package centrifuge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -848,4 +850,84 @@ func TestSharedPositionSyncLostPublication(t *testing.T) {
 	}
 	require.True(t, check(fresh))
 	require.False(t, check(stale))
+}
+
+// Several subscribers of a quiet channel, and a publication while the position
+// check of one of them reads the stream top. If the node received it, nobody
+// lost anything and nobody is unsubscribed. If it was lost, everybody is.
+func TestSharedPositionSyncSubscribersPublicationDuringCheck(t *testing.T) {
+	t.Parallel()
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost_%v", lost), func(t *testing.T) {
+			t.Parallel()
+			node := defaultTestNodeT(t)
+			node.config.GetChannelMediumOptions = func(string) ChannelMediumOptions {
+				return ChannelMediumOptions{SharedPositionSync: true}
+			}
+			memoryBroker := node.broker.(*MemoryBroker)
+			broker := &historyHookBroker{Broker: memoryBroker}
+			node.config.GetBroker = func(string) (Broker, bool) { return broker, true }
+			var insufficient atomic.Int64
+			node.OnConnect(func(client *Client) {
+				client.OnSubscribe(func(_ SubscribeEvent, cb SubscribeCallback) {
+					cb(SubscribeReply{Options: SubscribeOptions{EnablePositioning: true}}, nil)
+				})
+				client.OnUnsubscribe(func(e UnsubscribeEvent) {
+					if e.Code == UnsubscribeCodeInsufficient {
+						insufficient.Add(1)
+					}
+				})
+			})
+
+			const channel = "test"
+			const numClients = 10
+			clients := make([]*Client, numClients)
+			for i := range clients {
+				clients[i] = newTestSubscribedClientV2(t, node, fmt.Sprintf("user%d", i), channel)
+			}
+
+			// The channel was quiet for longer than the check delay.
+			later := func() time.Time { return time.Now().Add(2 * node.config.ClientChannelPositionCheckDelay) }
+			node.mu.Lock()
+			node.nowTimeGetter = later
+			node.mu.Unlock()
+			mu := node.mediumLock(channel)
+			mu.Lock()
+			node.mediumShard(channel)[channel].nowFn = later
+			mu.Unlock()
+
+			published := false
+			broker.onHistory = func() {
+				if published {
+					return
+				}
+				published = true
+				if lost {
+					handler := memoryBroker.eventHandler
+					memoryBroker.eventHandler = droppingEventHandler{}
+					defer func() { memoryBroker.eventHandler = handler }()
+				}
+				_, err := node.Publish(channel, []byte(`{}`), WithHistory(10, time.Minute))
+				require.NoError(t, err)
+			}
+			clients[0].updatePresence()
+			require.True(t, published, "published during the check")
+
+			if lost {
+				require.Eventually(t, func() bool { return insufficient.Load() == numClients },
+					5*time.Second, 5*time.Millisecond)
+				return
+			}
+			for _, c := range clients[1:] {
+				c.updatePresence()
+			}
+			require.Never(t, func() bool { return insufficient.Load() > 0 }, 200*time.Millisecond, 5*time.Millisecond)
+			for _, c := range clients {
+				c.mu.RLock()
+				offset := c.channels[channel].streamPosition.Offset
+				c.mu.RUnlock()
+				require.Equal(t, uint64(1), offset)
+			}
+		})
+	}
 }
