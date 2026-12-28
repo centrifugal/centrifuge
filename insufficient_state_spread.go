@@ -104,7 +104,7 @@ func (c *Client) delayInsufficientStateLocked(ch string, subGen uint64) bool {
 	}
 	chCtx.flags |= flagInsufficientState
 	c.channels[ch] = chCtx
-	delay := rand.N(maxDelay)
+	delay := rand.N(maxDelay) //nolint:gosec // Spreads load. Not security-sensitive.
 	if c.node.logger.enabled(LogLevelDebug) {
 		c.node.logger.log(newLogEntry(LogLevelDebug, "client insufficient state delayed", map[string]any{"channel": ch, "user": c.user, "client": c.uid, "delay": delay.String()}))
 	}
