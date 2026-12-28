@@ -1952,7 +1952,10 @@ func (c *Client) channelReservedLocked(channel string) bool {
 //     and ErrorPermissionDenied would tell it that it is not;
 //   - a server unsubscribe may have removed the load or the subscription, but not
 //     written its push yet: ErrorPermissionDenied must come after the push, so wait
-//     for it, as a new subscribe does (see addPendingLeaveLocked).
+//     for it, as a new subscribe does (see addPendingLeaveLocked);
+//   - the load may have expired (expireStreamlessMap, or a sweep by another
+//     channel's request): DisconnectSlow, as sweptMapContinuation gives when the
+//     request comes after that.
 func (c *Client) mapContinuationError(channel string) error {
 	c.mu.RLock()
 	leaving := c.tracking != nil && c.tracking.channelLeaves.has(channel)
@@ -1964,6 +1967,12 @@ func (c *Client) mapContinuationError(channel string) error {
 	defer c.mu.RUnlock()
 	if c.channelReservedLocked(channel) {
 		return ErrorAlreadySubscribed
+	}
+	if c.tracking != nil {
+		// sweptMapContinuation forgot an earlier sweep: this one came during the request.
+		if _, swept := c.tracking.mapSubscribeSwept[channel]; swept {
+			return DisconnectSlow
+		}
 	}
 	return ErrorPermissionDenied
 }

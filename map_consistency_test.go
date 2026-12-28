@@ -990,3 +990,49 @@ func TestMemoryMapBroker_EphemeralBecomesRecoverable(t *testing.T) {
 		require.Equal(t, stream.Position.Epoch, result.Epoch)
 	}
 }
+
+// The load expires after its next request found it, and before that request takes
+// the pagination lock: the client gets DisconnectSlow as for any other catch-up
+// timeout, not ErrorPermissionDenied, which clients treat as permanent.
+func TestMapConvergence_EphemeralLoadExpiresDuringRequest(t *testing.T) {
+	for _, phase := range []int32{MapPhaseState, MapPhaseLive} {
+		t.Run(fmt.Sprintf("phase_%d", phase), func(t *testing.T) {
+			node, broker := newConvergenceNode(t, false)
+			var expire atomic.Pointer[func()]
+			node.config.Map.GetMapChannelOptions = func(string) MapChannelOptions {
+				// A continuation resolves the options between the two.
+				if f := expire.Swap(nil); f != nil {
+					(*f)()
+				}
+				return MapChannelOptions{Mode: MapModeEphemeral, KeyTTL: time.Minute, MinPageSize: 1, SubscribeCatchUpTimeout: time.Hour}
+			}
+			for i := 0; i < 10; i++ {
+				_, err := broker.Publish(context.Background(), "test", fmt.Sprint(i), MapPublishOptions{Data: []byte(`1`)})
+				require.NoError(t, err)
+			}
+			client := newTestConnectedClientV2(t, node, "user")
+			res := subscribeMapClient(t, client, &protocol.SubscribeRequest{
+				Channel: "test", Type: int32(SubscriptionTypeMap), Phase: MapPhaseState, Limit: 5,
+			})
+			require.NotEmpty(t, res.Cursor)
+			client.mu.RLock()
+			state := client.mapSubscribing["test"]
+			client.mu.RUnlock()
+			require.NotNil(t, state)
+
+			f := func() { client.expireStreamlessMap("test", state) }
+			expire.Store(&f)
+			next := &protocol.SubscribeRequest{Channel: "test", Type: int32(SubscriptionTypeMap), Phase: phase, Limit: 5}
+			if phase == MapPhaseState {
+				next.Cursor = res.Cursor
+			}
+			rwWrapper := testReplyWriterWrapper()
+			err := client.handleMapSubscribe(next, SubscribeReply{Options: state.options}, nil, &protocol.Command{Id: 2}, time.Now(), rwWrapper.rw)
+			require.Nil(t, expire.Load())
+			require.Equal(t, DisconnectSlow, err)
+			require.Empty(t, rwWrapper.replies)
+			require.Equal(t, 0, node.hub.NumSubscribers("test"))
+			require.False(t, client.pubSubSync.Buffering())
+		})
+	}
+}
