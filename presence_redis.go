@@ -131,15 +131,12 @@ type RedisPresenceManagerConfig struct {
 	// RedisBrokerConfig.PubSubQueueMaxSize. Zero value means 64MB.
 	PubSubQueueMaxSize int
 
-	// SweepInterval is how often the nodes look for expired presence, to remove
-	// it and publish the leaves of clients whose node crashed. The nodes share
-	// this work: its load on Redis does not grow with their number. A leave comes
-	// up to a few intervals after the entry expired (PresenceTTL). A longer
-	// interval means fewer Redis calls, mostly useful with many
-	// NumShardedPubSubPartitions, as each has its own index to read. Zero value
-	// means 1 second. A negative value turns the sweep off: expired presence is
-	// then removed when it is read, and those clients get no leave.
-	SweepInterval time.Duration
+	// sweepInterval is how often the nodes look for expired presence (see
+	// presence_sweep.go). Zero means the default (sweepInterval method), negative
+	// disables the sweep (expired entries are then deleted by reads, as
+	// without the sweep). Not exported: the default is expected to work, the
+	// knob exists for tests.
+	sweepInterval time.Duration
 
 	// Join/leave PUB/SUB tuning, internal (as in RedisBrokerConfig).
 	numSubscribeShards   int
@@ -211,7 +208,7 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 		if config.UseHashFieldTTL {
 			return nil, errors.New("presence: OrderedPresence can't be used with UseHashFieldTTL")
 		}
-		if config.SweepInterval < 0 {
+		if config.sweepInterval < 0 {
 			return nil, errors.New("presence: OrderedPresence requires the presence sweep")
 		}
 		for _, s := range config.Shards {

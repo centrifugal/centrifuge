@@ -75,10 +75,9 @@ else
     redis.call("hexpire", KEYS[2], ARGV[1], "FIELDS", "1", ARGV[3])
 end
 
--- The sweep index: the channel is due no later than this entry expires. The
--- score only moves earlier here, and only for a new entry: a touch moves an
--- entry's expiry later, so the channel is indexed early enough already (the
--- sweep rescores). In hash field TTL mode Redis expires entries without a mark.
+-- The sweep index: the channel is due no later than this entry expires. A new
+-- entry only moves the score earlier, a refresh moves it on (below).
+-- In hash field TTL mode Redis expires entries without a mark.
 if sweep and isNewClient and (not fieldTTL or marked) then
     local due = redis.call("zscore", KEYS[6], ARGV[12])
     if not due or tonumber(due) > tonumber(ARGV[2]) then
@@ -129,6 +128,30 @@ if ARGV[6] ~= '0' then
         redis.call("hexpire", KEYS[4], ARGV[1], "FIELDS", "1", ARGV[5])
     end
     redis.call("expire", KEYS[4], keyExpire)
+end
+
+-- A refresh moves the channel's index score on, to the earliest expiry of its
+-- entries (and users, which the sweep removes too): a channel whose clients are
+-- all refreshed is never due and costs no sweep. Only when the score is less
+-- than half a TTL away, so most refreshes in a channel with many clients cost
+-- one ZSCORE. Renews what the sweep would otherwise renew (see ARGV[14]).
+if sweep and not isNewClient and (not fieldTTL or marked) then
+    local due = redis.call("zscore", KEYS[6], ARGV[12])
+    if not due or tonumber(due) < tonumber(ARGV[2]) - tonumber(ARGV[1]) / 2 then
+        local earliest = redis.call("zrange", fieldTTL and KEYS[5] or KEYS[1], 0, 0, "WITHSCORES")[2]
+        if ARGV[6] ~= '0' and not fieldTTL then
+            local user = redis.call("zrange", KEYS[3], 0, 0, "WITHSCORES")[2]
+            if tonumber(user) < tonumber(earliest) then
+                earliest = user
+            end
+        end
+        redis.call("zadd", KEYS[6], earliest, ARGV[12])
+        redis.call("expire", KEYS[6], ARGV[14])
+        redis.call("expire", KEYS[5], ARGV[14])
+        if ARGV[15] == '1' then
+            redis.call("expire", KEYS[7], ARGV[14])
+        end
+    end
 end
 
 if ARGV[8] ~= '0' and isNewClient then
