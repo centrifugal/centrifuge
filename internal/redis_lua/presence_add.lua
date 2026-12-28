@@ -3,6 +3,7 @@
 -- KEYS[2] - presence hash key
 -- KEYS[3] - per-user zset key
 -- KEYS[4] - per-user hash key
+-- The rest of the keys, and ARGV from 11, are absent in calls without the sweep:
 -- KEYS[5] - join/leave mark key: a set of client IDs (zset mode), a zset of
 --           client ID -> expire at (hash field TTL mode). Used with the sweep.
 -- KEYS[6] - sweep index key (zset of channels). Used with the sweep.
@@ -24,13 +25,14 @@
 -- ARGV[13] - expire seconds of the keys with the sweep: longer than the
 --            entries' TTL, so the sweep sees the last entry expire
 -- ARGV[14] - expire seconds of what only the sweep removes (mark key, sweep
---            index, marked fields in hash field TTL mode): long, the sweep
---            renews it on each visit; it runs out when no node sweeps
+--            index, marked fields in hash field TTL mode): long, renewed as
+--            the index score moves (refresh or sweep)
 -- ARGV[15] - ordered presence "0" or "1"
 -- Returns {joined, join time}: joined is 1 if join was published, 0
 -- otherwise; the join time (Unix ms) is 0 when the channel is not ordered.
+-- Nil (cheaper) instead of {0, 0}.
 
-local sweep = ARGV[11] ~= '0'
+local sweep = ARGV[11] == '1'
 local marked = sweep and ARGV[8] ~= '0'
 local fieldTTL = ARGV[7] ~= '0'
 local keyExpire = ARGV[1]
@@ -75,10 +77,9 @@ else
     redis.call("hexpire", KEYS[2], ARGV[1], "FIELDS", "1", ARGV[3])
 end
 
--- The sweep index: the channel is due no later than this entry expires. The
--- score only moves earlier here, and only for a new entry: a touch moves an
--- entry's expiry later, so the channel is indexed early enough already (the
--- sweep rescores). In hash field TTL mode Redis expires entries without a mark.
+-- The sweep index: the channel is due no later than this entry expires. A new
+-- entry only moves the score earlier, a refresh moves it on (below).
+-- In hash field TTL mode Redis expires entries without a mark.
 if sweep and isNewClient and (not fieldTTL or marked) then
     local due = redis.call("zscore", KEYS[6], ARGV[12])
     if not due or tonumber(due) > tonumber(ARGV[2]) then
@@ -131,8 +132,42 @@ if ARGV[6] ~= '0' then
     redis.call("expire", KEYS[4], keyExpire)
 end
 
+-- A refresh moves the channel's index score on, to the earliest expiry of its
+-- entries (and users, which the sweep removes too): a channel whose clients are
+-- all refreshed is never due and costs no sweep. Only when the score is less
+-- than half a TTL away, so most refreshes in a channel with many clients cost
+-- one ZSCORE, and only when it moves by 1/20 of a TTL: the entry of a client
+-- which is gone holds it, and refreshes rarer than half a TTL keep it near.
+-- Renews what the sweep would otherwise renew (see ARGV[14]).
+if sweep and not isNewClient and (not fieldTTL or marked) then
+    local due = redis.call("zscore", KEYS[6], ARGV[12])
+    if not due or tonumber(due) < tonumber(ARGV[2]) - tonumber(ARGV[1]) / 2 then
+        local earliest = redis.call("zrange", fieldTTL and KEYS[5] or KEYS[1], 0, 0, "WITHSCORES")[2]
+        if ARGV[6] ~= '0' and not fieldTTL then
+            local user = redis.call("zrange", KEYS[3], 0, 0, "WITHSCORES")[2]
+            if tonumber(user) < tonumber(earliest) then
+                earliest = user
+            end
+        end
+        if not due or tonumber(earliest) - tonumber(due) >= tonumber(ARGV[1]) / 20 then
+            redis.call("zadd", KEYS[6], earliest, ARGV[12])
+            -- About once per half of their long expiry.
+            local half = tonumber(ARGV[14]) / 2
+            if not due or math.floor(tonumber(earliest) / half) ~= math.floor(tonumber(due) / half) then
+                redis.call("expire", KEYS[6], ARGV[14])
+                redis.call("expire", KEYS[5], ARGV[14])
+                if ARGV[15] == '1' then
+                    redis.call("expire", KEYS[7], ARGV[14])
+                end
+            end
+        end
+    end
+end
+
 if ARGV[8] ~= '0' and isNewClient then
     redis.call(ARGV[10], ARGV[9], "j" .. ARGV[4])
     return {1, joinedAt}
 end
-return {0, joinedAt}
+if joinedAt ~= 0 then
+    return {0, joinedAt}
+end

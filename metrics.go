@@ -884,7 +884,7 @@ func newMetricsRegistry(config MetricsConfig) (*metrics, error) {
 		Namespace: metricsNamespace,
 		Subsystem: "map_broker",
 		Name:      "cleanup_lag_seconds",
-		Help:      "Lag between now and the oldest expired entry awaiting cleanup. 0 means caught up.",
+		Help:      "Lag between now and the oldest expired entry awaiting cleanup, among those this node checked in the last cleanup cycle: nodes share the checks, use the max over nodes. 0 means caught up or not checked.",
 	}, []string{"broker_name"})
 
 	m.mapBrokerCleanupRemoved = prometheus.NewCounterVec(prometheus.CounterOpts{

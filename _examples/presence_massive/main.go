@@ -82,6 +82,9 @@ func main() {
 		// Keeps a per-user count, so presence stats give the number of
 		// unique users without reading the whole presence.
 		EnableUserMapping: func(string) bool { return true },
+		// Publishes the leaves of clients whose presence expired (their node
+		// crashed). OrderedPresence requires it.
+		LeaveOnExpire: true,
 		// Keeps each member's join time, so presence can be read ordered by
 		// it (oldest or newest first) in exact pages. Costs one more sorted
 		// set per channel.

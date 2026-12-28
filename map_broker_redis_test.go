@@ -5,8 +5,10 @@ package centrifuge
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -4597,7 +4599,7 @@ func TestRedisMapBroker_CleanupWithPrecomputedPartitionTags(t *testing.T) {
 	}
 
 	// Past the key TTL.
-	broker.cleanupShard(ctx, shard, time.Now().Add(2*time.Minute).UnixMilli())
+	broker.cleanupShard(ctx, shard, time.Now().Add(2*time.Minute).UnixMilli(), func(int64) {})
 
 	for _, ch := range channels {
 		res, err := broker.ReadState(ctx, ch, MapReadStateOptions{Limit: 100})
@@ -4634,7 +4636,7 @@ func TestRedisMapBroker_CleanupDropsOtherLayoutRegistration(t *testing.T) {
 	require.NotEqual(t, staleKey, broker.cleanupRegistrationKeyForChannel(shard, ch))
 	require.Contains(t, broker.cleanupRegistrationKeys(shard), staleKey)
 
-	broker.cleanupShard(ctx, shard, time.Now().Add(2*time.Minute).UnixMilli())
+	broker.cleanupShard(ctx, shard, time.Now().Add(2*time.Minute).UnixMilli(), func(int64) {})
 
 	_, err = shard.client.Do(ctx, shard.client.B().Zscore().Key(staleKey).Member(ch).Build()).AsFloat64()
 	require.True(t, rueidis.IsRedisNil(err), "registration under the other layout kept")
@@ -4786,5 +4788,83 @@ func TestRedisMapBroker_RecreatedMetaGetsFreshEpoch(t *testing.T) {
 				}
 			})
 		}
+	})
+}
+
+// newSharedCleanupBrokers are brokers of num nodes in a Redis Cluster, each
+// knowing known nodes.
+func newSharedCleanupBrokers(t *testing.T, num, known, partitions int, interval, keyTTL time.Duration) ([]*RedisMapBroker, *atomic.Int64) {
+	t.Helper()
+	reads := &atomic.Int64{}
+	prefix := "shared_cleanup_" + randString(8)
+	brokers := make([]*RedisMapBroker, num)
+	for i := range brokers {
+		node, err := New(Config{Map: MapConfig{GetMapChannelOptions: func(string) MapChannelOptions {
+			return MapChannelOptions{Mode: MapModeEphemeral, KeyTTL: keyTTL}
+		}}})
+		require.NoError(t, err)
+		knowNodes(node, known)
+		brokers[i] = redisMapBrokerFactory{variant: mapBrokerVariant{UseCluster: true}}.makeCustom(t, node, nil, func(c *RedisMapBrokerConfig) {
+			c.Prefix = prefix
+			c.NumShardedPubSubPartitions = partitions
+			c.CleanupInterval = interval
+			s := c.Shards[0]
+			s.client = callCounter{s.client, "ZRANGEBYSCORE", reads}
+		})
+	}
+	return brokers, reads
+}
+
+// TestRedisMapBroker_CleanupReadsDoNotGrowWithNodes: 8 nodes together read a
+// partition about sharedReadsPerInterval times an interval, not 8 times.
+func TestRedisMapBroker_CleanupReadsDoNotGrowWithNodes(t *testing.T) {
+	const partitions, intervals, nodes = 256, 4, 8
+	_, reads := newSharedCleanupBrokers(t, nodes, nodes, partitions, time.Second, time.Minute)
+	reads.Store(0)
+	<-time.After(intervals * time.Second)
+	perInterval := float64(reads.Load()) / intervals
+	t.Logf("%.0f reads per interval of %d partitions, %d nodes", perInterval, partitions, nodes)
+	require.Greater(t, perInterval, 0.5*partitions, "partitions not read")
+	require.Less(t, perInterval, 1.5*sharedReadsPerInterval*partitions)
+}
+
+// TestRedisMapBroker_CleanupOtherNodesDoNotCleanUp: expired keys are cleaned up
+// while most of the nodes known do not clean up.
+func TestRedisMapBroker_CleanupOtherNodesDoNotCleanUp(t *testing.T) {
+	brokers, _ := newSharedCleanupBrokers(t, 2, 10, 16, 100*time.Millisecond, time.Second)
+	broker, ctx := brokers[0], context.Background()
+	var channels []string
+	for i := range 100 {
+		ch := "ch" + strconv.Itoa(i)
+		_, err := broker.Publish(ctx, ch, "k", MapPublishOptions{Data: []byte(`{}`)})
+		require.NoError(t, err)
+		channels = append(channels, ch)
+	}
+	require.Eventually(t, func() bool {
+		channels = slices.DeleteFunc(channels, func(ch string) bool {
+			_, registered := cleanupRegistrationScore(t, broker, ch)
+			return !registered
+		})
+		return len(channels) == 0
+	}, 10*time.Second, 50*time.Millisecond)
+}
+
+// TestRedisMapBroker_CleanupLag: the lag comes from the cleanup's own read.
+func TestRedisMapBroker_CleanupLag(t *testing.T) {
+	runMapBrokerTest(t, func(t *testing.T, mb redisMapBrokerFactory) {
+		broker := newCleanupTestBroker(t, mb)
+		_, err := broker.Publish(context.Background(), "ch", "k", MapPublishOptions{Data: []byte(`{}`)})
+		require.NoError(t, err)
+		expireAt, ok := cleanupRegistrationScore(t, broker, "ch")
+		require.True(t, ok)
+		shard := broker.shards[0].shard
+		lag := int64(-1)
+		onLag := func(ms int64) { lag = ms }
+		broker.cleanupShard(context.Background(), shard, expireAt-1, onLag)
+		require.Zero(t, lag)
+		broker.cleanupShard(context.Background(), shard, expireAt+1500, onLag)
+		require.Equal(t, int64(1500), lag)
+		broker.cleanupShard(context.Background(), shard, expireAt+1500, onLag)
+		require.Zero(t, lag)
 	})
 }
