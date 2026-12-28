@@ -650,6 +650,133 @@ func TestSharedPositionSyncReadInFlight(t *testing.T) {
 	})
 }
 
+// duringRead calls f while the next check reads the stream top.
+func (s *sharedSyncTest) duringRead(f func()) {
+	node := s.medium.node.(*mockNode)
+	streamTop, mapStreamTop := node.streamTopFunc, node.mapStreamTopFunc
+	called := false
+	once := func() {
+		if !called {
+			called = true
+			f()
+		}
+	}
+	node.streamTopFunc = func(ch string, metaTTL time.Duration) (StreamPosition, error) {
+		once()
+		return streamTop(ch, metaTTL)
+	}
+	node.mapStreamTopFunc = func(ch string) (StreamPosition, error) {
+		once()
+		return mapStreamTop(ch)
+	}
+}
+
+// receive broadcasts a publication the node received.
+func (s *sharedSyncTest) receive(offset uint64, epoch string) {
+	sp := StreamPosition{Offset: offset, Epoch: epoch}
+	s.medium.broadcastPublication(&Publication{Offset: offset}, sp, false, nil)
+}
+
+// The node received the publication at the stream top while the check read it:
+// the channel lost nothing. Only the client checked is told its position
+// differs (it finds it moved), the others are compared with the top read.
+func TestSharedPositionSyncPublicationDuringRead(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.duringRead(func() {
+			s.top.Offset = 3
+			s.receive(3, "e")
+		})
+		s.requireInvalid(2, "e")
+		require.Zero(t, s.broadcasts, "the channel lost nothing")
+		reads := s.reads
+		s.requireValid(3, "e")
+		s.requireInvalid(2, "e")
+		require.Equal(t, reads, s.reads, "the top read is shared")
+		require.Zero(t, s.broadcasts)
+	})
+}
+
+// Another publication came after the read.
+func TestSharedPositionSyncPublicationAfterRead(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.duringRead(func() {
+			s.top.Offset = 3
+			s.receive(3, "e")
+			s.receive(4, "e")
+		})
+		s.requireInvalid(2, "e")
+		require.Zero(t, s.broadcasts)
+	})
+}
+
+// A late publication does not hide that the node got a newer one.
+func TestSharedPositionSyncLatePublicationDuringRead(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.duringRead(func() {
+			s.top.Offset = 3
+			s.receive(3, "e")
+			s.receive(2, "e")
+		})
+		s.requireInvalid(2, "e")
+		require.Zero(t, s.broadcasts)
+	})
+}
+
+// The stream started a new epoch, and the node received its publication: its
+// clients got insufficient state from it.
+func TestSharedPositionSyncNewEpochDuringRead(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.duringRead(func() {
+			s.top = StreamPosition{Offset: 1, Epoch: "new"}
+			s.receive(1, "new")
+		})
+		s.requireInvalid(2, "e")
+		require.Zero(t, s.broadcasts)
+	})
+}
+
+// Losses which a publication received during the read does not explain: the
+// channel gets insufficient state at once, as without the publication.
+func TestSharedPositionSyncLossDespitePublicationDuringRead(t *testing.T) {
+	for name, during := range map[string]func(s *sharedSyncTest){
+		"last_lost": func(s *sharedSyncTest) {
+			s.top.Offset = 4
+			s.receive(3, "e")
+		},
+		"late_only": func(s *sharedSyncTest) {
+			s.top.Offset = 3
+			s.receive(2, "e")
+		},
+		"another_epoch": func(s *sharedSyncTest) {
+			s.top = StreamPosition{Offset: 1, Epoch: "new"}
+			s.receive(3, "e")
+		},
+		"no_offset": func(s *sharedSyncTest) {
+			s.top.Offset = 3
+			s.medium.broadcastPublication(&Publication{}, StreamPosition{}, false, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+				s.duringRead(func() { during(s) })
+				s.requireInvalid(2, "e")
+				require.Equal(t, 1, s.broadcasts)
+			})
+		})
+	}
+}
+
+// The stream went back in the same epoch (Redis lost writes): the node received
+// publications past its top, which says nothing about the clients.
+func TestSharedPositionSyncStreamWentBackAfterPublication(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.receive(3, "e")
+		s.elapse()
+		s.requireInvalid(3, "e")
+		require.Equal(t, 1, s.broadcasts)
+	})
+}
+
 func TestSharedPositionSyncPublicationWithoutOffset(t *testing.T) {
 	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
 		// Doesn't move positions, so it says nothing about them.

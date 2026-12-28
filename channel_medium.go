@@ -78,6 +78,8 @@ type channelMedium struct {
 	// connections are compared with it until the next check.
 	verifiedTop    StreamPosition
 	hasVerifiedTop bool
+	// receivedTop is the position of the latest publication the node received in the channel.
+	receivedTop StreamPosition
 
 	// Gap repair state, guarded by broadcastMu. lastPosition is the position of the latest
 	// publication broadcast, if hasLastPosition.
@@ -140,6 +142,9 @@ func (c *channelMedium) broadcastPublication(pub *Publication, sp StreamPosition
 	if pub.Offset > 0 {
 		c.mu.Lock()
 		c.positionCheckTime = c.nowFn().UnixNano()
+		if sp.Epoch != c.receivedTop.Epoch || pub.Offset > c.receivedTop.Offset {
+			c.receivedTop = StreamPosition{Offset: pub.Offset, Epoch: sp.Epoch}
+		}
 		c.mu.Unlock()
 	}
 
@@ -241,6 +246,9 @@ func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time
 			// The last publications were lost: they are being repaired.
 			return false, errPositionNotChecked
 		}
+		if c.verifyReceivedTop(streamTop, clientPosition) {
+			return false, nil
+		}
 		c.broadcastInsufficientState()
 		return false, nil
 	}
@@ -248,6 +256,24 @@ func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time
 	c.verifiedTop, c.hasVerifiedTop = streamTop, true
 	c.mu.Unlock()
 	return true, nil
+}
+
+// verifyReceivedTop tells whether the node received the publication at streamTop, or a later one: it
+// came while the check was reading, after clientPosition was taken. Then the channel lost nothing at
+// its end, and an earlier gap was seen by each connection when it got that publication. So only the
+// connection checked may be behind (it knows if it moved meanwhile), the others are compared with
+// streamTop as the verified top. A position ahead of streamTop is another case: the stream went back.
+func (c *channelMedium) verifyReceivedTop(streamTop, clientPosition StreamPosition) bool {
+	if clientPosition.Epoch == streamTop.Epoch && clientPosition.Offset > streamTop.Offset {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.receivedTop.Epoch != streamTop.Epoch || c.receivedTop.Offset < streamTop.Offset {
+		return false
+	}
+	c.verifiedTop, c.hasVerifiedTop = streamTop, true
+	return true
 }
 
 func (c *channelMedium) checkPositionWithRetry(historyMetaTTL, historyMetaTTLInitial time.Duration, clientPosition StreamPosition) (StreamPosition, bool, error) {

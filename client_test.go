@@ -10729,26 +10729,28 @@ func (b *historyHookBroker) History(ctx context.Context, ch string, opts History
 }
 
 // A position check during which publications reach the client compares a
-// position the client has left: it is not a loss. A resubscribe meanwhile is
-// not a move: the result belongs to the old subscription, which the caller
-// unsubscribes by its generation.
+// position the client has left: it is not a loss. Neither is the result of a
+// subscription which ended meanwhile, also if the client subscribed again: it
+// says nothing about the client's present subscription.
 func TestClientCheckPositionMovedDuringCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		move  func(c ChannelContext, top StreamPosition) ChannelContext
 		valid bool
+
+		unsubscribe bool
 	}{
 		{name: "moved", valid: true, move: func(c ChannelContext, top StreamPosition) ChannelContext {
 			c.streamPosition = top
 			return c
 		}},
 		{name: "not_moved", valid: false},
-		{name: "resubscribed", valid: false, move: func(c ChannelContext, top StreamPosition) ChannelContext {
-			c.streamPosition = top
+		{name: "resubscribed", valid: true, move: func(c ChannelContext, _ StreamPosition) ChannelContext {
 			c.subGen++
 			return c
 		}},
+		{name: "unsubscribed", valid: true, unsubscribe: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -10778,7 +10780,70 @@ func TestClientCheckPositionMovedDuringCheck(t *testing.T) {
 					client.mu.Unlock()
 				}
 			}
+			if tc.unsubscribe {
+				broker.onHistory = func() {
+					client.mu.Lock()
+					delete(client.channels, "ch")
+					client.mu.Unlock()
+				}
+			}
 			require.Equal(t, tc.valid, client.checkPosition(time.Second, "ch", chCtx))
+		})
+	}
+}
+
+// A position check of a server-side subscription disconnects the client if the
+// position is invalid - but not if the subscription ended during the check.
+func TestClientServerSideSubscriptionEndedDuringPositionCheck(t *testing.T) {
+	t.Parallel()
+	for _, unsubscribe := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unsubscribe_%v", unsubscribe), func(t *testing.T) {
+			t.Parallel()
+			node := defaultTestNodeT(t)
+			broker := &historyHookBroker{Broker: node.broker}
+			node.config.GetBroker = func(string) (Broker, bool) { return broker, true }
+			node.OnConnecting(func(context.Context, ConnectEvent) (ConnectReply, error) {
+				return ConnectReply{Subscriptions: map[string]SubscribeOptions{
+					"ch": {EnablePositioning: true},
+				}}, nil
+			})
+			client := newTestClient(t, node, "42")
+			connectClientV2(t, client)
+			require.True(t, client.IsSubscribed("ch"))
+
+			// The client missed a publication.
+			memoryBroker := node.broker.(*MemoryBroker)
+			handler := memoryBroker.eventHandler
+			memoryBroker.eventHandler = droppingEventHandler{}
+			_, err := node.Publish("ch", []byte(`{}`), WithHistory(10, time.Minute))
+			require.NoError(t, err)
+			memoryBroker.eventHandler = handler
+
+			checked := false
+			broker.onHistory = func() {
+				checked = true
+				if unsubscribe {
+					client.Unsubscribe("ch")
+				}
+			}
+			node.mu.Lock()
+			node.nowTimeGetter = func() time.Time {
+				return time.Now().Add(2 * node.config.ClientChannelPositionCheckDelay)
+			}
+			node.mu.Unlock()
+			client.updatePresence()
+			require.True(t, checked)
+
+			closed := func() bool {
+				client.mu.RLock()
+				defer client.mu.RUnlock()
+				return client.status == statusClosed
+			}
+			if unsubscribe {
+				require.Never(t, closed, 200*time.Millisecond, 10*time.Millisecond)
+				return
+			}
+			require.Eventually(t, closed, 5*time.Second, 10*time.Millisecond)
 		})
 	}
 }

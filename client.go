@@ -1552,8 +1552,14 @@ func (c *Client) checkPosition(checkDelay time.Duration, ch string, chCtx Channe
 	}
 	c.mu.RLock()
 	chContext, ok := c.channels[ch]
-	moved := ok && chContext.subGen == checkedSubGen && chContext.streamPosition != position
+	ended := !ok || chContext.subGen != checkedSubGen
+	moved := !ended && chContext.streamPosition != position
 	c.mu.RUnlock()
+	if ended {
+		// The subscription ended during the check, the client may have
+		// subscribed again: the result says nothing about it.
+		return true
+	}
 	if moved {
 		// Publications came during the check (new ones, or repaired by the
 		// channel medium): it compared a position the client has left. Check
