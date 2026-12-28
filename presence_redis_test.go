@@ -2293,7 +2293,7 @@ func TestRedisPresenceSweepWaitsForEarliestChannel(t *testing.T) {
 	clock.Store(start + 9)
 	require.Equal(t, 2*time.Second, pm.sweepIndex(s, key, 2*time.Second), "not less than the interval")
 	clock.Store(start + 10)
-	require.Equal(t, time.Second, pm.sweepIndex(s, key, time.Second), "a swept round: the interval")
+	require.Equal(t, 10*time.Second, pm.sweepIndex(s, key, time.Second), "a swept round leaves nothing due")
 	require.Eventually(t, func() bool { return len(h.get()) == 2 }, 5*time.Second, 10*time.Millisecond)
 	require.Equal(t, 10*time.Second, pm.sweepIndex(s, key, time.Second))
 }
@@ -2761,6 +2761,36 @@ func TestRedisPresenceRefreshWithoutGainKeepsSweepIndex(t *testing.T) {
 			ttl, err := s.client.Do(ctx, s.client.B().Ttl().Key(index).Build()).AsInt64()
 			require.NoError(t, err)
 			require.LessOrEqual(t, ttl, int64(100)) // A write renews it.
+		})
+	}
+}
+
+// A channel with more expired entries than a sweep call removes (the node of
+// many of its clients crashed) is swept to the end in one round of the loop, not
+// a batch per interval.
+func TestRedisPresenceSweepIndexTakesWholeChannel(t *testing.T) {
+	t.Parallel()
+	for _, c := range redisSweepCases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var clock atomic.Int64
+			clock.Store(time.Now().Unix())
+			h := &recordingPresenceHandler{}
+			pm := newRedisSweepManager(t, c, getUniquePrefix(), h, time.Hour, &clock)
+			pm.config.sweepEntryBatch = 3
+			const ch, n = "room", 10
+			ctx, s := context.Background(), pm.getShard(ch)
+			require.NoError(t, pm.Subscribe(ch))
+			for i := range n {
+				id := strconv.Itoa(i)
+				_, err := pm.AddPresence(ctx, ch, &ClientInfo{ClientID: id, UserID: id}, AddPresenceOptions{EmitJoin: true})
+				require.NoError(t, err)
+			}
+			clock.Add(11)
+			pm.sweepIndex(s, pm.sweepIndexKey(s, ch), time.Second)
+			_, ok := sweepIndexScore(t, pm, ch)
+			require.False(t, ok)
+			require.Eventually(t, func() bool { return len(h.get()) == 2*n }, 5*time.Second, 10*time.Millisecond)
 		})
 	}
 }

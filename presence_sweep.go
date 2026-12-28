@@ -37,11 +37,11 @@ const (
 	// RedisPresenceManager.sweepInterval.
 	defaultPresenceSweepInterval = 10 * time.Second
 	// presenceSweepChannelBatch is the most due channels taken from an index
-	// per round; the round repeats while it gets that many.
+	// per round; rounds repeat until none is due.
 	presenceSweepChannelBatch = 1000
 	// presenceSweepEntryBatch is the most entries one sweep call removes, and
 	// separately the most expired users (user mapping); a channel with more
-	// stays due and is taken again.
+	// stays due and is taken again in the next round.
 	presenceSweepEntryBatch = 1000
 	// presenceSweepConcurrency is the number of sweep calls in flight per
 	// index key.
@@ -296,9 +296,11 @@ func (m *RedisPresenceManager) sweepIndex(s *RedisShard, indexKey string, interv
 			}(ch)
 		}
 		wg.Wait()
-		if len(channels) < channelBatch || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return interval
 		}
+		// Another round until nothing is due: a call removes a batch of a
+		// channel's entries, and the rest must not wait for the interval.
 	}
 }
 
