@@ -269,7 +269,7 @@ func (c *channelMedium) verifyReceivedTop(streamTop, clientPosition StreamPositi
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.receivedTop.Epoch != streamTop.Epoch || c.receivedTop.Offset < streamTop.Offset {
+	if c.receivedTop.Offset == 0 || c.receivedTop.Epoch != streamTop.Epoch || c.receivedTop.Offset < streamTop.Offset {
 		return false
 	}
 	c.verifiedTop, c.hasVerifiedTop = streamTop, true

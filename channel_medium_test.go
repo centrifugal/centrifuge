@@ -766,6 +766,16 @@ func TestSharedPositionSyncLossDespitePublicationDuringRead(t *testing.T) {
 	}
 }
 
+// The node received no publication yet and the stream is gone, its top without
+// an epoch: that is not a top the node received.
+func TestSharedPositionSyncEmptyTopNothingReceived(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.top = StreamPosition{}
+		s.requireInvalid(2, "e")
+		require.Equal(t, 1, s.broadcasts)
+	})
+}
+
 // The stream went back in the same epoch (Redis lost writes): the node received
 // publications past its top, which says nothing about the clients.
 func TestSharedPositionSyncStreamWentBackAfterPublication(t *testing.T) {
