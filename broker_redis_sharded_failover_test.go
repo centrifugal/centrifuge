@@ -65,6 +65,16 @@ func slotOwners(c rueidis.Client, slot int64) (primary, replica string) {
 	return "", ""
 }
 
+// requireDelivered publishes data into a channel until it is received: last is
+// the data of the last publication received.
+func requireDelivered(t *testing.T, b *RedisBroker, ch, data string, last *atomic.Value) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		_, _ = b.Publish(context.Background(), ch, []byte(data), PublishOptions{})
+		return last.Load() == data
+	}, 10*time.Second, 50*time.Millisecond, "not delivered: %s", data)
+}
+
 // After a failover the client's slot map may still name the demoted primary,
 // now a replica, which accepts SSUBSCRIBE without MOVED. A sharded PUB/SUB
 // connection restarted by the SUNSUBSCRIBE of the failover must land on the
@@ -85,10 +95,10 @@ func TestRedisBroker_ShardedPubSubResubscribesOnPrimaryAfterFailover(t *testing.
 		pubSubProbeInterval:        -1, // no liveness probe: only the resubscribe itself can recover
 	})
 	require.NoError(t, err)
-	var received atomic.Int64
+	var last atomic.Value
 	require.NoError(t, b.RegisterEventHandler(&testBrokerEventHandler{
-		HandlePublicationFunc: func(string, *Publication, StreamPosition, bool, *Publication) error {
-			received.Add(1)
+		HandlePublicationFunc: func(_ string, pub *Publication, _ StreamPosition, _ bool, _ *Publication) error {
+			last.Store(string(pub.Data))
 			return nil
 		},
 	}))
@@ -96,12 +106,7 @@ func TestRedisBroker_ShardedPubSubResubscribesOnPrimaryAfterFailover(t *testing.
 
 	ch := "sharded_failover_" + randString(6)
 	require.NoError(t, b.Subscribe(ch))
-	delivered := func() bool {
-		before := received.Load()
-		_, err := b.Publish(context.Background(), ch, []byte(`{}`), PublishOptions{})
-		return err == nil && received.Load() > before
-	}
-	require.Eventually(t, delivered, 10*time.Second, 50*time.Millisecond, "no delivery before the failover")
+	requireDelivered(t, b, ch, `"before the failover"`, &last)
 
 	ctx := context.Background()
 	shardCh := string(b.pubSubShardChannelID(0, 0, true))
@@ -154,5 +159,73 @@ func TestRedisBroker_ShardedPubSubResubscribesOnPrimaryAfterFailover(t *testing.
 	require.Eventually(t, func() bool { return subscribers(promoted) == 1 }, 15*time.Second, 100*time.Millisecond,
 		"the sharded subscription isn't on the promoted primary")
 	require.Zero(t, subscribers(oldPrimary), "nothing left subscribed on the demoted primary")
-	require.Eventually(t, delivered, 10*time.Second, 50*time.Millisecond, "no delivery after the failover")
+	requireDelivered(t, b, ch, `"after the failover"`, &last)
+}
+
+// While a slot migrates, its owner answers ASK to a command with a key it
+// doesn't have, but still accepts SSUBSCRIBE. A PUB/SUB connection restarted
+// then must subscribe: a migration which was interrupted leaves the slot in
+// this state until someone repairs the cluster.
+func TestRedisBroker_ShardedPubSubResubscribesDuringSlotMigration(t *testing.T) {
+	node, err := New(Config{})
+	require.NoError(t, err)
+	s, err := NewRedisShard(node, RedisShardConfig{
+		ClusterAddresses: []string{"127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003"},
+		IOTimeout:        5 * time.Second,
+	})
+	require.NoError(t, err)
+	addCleanup(t, s.Close)
+	b, err := NewRedisBroker(node, RedisBrokerConfig{
+		Prefix:                     getUniquePrefix(),
+		Shards:                     []*RedisShard{s},
+		NumShardedPubSubPartitions: 1,
+	})
+	require.NoError(t, err)
+	var last atomic.Value
+	require.NoError(t, b.RegisterEventHandler(&testBrokerEventHandler{
+		HandlePublicationFunc: func(_ string, pub *Publication, _ StreamPosition, _ bool, _ *Publication) error {
+			last.Store(string(pub.Data))
+			return nil
+		},
+	}))
+	addCleanup(t, func() { _ = b.Close(context.Background()) })
+
+	ch := "slot_migration_" + randString(6)
+	// Right after a previous test's failback the connection may need a retry.
+	require.Eventually(t, func() bool { return b.Subscribe(ch) == nil }, 10*time.Second, 50*time.Millisecond)
+	requireDelivered(t, b, ch, `"before the migration"`, &last)
+
+	// The slot is only marked as migrating, nothing moves.
+	ctx := context.Background()
+	slot, err := s.client.Do(ctx, s.client.B().ClusterKeyslot().Key(string(b.pubSubShardChannelID(0, 0, true))).Build()).AsInt64()
+	require.NoError(t, err)
+	owner, _ := slotOwners(s.client, slot)
+	nodes := s.client.Nodes()
+	require.Contains(t, nodes, owner)
+	// Another primary: Redis refuses a replica as the target.
+	target := owner
+	for other := int64(0); other < 16384 && target == owner; other += 1024 {
+		target, _ = slotOwners(s.client, other)
+	}
+	require.NotEqual(t, owner, target)
+	require.Contains(t, nodes, target)
+	targetID, err := nodes[target].Do(ctx, nodes[target].B().ClusterMyid().Build()).ToString()
+	require.NoError(t, err)
+	addCleanup(t, func() {
+		require.NoError(t, nodes[owner].Do(ctx, nodes[owner].B().ClusterSetslot().Slot(slot).Stable().Build()).Error())
+	})
+	require.NoError(t, nodes[owner].Do(ctx, nodes[owner].B().ClusterSetslot().Slot(slot).Migrating().NodeId(targetID).Build()).Error())
+
+	w := b.shards[0]
+	conn := func() rueidis.DedicatedClient {
+		w.subClientsMu.Lock()
+		defer w.subClientsMu.Unlock()
+		return w.subClients[0][0]
+	}
+	oldConn := conn()
+	require.NotNil(t, oldConn)
+	oldConn.Close()
+	require.Eventually(t, func() bool { c := conn(); return c != nil && c != oldConn }, 10*time.Second, 10*time.Millisecond,
+		"the connection did not subscribe again")
+	requireDelivered(t, b, ch, `"during the migration"`, &last)
 }
