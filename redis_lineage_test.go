@@ -378,3 +378,28 @@ func TestRedisLineage_NotReadyServerIsNotKindWithoutGate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, lineageGate, mode)
 }
+
+// Calls to one primary of a Redis Cluster don't put off the probe of the others.
+func TestRedisLineage_CalledSincePerPrimary(t *testing.T) {
+	now := time.Now()
+	a := lineagePrimary{slots: [][2]int{{0, 5460}, {16383, 16383}}}
+	b := lineagePrimary{slots: [][2]int{{5461, 16382}}}
+
+	l := newRedisLineage(&RedisShard{isCluster: true, closeCh: make(chan struct{})}, "p")
+	l.noteCall(1, now) // The probe isn't started.
+	require.False(t, l.calledSince(a, now))
+	l.trackCalls()
+	require.False(t, l.calledSince(a, now))
+	for _, slot := range []int{0, 5460, 16383} {
+		l.trackCalls()
+		l.noteCall(slot, now)
+		require.True(t, l.calledSince(a, now), slot)
+		require.False(t, l.calledSince(a, now.Add(time.Nanosecond)), slot)
+		require.False(t, l.calledSince(b, now), slot)
+	}
+
+	l = newRedisLineage(&RedisShard{closeCh: make(chan struct{})}, "p")
+	l.trackCalls()
+	l.noteCall(l.slotIndex("any"), now)
+	require.True(t, l.calledSince(lineagePrimary{slots: [][2]int{{0, 0}}}, now))
+}

@@ -50,7 +50,8 @@ import (
 //     they know to each other with their node info, for a restarted node.
 //   - The idle probe: a node that made no call to a server for a second calls
 //     it, so a server promoted while no traffic reached it opens its gate (and
-//     rotates) before a failback could hide it.
+//     rotates) before a failback could hide it. In Redis Cluster each primary is
+//     judged by the calls to its own slots.
 //   - Reused offsets: a subscriber seeing an offset a server already gave out
 //     (see offsetWatermarks) rotates the server's lineage.
 //
@@ -509,9 +510,12 @@ type redisLineage struct {
 	// shards: tokens are unique).
 	left *lineageLeftTokens
 
-	// lastCall is when this node last called the shard (UnixNano), for the
-	// idle probe.
-	lastCall atomic.Int64
+	// lastCalls is when this node last called the shard (UnixNano), for the
+	// idle probe: one time outside Redis Cluster, one per slot in Redis Cluster,
+	// as calls to one primary tell nothing about the others. Per slot, not per
+	// primary, so that a call doesn't need to know which primary serves it. Nil
+	// until the probe starts.
+	lastCalls atomic.Pointer[[]atomic.Int64]
 
 	probeOnce sync.Once
 	stats     lineageStats
@@ -791,11 +795,11 @@ var lineageMarkerShas sync.Map
 // following the server's token on a LINEAGE error - unless it is a token this
 // node saw replaced: then the server is a stale copy and the gate rotates.
 func (l *redisLineage) exec(ctx context.Context, s *lineageScript, keys, args []string) rueidis.RedisResult {
-	l.lastCall.Store(time.Now().UnixNano())
+	slot := l.slotIndex(keys[0])
+	l.noteCall(slot, time.Now())
 	if l.node != nil {
 		l.node.awaitLineagePeers(ctx)
 	}
-	slot := l.slotIndex(keys[0])
 	for attempt := 0; attempt < 5; attempt++ {
 		token := l.token(slot)
 		if token == "" {
@@ -1284,8 +1288,8 @@ var lineageProbeIntervalNs atomic.Int64
 
 func init() { lineageProbeIntervalNs.Store(int64(time.Second)) }
 
-// lineageProbeInterval: a node that made no call to a shard for this long
-// calls each of its primaries.
+// lineageProbeInterval: a node that made no call to a primary of a shard for
+// this long calls it.
 func lineageProbeInterval() time.Duration {
 	return time.Duration(lineageProbeIntervalNs.Load())
 }
@@ -1299,49 +1303,105 @@ func (l *redisLineage) startProbe() {
 		return
 	}
 	l.probeOnce.Do(func() {
+		l.trackCalls()
 		go l.runProbe()
 	})
+}
+
+// trackCalls makes noteCall record the calls.
+func (l *redisLineage) trackCalls() {
+	slots := 1
+	if l.shard.isCluster {
+		slots = 16384
+	}
+	calls := make([]atomic.Int64, slots)
+	l.lastCalls.Store(&calls)
+}
+
+func (l *redisLineage) noteCall(slot int, at time.Time) {
+	if calls := l.lastCalls.Load(); calls != nil {
+		(*calls)[slot].Store(at.UnixNano())
+	}
+}
+
+// calledSince tells whether the node called the primary at or after since.
+func (l *redisLineage) calledSince(p lineagePrimary, since time.Time) bool {
+	calls := l.lastCalls.Load()
+	if calls == nil {
+		return false
+	}
+	for _, r := range p.slots {
+		for slot := r[0]; slot <= r[1]; slot++ {
+			if (*calls)[slot].Load() >= since.UnixNano() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (l *redisLineage) runProbe() {
 	interval := lineageProbeInterval()
 	t := time.NewTicker(interval)
 	defer t.Stop()
-	var keys []string
-	var keysAt time.Time
+	var primaries []lineagePrimary
+	var primariesAt time.Time
+	// probing has the keys of the primaries being called. The loop doesn't wait
+	// for the calls: a primary which hangs must not put off the probe of others.
+	var probing sync.Map
+	if !l.shard.isCluster {
+		primaries = []lineagePrimary{{key: l.keyForSlot(0), slots: [][2]int{{0, 0}}}}
+	}
 	for {
 		select {
 		case <-l.shard.closeCh:
 			return
 		case <-t.C:
-			if time.Since(time.Unix(0, l.lastCall.Load())) < interval {
-				continue // the node calls the shard anyway
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if !l.shard.isCluster {
-				keys = []string{l.keyForSlot(0)}
-			} else if keys == nil || time.Since(keysAt) > lineageProbeSlotsRefresh {
-				if k, err := l.primaryKeys(ctx); err == nil {
-					keys, keysAt = k, time.Now()
+			if l.shard.isCluster && (primaries == nil || time.Since(primariesAt) > lineageProbeSlotsRefresh) {
+				ctx, cancel := context.WithTimeout(context.Background(), lineageProbeTimeout)
+				if p, err := l.primaries(ctx); err == nil {
+					primaries, primariesAt = p, time.Now()
 				}
+				cancel()
 			}
-			for _, key := range keys {
-				_ = l.exec(ctx, l.ping, []string{key}, nil).Error()
+			since := time.Now().Add(-interval)
+			for _, p := range primaries {
+				if l.calledSince(p, since) {
+					continue // the node calls the primary anyway
+				}
+				if _, running := probing.LoadOrStore(p.key, struct{}{}); running {
+					continue
+				}
+				go func() {
+					defer probing.Delete(p.key)
+					ctx, cancel := context.WithTimeout(context.Background(), lineageProbeTimeout)
+					defer cancel()
+					_ = l.exec(ctx, l.ping, []string{p.key}, nil).Error()
+				}()
 			}
-			cancel()
 		}
 	}
 }
 
-// primaryKeys returns a lineage key served by each primary of a Redis Cluster.
-func (l *redisLineage) primaryKeys(ctx context.Context) ([]string, error) {
+// lineageProbeTimeout bounds the probe's call to one primary.
+const lineageProbeTimeout = 5 * time.Second
+
+// lineagePrimary is a primary of a shard: a lineage key it serves, and the slot
+// ranges it serves (both ends included; slot 0 outside Redis Cluster).
+type lineagePrimary struct {
+	key   string
+	slots [][2]int
+}
+
+// primaries returns the primaries of a Redis Cluster which serve slots.
+func (l *redisLineage) primaries(ctx context.Context) ([]lineagePrimary, error) {
 	c := l.shard.client
 	slots, err := c.Do(ctx, c.B().ClusterSlots().Build()).ToArray()
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(slots))
-	seen := map[string]bool{}
+	primaries := make([]lineagePrimary, 0, len(slots))
+	seen := map[string]int{} // address to index in primaries
 	for _, r := range slots {
 		e, err := r.ToArray()
 		if err != nil || len(e) < 3 {
@@ -1351,6 +1411,10 @@ func (l *redisLineage) primaryKeys(ctx context.Context) ([]string, error) {
 		if err != nil {
 			continue
 		}
+		to, err := e[1].AsInt64()
+		if err != nil || from < 0 || to > 16383 {
+			continue
+		}
 		m, err := e[2].ToArray()
 		if err != nil || len(m) < 2 {
 			continue
@@ -1358,13 +1422,15 @@ func (l *redisLineage) primaryKeys(ctx context.Context) ([]string, error) {
 		host, _ := m[0].ToString()
 		port, _ := m[1].AsInt64()
 		addr := host + ":" + strconv.FormatInt(port, 10)
-		if seen[addr] {
-			continue
+		i, ok := seen[addr]
+		if !ok {
+			i = len(primaries)
+			seen[addr] = i
+			primaries = append(primaries, lineagePrimary{key: l.keyForSlot(int(from))})
 		}
-		seen[addr] = true
-		keys = append(keys, l.keyForSlot(int(from)))
+		primaries[i].slots = append(primaries[i].slots, [2]int{int(from), int(to)})
 	}
-	return keys, nil
+	return primaries, nil
 }
 
 var (
@@ -1461,7 +1527,7 @@ func (l *redisLineage) tokenServedElsewhere(ctx context.Context, c rueidis.Dedic
 	if err != nil {
 		return false, err
 	}
-	keys, err := l.primaryKeys(ctx)
+	primaries, err := l.primaries(ctx)
 	if err != nil {
 		return false, nil
 	}
@@ -1470,13 +1536,13 @@ func (l *redisLineage) tokenServedElsewhere(ctx context.Context, c rueidis.Dedic
 		mine[s] = true
 	}
 	client := l.shard.client
-	for _, key := range keys {
-		if mine[int(redisKeySlot(key))] {
+	for _, p := range primaries {
+		if mine[int(redisKeySlot(p.key))] {
 			continue
 		}
 		// The marker script, keyed to reach that primary: it runs only where
 		// it is loaded.
-		if client.Do(ctx, client.B().Evalsha().Sha1(msha).Numkeys(1).Key(key).Build()).Error() == nil {
+		if client.Do(ctx, client.B().Evalsha().Sha1(msha).Numkeys(1).Key(p.key).Build()).Error() == nil {
 			return true, nil
 		}
 	}
