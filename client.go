@@ -1085,7 +1085,7 @@ func (c *Client) updateChannelPresence(ch string, chCtx ChannelContext) error {
 	if channelHasFlag(chCtx.flags, flagEmitPresence) {
 		// With join/leave a client whose entry vanished (eviction) is added
 		// back with a join; a present one is touched silently.
-		err := c.node.addPresence(ch, info, AddPresenceOptions{EmitJoin: channelHasFlag(chCtx.flags, flagEmitJoinLeave)})
+		err := c.node.addPresence(ch, info, AddPresenceOptions{EmitJoin: channelHasFlag(chCtx.flags, flagEmitJoinLeave), Refresh: true})
 		if err != nil {
 			return err
 		}

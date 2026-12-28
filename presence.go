@@ -96,6 +96,11 @@ type AddPresenceOptions struct {
 	// SkipStore stores nothing: only the join is published, unconditionally
 	// (with EmitJoin). Used for channels with join/leave but without presence.
 	SkipStore bool
+	// Refresh marks the periodic presence update of a client this node already
+	// added, as opposed to the add of its subscribe. RedisPresenceManager
+	// without LeaveOnExpire publishes no join for it, also if the client's
+	// entry was gone: no leave was published for it.
+	Refresh bool
 }
 
 // AddPresenceResult is the result of AddPresence.

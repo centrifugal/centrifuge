@@ -3,6 +3,7 @@
 -- KEYS[2] - presence hash key
 -- KEYS[3] - per-user zset key
 -- KEYS[4] - per-user hash key
+-- The rest of the keys, and ARGV from 11, are absent in calls without the sweep:
 -- KEYS[5] - join/leave mark key: a set of client IDs (zset mode), a zset of
 --           client ID -> expire at (hash field TTL mode). Used with the sweep.
 -- KEYS[6] - sweep index key (zset of channels). Used with the sweep.
@@ -29,8 +30,9 @@
 -- ARGV[15] - ordered presence "0" or "1"
 -- Returns {joined, join time}: joined is 1 if join was published, 0
 -- otherwise; the join time (Unix ms) is 0 when the channel is not ordered.
+-- Nil (cheaper) instead of {0, 0}.
 
-local sweep = ARGV[11] ~= '0'
+local sweep = ARGV[11] == '1'
 local marked = sweep and ARGV[8] ~= '0'
 local fieldTTL = ARGV[7] ~= '0'
 local keyExpire = ARGV[1]
@@ -149,10 +151,14 @@ if sweep and not isNewClient and (not fieldTTL or marked) then
         end
         if not due or tonumber(earliest) - tonumber(due) >= tonumber(ARGV[1]) / 20 then
             redis.call("zadd", KEYS[6], earliest, ARGV[12])
-            redis.call("expire", KEYS[6], ARGV[14])
-            redis.call("expire", KEYS[5], ARGV[14])
-            if ARGV[15] == '1' then
-                redis.call("expire", KEYS[7], ARGV[14])
+            -- About once per half of their long expiry.
+            local half = tonumber(ARGV[14]) / 2
+            if not due or math.floor(tonumber(earliest) / half) ~= math.floor(tonumber(due) / half) then
+                redis.call("expire", KEYS[6], ARGV[14])
+                redis.call("expire", KEYS[5], ARGV[14])
+                if ARGV[15] == '1' then
+                    redis.call("expire", KEYS[7], ARGV[14])
+                end
             end
         end
     end
@@ -162,4 +168,6 @@ if ARGV[8] ~= '0' and isNewClient then
     redis.call(ARGV[10], ARGV[9], "j" .. ARGV[4])
     return {1, joinedAt}
 end
-return {0, joinedAt}
+if joinedAt ~= 0 then
+    return {0, joinedAt}
+end

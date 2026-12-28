@@ -89,12 +89,21 @@ type RedisPresenceManagerConfig struct {
 	// ReadFromReplica enables reading presence information from replica Redis servers.
 	// This only works in Redis Cluster and Sentinel setups and requires replica client
 	// to be initialized in each RedisShard using RedisShardConfig.ReplicaClientEnabled.
-	// In Redis Cluster without NumShardedPubSubPartitions it also requires
-	// UseHashFieldTTL: there reads remove expired entries themselves.
+	// It also requires UseHashFieldTTL or LeaveOnExpire: with neither, reads
+	// remove expired entries themselves.
 	// Unordered pages (PresenceOptions.Limit without Ordered) are still read
 	// from the primary: their cursor is valid only in the Redis server which
 	// returned it, and nodes read from different replicas.
 	ReadFromReplica bool
+
+	// LeaveOnExpire publishes leaves of the clients whose presence expired: their
+	// node crashed, or their removal failed. Without it such a client just
+	// disappears from presence after PresenceTTL, no leave is published. The
+	// nodes look for expired presence in the background then, so a leave comes up
+	// to tens of seconds after PresenceTTL, and a presence update costs Redis
+	// more. OrderedPresence requires it. In Redis Cluster it requires
+	// NumShardedPubSubPartitions.
+	LeaveOnExpire bool
 
 	// LoadSHA1 enables loading SHA1 from Redis via SCRIPT LOAD instead of calculating
 	// it on the client side. This is useful for FIPS compliance. It is always on
@@ -131,11 +140,10 @@ type RedisPresenceManagerConfig struct {
 	// RedisBrokerConfig.PubSubQueueMaxSize. Zero value means 64MB.
 	PubSubQueueMaxSize int
 
-	// sweepInterval is how often the nodes look for expired presence (see
-	// presence_sweep.go). Zero means the default (sweepInterval method), negative
-	// disables the sweep (expired entries are then deleted by reads, as
-	// without the sweep). Not exported: the default is expected to work, the
-	// knob exists for tests.
+	// sweepInterval is how often the nodes look for expired presence with
+	// LeaveOnExpire (see presence_sweep.go). Zero means the default
+	// (sweepInterval method). Not exported: the default is expected to work,
+	// the knob exists for tests.
 	sweepInterval time.Duration
 
 	// Join/leave PUB/SUB tuning, internal (as in RedisBrokerConfig).
@@ -201,6 +209,14 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 		config.LoadSHA1 = true
 	}
 
+	if config.LeaveOnExpire {
+		for _, s := range config.Shards {
+			if !redisPresenceSweeps(s, config) {
+				return nil, errors.New("presence: LeaveOnExpire requires NumShardedPubSubPartitions in Redis Cluster")
+			}
+		}
+	}
+
 	if config.OrderedPresence != nil {
 		// The order key is kept exact by the presence scripts and the sweep:
 		// Redis expiring hash fields itself, or reads deleting expired
@@ -208,13 +224,8 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 		if config.UseHashFieldTTL {
 			return nil, errors.New("presence: OrderedPresence can't be used with UseHashFieldTTL")
 		}
-		if config.sweepInterval < 0 {
-			return nil, errors.New("presence: OrderedPresence requires the presence sweep")
-		}
-		for _, s := range config.Shards {
-			if !redisPresenceSweeps(s, config) {
-				return nil, errors.New("presence: OrderedPresence requires NumShardedPubSubPartitions in Redis Cluster")
-			}
+		if !config.LeaveOnExpire {
+			return nil, errors.New("presence: OrderedPresence requires LeaveOnExpire")
 		}
 	}
 
@@ -222,10 +233,8 @@ func NewRedisPresenceManager(n *Node, config RedisPresenceManagerConfig) (*Redis
 		// Replicas take read-only scripts. Reads are read-only with the sweep
 		// (it removes expired entries) or with hash field TTL (Redis does);
 		// without both, a read removes expired entries itself.
-		for _, s := range config.Shards {
-			if !redisPresenceSweeps(s, config) {
-				return nil, errors.New("presence: ReadFromReplica requires UseHashFieldTTL in Redis Cluster without NumShardedPubSubPartitions")
-			}
+		if !config.LeaveOnExpire {
+			return nil, errors.New("presence: ReadFromReplica requires UseHashFieldTTL or LeaveOnExpire")
 		}
 	}
 
@@ -321,7 +330,15 @@ func (m *RedisPresenceManager) AddPresence(ctx context.Context, ch string, info 
 		}
 		return AddPresenceResult{Joined: true}, nil
 	}
-	return m.addPresence(ctx, s, ch, info.ClientID, info, opts.EmitJoin)
+	return m.addPresence(ctx, s, ch, info.ClientID, info, m.emitsJoin(s, opts))
+}
+
+// emitsJoin tells whether an add publishes a join if its entry is new. Without
+// the sweep a refresh does not: reads delete expired entries, so after an outage
+// of Redis longer than PresenceTTL the refreshes of live clients would publish
+// joins again, with no leaves before them.
+func (m *RedisPresenceManager) emitsJoin(s *RedisShard, opts AddPresenceOptions) bool {
+	return opts.EmitJoin && (!opts.Refresh || m.sweepEnabled(s))
 }
 
 func boolArg(b bool) string {
@@ -388,6 +405,11 @@ func (m *RedisPresenceManager) addPresence(ctx context.Context, s *RedisShard, c
 	if err != nil {
 		return AddPresenceResult{}, err
 	}
+	if !m.sweepEnabled(s) {
+		// Redis pays for each key and argument of the call: only what the
+		// script uses then.
+		keys, args = keys[:4], args[:10]
+	}
 	resp := m.addPresenceScript.Exec(ctx, s.client, keys, args)
 	s.noteError(resp.Error())
 	m.holdSweep(s, resp.Error())
@@ -400,7 +422,8 @@ func (m *RedisPresenceManager) addPresence(ctx context.Context, s *RedisShard, c
 	return addPresenceResult(resp.ToArray())
 }
 
-// addPresenceResult parses the reply of presence_add.lua: {joined, join time}.
+// addPresenceResult parses the reply of presence_add.lua: {joined, join time},
+// or nil (handled by the caller) when both are 0.
 func addPresenceResult(reply []rueidis.RedisMessage, err error) (AddPresenceResult, error) {
 	if err != nil {
 		return AddPresenceResult{}, err
@@ -457,6 +480,9 @@ func (m *RedisPresenceManager) removePresence(ctx context.Context, s *RedisShard
 	keys, args, err := m.removePresenceScriptKeysArgs(s, ch, info, emitLeave)
 	if err != nil {
 		return RemovePresenceResult{}, err
+	}
+	if !m.sweepEnabled(s) {
+		keys, args = keys[:4], args[:8] // as in addPresence
 	}
 	resp := m.remPresenceScript.Exec(ctx, s.client, keys, args)
 	s.noteError(resp.Error())

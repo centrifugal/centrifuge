@@ -640,8 +640,8 @@ func TestNewRedisPresenceManagerErrors(t *testing.T) {
 	// With the sweep reads are read-only: no UseHashFieldTTL needed, only the
 	// replica client.
 	for _, conf := range []RedisPresenceManagerConfig{
-		{Shards: []*RedisShard{{}}, ReadFromReplica: true},
-		{Shards: []*RedisShard{{isCluster: true}}, ReadFromReplica: true, NumShardedPubSubPartitions: 4},
+		{Shards: []*RedisShard{{}}, ReadFromReplica: true, LeaveOnExpire: true},
+		{Shards: []*RedisShard{{isCluster: true}}, ReadFromReplica: true, LeaveOnExpire: true, NumShardedPubSubPartitions: 4},
 	} {
 		_, err = NewRedisPresenceManager(node, conf)
 		require.Error(t, err)
@@ -654,14 +654,13 @@ func TestNewRedisPresenceManagerErrors(t *testing.T) {
 		conf RedisPresenceManagerConfig
 		err  string
 	}{
-		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}}, OrderedPresence: ordered, UseHashFieldTTL: true}, "UseHashFieldTTL"},
-		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}, {isCluster: true}}, OrderedPresence: ordered}, "NumShardedPubSubPartitions"},
-		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}}, OrderedPresence: ordered, sweepInterval: -1}, "sweep"},
+		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}}, OrderedPresence: ordered, LeaveOnExpire: true, UseHashFieldTTL: true}, "OrderedPresence can't be used with UseHashFieldTTL"},
+		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}}, OrderedPresence: ordered}, "OrderedPresence requires LeaveOnExpire"},
+		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}, {isCluster: true}}, LeaveOnExpire: true}, "LeaveOnExpire requires NumShardedPubSubPartitions"},
 	} {
 		_, err = NewRedisPresenceManager(node, c.conf)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), c.err)
-		require.Contains(t, err.Error(), "OrderedPresence")
 	}
 
 	// ReadFromReplica with UseHashFieldTTL but no replica client initialized.
@@ -683,6 +682,14 @@ type redisJoinLeaveCase struct {
 	precomputed bool
 	// ordered is RedisPresenceManagerConfig.OrderedPresence (newRedisSweepManager).
 	ordered func(string) bool
+	// noExpireLeave: without LeaveOnExpire, the default of applications.
+	noExpireLeave bool
+}
+
+// leaveOnExpire is RedisPresenceManagerConfig.LeaveOnExpire of the case: on
+// where it is available, unless the case is without it.
+func (c redisJoinLeaveCase) leaveOnExpire() bool {
+	return !c.noExpireLeave && (!c.cluster || c.partitions > 0)
 }
 
 var redisJoinLeaveCases = []redisJoinLeaveCase{
@@ -695,6 +702,10 @@ var redisJoinLeaveCases = []redisJoinLeaveCase{
 	{name: "cluster_sharded", cluster: true, partitions: 4},
 	{name: "cluster_sharded_mapping_field_ttl", cluster: true, partitions: 4, mapping: true, fieldTTL: true},
 	{name: "cluster_sharded_precomputed", cluster: true, partitions: 16, precomputed: true},
+	{name: "no_expire_leave", noExpireLeave: true},
+	{name: "no_expire_leave_mapping", noExpireLeave: true, mapping: true},
+	{name: "no_expire_leave_field_ttl_mapping", noExpireLeave: true, fieldTTL: true, mapping: true},
+	{name: "no_expire_leave_cluster_sharded", noExpireLeave: true, cluster: true, partitions: 4},
 }
 
 // newRedisJoinLeaveManager creates a RedisPresenceManager on its own node
@@ -716,6 +727,7 @@ func newRedisJoinLeaveManager(t *testing.T, c redisJoinLeaveCase, prefix string,
 		NumShardedPubSubPartitions:  c.partitions,
 		UsePrecomputedPartitionTags: c.precomputed,
 		OrderedPresence:             c.ordered,
+		LeaveOnExpire:               c.leaveOnExpire(),
 	})
 	require.NoError(t, err)
 	require.NoError(t, pm.RegisterEventHandler(h))
@@ -1624,6 +1636,9 @@ func redisPresencePages(t *testing.T, pm *RedisPresenceManager, ch string, limit
 func TestRedisPresencePages(t *testing.T) {
 	t.Parallel()
 	for _, c := range redisJoinLeaveCases {
+		if c.noExpireLeave && c.fieldTTL {
+			continue // Redis expires the fields by its own clock, not the test's.
+		}
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			var clock atomic.Int64
@@ -1745,6 +1760,7 @@ func newRedisSweepManager(t *testing.T, c redisJoinLeaveCase, prefix string, h P
 		UseHashFieldTTL:             c.fieldTTL,
 		NumShardedPubSubPartitions:  c.partitions,
 		UsePrecomputedPartitionTags: c.precomputed,
+		LeaveOnExpire:               c.leaveOnExpire(),
 		sweepInterval:               sweepInterval,
 		OrderedPresence:             c.ordered,
 		sweepIdleWaitMax:            fastSweepIdleWait(sweepInterval),
@@ -1991,7 +2007,7 @@ func TestRedisPresenceSweepHeldAtStart(t *testing.T) {
 	node, err := New(Config{LogLevel: LogLevelNone})
 	require.NoError(t, err)
 	s := newStandaloneTestShard(t)
-	pm, err := NewRedisPresenceManager(node, RedisPresenceManagerConfig{Prefix: getUniquePrefix(), Shards: []*RedisShard{s}, sweepInterval: time.Hour})
+	pm, err := NewRedisPresenceManager(node, RedisPresenceManagerConfig{Prefix: getUniquePrefix(), Shards: []*RedisShard{s}, LeaveOnExpire: true, sweepInterval: time.Hour})
 	require.NoError(t, err)
 	addCleanup(t, func() { _ = pm.Close(context.Background()) })
 	var clock atomic.Int64
@@ -2525,7 +2541,7 @@ func newSharedSweepManagers(t *testing.T, num, known, partitions int, interval, 
 		require.NoError(t, err)
 		s.client = callCounter{s.client, "ZRANGE", calls}
 		pm, err := NewRedisPresenceManager(node, RedisPresenceManagerConfig{
-			Prefix: prefix, Shards: []*RedisShard{s}, PresenceTTL: ttl, NumShardedPubSubPartitions: partitions, sweepInterval: interval,
+			Prefix: prefix, Shards: []*RedisShard{s}, PresenceTTL: ttl, NumShardedPubSubPartitions: partitions, LeaveOnExpire: true, sweepInterval: interval,
 		})
 		require.NoError(t, err)
 		addCleanup(t, func() {
@@ -2565,7 +2581,8 @@ func TestRedisPresenceSweepReadsDoNotGrowWithNodes(t *testing.T) {
 	perInterval := float64(reads.Load()) / intervals
 	t.Logf("%.0f reads per interval of %d partitions, %d nodes", perInterval, partitions, nodes)
 	require.Greater(t, perInterval, 0.5*partitions, "partitions not read")
-	require.Less(t, perInterval, 1.5*sharedReadsPerInterval*partitions)
+	// And one read more after each sweep, until nothing is due.
+	require.Less(t, perInterval, 2.0*sharedReadsPerInterval*partitions)
 }
 
 // Expired entries are swept while most of the nodes known do not sweep (just
@@ -2688,7 +2705,7 @@ func TestRedisPresenceRefreshRenewsSweepKeys(t *testing.T) {
 			for _, key := range keys {
 				require.NoError(t, s.client.Do(ctx, s.client.B().Expire().Key(key).Seconds(100).Build()).Error())
 			}
-			clock.Add(8)
+			clock.Add(int64(sweepOnlyExpireSeconds(pm.sweepKeyExpireSeconds()))/2 + 1) // Renewed once per half of the expiry.
 			_, err = pm.AddPresence(ctx, ch, info, AddPresenceOptions{EmitJoin: true})
 			require.NoError(t, err)
 			for _, key := range keys {
@@ -2792,5 +2809,67 @@ func TestRedisPresenceSweepIndexTakesWholeChannel(t *testing.T) {
 			require.False(t, ok)
 			require.Eventually(t, func() bool { return len(h.get()) == 2*n }, 5*time.Second, 10*time.Millisecond)
 		})
+	}
+}
+
+// Without LeaveOnExpire a refresh publishes no join, also when a read deleted
+// the client's expired entry (its updates failed for longer than the TTL):
+// nothing published a leave. With it the sweep did, or will.
+func TestRedisPresenceRefreshJoin(t *testing.T) {
+	t.Parallel()
+	for _, c := range redisJoinLeaveCases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := &recordingPresenceHandler{}
+			pm := newRedisJoinLeaveManager(t, c, getUniquePrefix(), h)
+			const ch = "room"
+			ctx, s := context.Background(), pm.getShard(ch)
+			info := &ClientInfo{ClientID: "a", UserID: "u"}
+			require.NoError(t, pm.Subscribe(ch))
+			res, err := pm.AddPresence(ctx, ch, info, AddPresenceOptions{EmitJoin: true})
+			require.NoError(t, err)
+			require.True(t, res.Joined)
+			for _, key := range []channelID{pm.presenceHashKey(s, ch), pm.presenceSetKey(s, ch)} {
+				require.NoError(t, s.client.Do(ctx, s.client.B().Del().Key(string(key)).Build()).Error())
+			}
+			res, err = pm.AddPresence(ctx, ch, info, AddPresenceOptions{EmitJoin: true, Refresh: true})
+			require.NoError(t, err)
+			require.Equal(t, c.leaveOnExpire(), res.Joined)
+			// The entry is back, and its removal publishes the leave.
+			p, err := presenceAll(pm, ch)
+			require.NoError(t, err)
+			require.Contains(t, p, "a")
+			left, err := pm.RemovePresence(ctx, ch, info, RemovePresenceOptions{EmitLeave: true})
+			require.NoError(t, err)
+			require.True(t, left.Left)
+			want := []string{"join:room:a", "leave:room:a"}
+			if c.leaveOnExpire() {
+				want = []string{"join:room:a", "join:room:a", "leave:room:a"}
+			}
+			requireEvents(t, h, want...)
+		})
+	}
+}
+
+// Without LeaveOnExpire presence leaves nothing in Redis but the presence keys,
+// which expire with their last entry.
+func TestRedisPresenceNoExpireLeaveKeys(t *testing.T) {
+	t.Parallel()
+	c := redisJoinLeaveCase{noExpireLeave: true, mapping: true}
+	prefix := getUniquePrefix()
+	pm := newRedisJoinLeaveManager(t, c, prefix, &recordingPresenceHandler{})
+	ctx, s := context.Background(), pm.shards[0]
+	for range 2 {
+		_, err := pm.AddPresence(ctx, "room", &ClientInfo{ClientID: "a", UserID: "u"}, AddPresenceOptions{EmitJoin: true})
+		require.NoError(t, err)
+	}
+	keys, err := s.client.Do(ctx, s.client.B().Keys().Pattern(prefix+"*").Build()).AsStrSlice()
+	require.NoError(t, err)
+	require.Len(t, keys, 4)
+	for _, key := range keys {
+		ttl, err := s.client.Do(ctx, s.client.B().Ttl().Key(key).Build()).AsInt64()
+		require.NoError(t, err)
+		require.LessOrEqual(t, ttl, int64(pm.config.PresenceTTL.Seconds()), key)
+		require.Positive(t, ttl, key)
 	}
 }

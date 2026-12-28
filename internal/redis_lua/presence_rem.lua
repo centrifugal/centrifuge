@@ -3,6 +3,7 @@
 -- KEYS[2] - presence hash key
 -- KEYS[3] - per-user zset key
 -- KEYS[4] - per-user hash key
+-- The rest of the keys, and ARGV from 9, are absent in calls without the sweep:
 -- KEYS[5] - join/leave mark key (see presence_add.lua)
 -- KEYS[6] - order key (see presence_add.lua): the member goes also in
 --           channels without ordered presence, so turning it off and on
@@ -20,21 +21,25 @@
 -- ARGV[10] - channel (sweep index member)
 -- Returns 1 if leave was published, 0 otherwise.
 
+local sweep = ARGV[9] == '1'
+
 -- HDEL returns 1 when the client was present.
 local clientExists = redis.call("hdel", KEYS[2], ARGV[1]) == 1
 if ARGV[4] == '0' then
     redis.call("zrem", KEYS[1], ARGV[1])
-    if ARGV[9] ~= '0' then
+    if sweep then
         redis.call("srem", KEYS[5], ARGV[1])
     end
-elseif ARGV[9] ~= '0' then
+elseif sweep then
     redis.call("zrem", KEYS[5], ARGV[1])
 end
-redis.call("zrem", KEYS[6], ARGV[1])
--- No entry left: nothing to sweep (or the sweep would visit every channel which
--- was closed, a TTL later).
-if ARGV[9] ~= '0' and clientExists and redis.call("exists", KEYS[2]) == 0 then
-    redis.call("zrem", KEYS[7], ARGV[10])
+if sweep then
+    redis.call("zrem", KEYS[6], ARGV[1])
+    -- No entry left: nothing to sweep (or the sweep would visit every channel
+    -- which was closed, a TTL later).
+    if clientExists and redis.call("exists", KEYS[2]) == 0 then
+        redis.call("zrem", KEYS[7], ARGV[10])
+    end
 end
 
 if ARGV[3] ~= '0' and clientExists then

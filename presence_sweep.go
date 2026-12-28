@@ -9,7 +9,9 @@ import (
 	"github.com/redis/rueidis"
 )
 
-// The presence expiry sweep of RedisPresenceManager.
+// The presence expiry sweep of RedisPresenceManager (LeaveOnExpire). Without it
+// reads delete expired entries, the presence keys expire with their last entry,
+// and no leave is published for either.
 //
 // The nodes remove expired presence entries and publish the leaves of the
 // entries added with join/leave (the mark), so the clients of a crashed node
@@ -29,8 +31,7 @@ import (
 // update it with: standalone Redis (one index per shard), Redis Cluster with
 // sharded PUB/SUB (one per partition). In a Redis Cluster without partitions
 // presence keys are tagged by channel and the index could not be updated
-// atomically with them: there is no sweep, reads delete expired entries as
-// before, and the clients of a crashed node get no leave.
+// atomically with them: LeaveOnExpire is refused.
 
 const (
 	// defaultPresenceSweepInterval is the default interval of the sweep, see
@@ -53,14 +54,11 @@ func (m *RedisPresenceManager) sweepEnabled(s *RedisShard) bool {
 	return redisPresenceSweeps(s, m.config)
 }
 
-// redisPresenceSweeps tells whether a shard's presence is swept: it needs
-// the co-located sweep index, which a Redis Cluster only has with sharded
-// PUB/SUB partitions.
+// redisPresenceSweeps tells whether a shard's presence is swept: with
+// LeaveOnExpire, which needs the co-located sweep index. A Redis Cluster only
+// has it with sharded PUB/SUB partitions.
 func redisPresenceSweeps(s *RedisShard, config RedisPresenceManagerConfig) bool {
-	if config.sweepInterval < 0 {
-		return false
-	}
-	return !s.isCluster || config.NumShardedPubSubPartitions > 0
+	return config.LeaveOnExpire && (!s.isCluster || config.NumShardedPubSubPartitions > 0)
 }
 
 // sweepKeyExpireSeconds is the expiry of a channel's presence keys with the
@@ -131,17 +129,15 @@ func (m *RedisPresenceManager) sweepIndexKeys(s *RedisShard) []string {
 // startSweep starts a sweep loop per index key of every shard with the sweep.
 // The sweep starts held: the node may start just after an outage of Redis it
 // didn't see, while the clients of other nodes have not updated their expired
-// entries yet.
+// entries yet. The hold is there without the sweep too: other loops which act on
+// expired presence go by it.
 func (m *RedisPresenceManager) startSweep() {
-	if m.config.sweepInterval < 0 {
-		return
-	}
 	interval := m.sweepInterval()
 	for _, s := range m.shards {
+		m.holdSweep(s, errPresenceSweepStarted)
 		if !m.sweepEnabled(s) {
 			continue
 		}
-		m.holdSweep(s, errPresenceSweepStarted)
 		for _, key := range m.sweepIndexKeys(s) {
 			go m.runSweep(s, key, interval)
 		}
