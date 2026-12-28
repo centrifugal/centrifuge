@@ -341,12 +341,17 @@ func runPubSubLoop(
 		// and receive nothing until the liveness probe gives up. A keyed
 		// command in the slot answers MOVED there instead, which refreshes
 		// the slot map, and the loop retries on the primary. The key is the
-		// shard channel's name: same slot, under the prefix, never set.
-		if err = conn.Do(context.Background(), conn.B().Exists().Key(shardChannel).Build()).Error(); err != nil {
-			startOnce(err)
-			psm.incErrors(name, "subscribe_shard_channel")
-			node.logger.log(newErrorLogEntry(err, "pub/sub subscribe error", logFields))
-			return
+		// shard channel's name: same slot, under the prefix, never set. Other
+		// errors are left to SSUBSCRIBE, which may still work: while the slot
+		// migrates its owner answers ASK to the command, but accepts SSUBSCRIBE.
+		err = conn.Do(context.Background(), conn.B().Exists().Key(shardChannel).Build()).Error()
+		if redisErr, ok := rueidis.IsRedisErr(err); ok {
+			if _, moved := redisErr.IsMoved(); moved {
+				startOnce(err)
+				psm.incErrors(name, "subscribe_shard_channel")
+				node.logger.log(newErrorLogEntry(err, "pub/sub subscribe error", logFields))
+				return
+			}
 		}
 	}
 	if useShardedPubSub {
