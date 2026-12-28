@@ -7,6 +7,7 @@
 -- KEYS[6] - order key (see presence_add.lua): the member goes also in
 --           channels without ordered presence, so turning it off and on
 --           again finds no join time of a client which left meanwhile
+-- KEYS[7] - sweep index key (see presence_add.lua)
 -- ARGV[1] - client ID
 -- ARGV[2] - user ID
 -- ARGV[3] - enable user mapping "0" or "1"
@@ -16,6 +17,7 @@
 -- ARGV[7] - info payload for leave
 -- ARGV[8] - publish command: "publish" or "spublish"
 -- ARGV[9] - sweep "0" or "1" (see presence_add.lua)
+-- ARGV[10] - channel (sweep index member)
 -- Returns 1 if leave was published, 0 otherwise.
 
 -- HDEL returns 1 when the client was present.
@@ -29,6 +31,11 @@ elseif ARGV[9] ~= '0' then
     redis.call("zrem", KEYS[5], ARGV[1])
 end
 redis.call("zrem", KEYS[6], ARGV[1])
+-- No entry left: nothing to sweep (or the sweep would visit every channel which
+-- was closed, a TTL later).
+if ARGV[9] ~= '0' and clientExists and redis.call("exists", KEYS[2]) == 0 then
+    redis.call("zrem", KEYS[7], ARGV[10])
+end
 
 if ARGV[3] ~= '0' and clientExists then
     local connectionsCount = redis.call("hincrby", KEYS[4], ARGV[2], -1)

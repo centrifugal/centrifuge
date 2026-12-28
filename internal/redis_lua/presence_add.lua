@@ -24,8 +24,8 @@
 -- ARGV[13] - expire seconds of the keys with the sweep: longer than the
 --            entries' TTL, so the sweep sees the last entry expire
 -- ARGV[14] - expire seconds of what only the sweep removes (mark key, sweep
---            index, marked fields in hash field TTL mode): long, the sweep
---            renews it on each visit; it runs out when no node sweeps
+--            index, marked fields in hash field TTL mode): long, renewed as
+--            the index score moves (refresh or sweep)
 -- ARGV[15] - ordered presence "0" or "1"
 -- Returns {joined, join time}: joined is 1 if join was published, 0
 -- otherwise; the join time (Unix ms) is 0 when the channel is not ordered.
@@ -134,7 +134,9 @@ end
 -- entries (and users, which the sweep removes too): a channel whose clients are
 -- all refreshed is never due and costs no sweep. Only when the score is less
 -- than half a TTL away, so most refreshes in a channel with many clients cost
--- one ZSCORE. Renews what the sweep would otherwise renew (see ARGV[14]).
+-- one ZSCORE, and only when it moves by 1/20 of a TTL: the entry of a client
+-- which is gone holds it, and refreshes rarer than half a TTL keep it near.
+-- Renews what the sweep would otherwise renew (see ARGV[14]).
 if sweep and not isNewClient and (not fieldTTL or marked) then
     local due = redis.call("zscore", KEYS[6], ARGV[12])
     if not due or tonumber(due) < tonumber(ARGV[2]) - tonumber(ARGV[1]) / 2 then
@@ -145,11 +147,13 @@ if sweep and not isNewClient and (not fieldTTL or marked) then
                 earliest = user
             end
         end
-        redis.call("zadd", KEYS[6], earliest, ARGV[12])
-        redis.call("expire", KEYS[6], ARGV[14])
-        redis.call("expire", KEYS[5], ARGV[14])
-        if ARGV[15] == '1' then
-            redis.call("expire", KEYS[7], ARGV[14])
+        if not due or tonumber(earliest) - tonumber(due) >= tonumber(ARGV[1]) / 20 then
+            redis.call("zadd", KEYS[6], earliest, ARGV[12])
+            redis.call("expire", KEYS[6], ARGV[14])
+            redis.call("expire", KEYS[5], ARGV[14])
+            if ARGV[15] == '1' then
+                redis.call("expire", KEYS[7], ARGV[14])
+            end
         end
     end
 end

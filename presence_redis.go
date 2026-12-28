@@ -437,7 +437,7 @@ func (m *RedisPresenceManager) removePresenceScriptKeysArgs(s *RedisShard, ch st
 	userSetKey := m.userSetKey(s, ch)
 	userHashKey := m.userHashKey(s, ch)
 
-	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey), string(m.markKey(s, ch)), string(m.orderKey(s, ch))}
+	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey), string(m.markKey(s, ch)), string(m.orderKey(s, ch)), m.sweepIndexKeyOrSlot(s, ch)}
 
 	var eventChannel, infoPayload string
 	if emitLeave {
@@ -449,7 +449,7 @@ func (m *RedisPresenceManager) removePresenceScriptKeysArgs(s *RedisShard, ch st
 		infoPayload = convert.BytesToString(infoBytes)
 	}
 	useUserMapping := m.useUserMappingArg(ch)
-	args := []string{info.ClientID, info.UserID, useUserMapping, m.useHashFieldTTLArg(), boolArg(emitLeave), eventChannel, infoPayload, m.publishCommandArg(s), boolArg(m.sweepEnabled(s))}
+	args := []string{info.ClientID, info.UserID, useUserMapping, m.useHashFieldTTLArg(), boolArg(emitLeave), eventChannel, infoPayload, m.publishCommandArg(s), boolArg(m.sweepEnabled(s)), ch}
 	return keys, args, nil
 }
 

@@ -2699,3 +2699,68 @@ func TestRedisPresenceRefreshRenewsSweepKeys(t *testing.T) {
 		})
 	}
 }
+
+// The last client leaving takes the channel off the sweep index: no sweep of
+// it a TTL later.
+func TestRedisPresenceRemoveLastDropsSweepIndex(t *testing.T) {
+	t.Parallel()
+	for _, c := range redisSweepCases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, nil)
+			const ch = "room"
+			ctx := context.Background()
+			a, b := &ClientInfo{ClientID: "a", UserID: "u"}, &ClientInfo{ClientID: "b", UserID: "u"}
+			for _, info := range []*ClientInfo{a, b} {
+				_, err := pm.AddPresence(ctx, ch, info, AddPresenceOptions{EmitJoin: true})
+				require.NoError(t, err)
+			}
+			for _, tt := range []struct {
+				info    *ClientInfo
+				indexed bool
+			}{{a, true}, {b, false}} {
+				_, err := pm.RemovePresence(ctx, ch, tt.info, RemovePresenceOptions{EmitLeave: true})
+				require.NoError(t, err)
+				_, ok := sweepIndexScore(t, pm, ch)
+				require.Equal(t, tt.indexed, ok)
+			}
+			// Indexed again with the next client.
+			_, err := pm.AddPresence(ctx, ch, a, AddPresenceOptions{EmitJoin: true})
+			require.NoError(t, err)
+			_, ok := sweepIndexScore(t, pm, ch)
+			require.True(t, ok)
+		})
+	}
+}
+
+// While the entry of a client which is gone keeps the channel due, refreshes
+// of the others write nothing to the index.
+func TestRedisPresenceRefreshWithoutGainKeepsSweepIndex(t *testing.T) {
+	t.Parallel()
+	for _, c := range redisSweepCases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var clock atomic.Int64
+			start := time.Now().Unix()
+			clock.Store(start)
+			pm := newRedisSweepManager(t, c, getUniquePrefix(), &recordingPresenceHandler{}, time.Hour, &clock) // PresenceTTL is 10s.
+			const ch = "room"
+			ctx, s := context.Background(), pm.getShard(ch)
+			for _, id := range []string{"gone", "a"} {
+				_, err := pm.AddPresence(ctx, ch, &ClientInfo{ClientID: id, UserID: id}, AddPresenceOptions{EmitJoin: true})
+				require.NoError(t, err)
+			}
+			index := pm.sweepIndexKey(s, ch)
+			require.NoError(t, s.client.Do(ctx, s.client.B().Expire().Key(index).Seconds(100).Build()).Error())
+			clock.Add(8)
+			_, err := pm.AddPresence(ctx, ch, &ClientInfo{ClientID: "a", UserID: "a"}, AddPresenceOptions{EmitJoin: true})
+			require.NoError(t, err)
+			score, ok := sweepIndexScore(t, pm, ch)
+			require.True(t, ok)
+			require.Equal(t, float64(start+10), score)
+			ttl, err := s.client.Do(ctx, s.client.B().Ttl().Key(index).Build()).AsInt64()
+			require.NoError(t, err)
+			require.LessOrEqual(t, ttl, int64(100)) // A write renews it.
+		})
+	}
+}
