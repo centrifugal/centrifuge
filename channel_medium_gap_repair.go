@@ -253,7 +253,7 @@ func (c *channelMedium) abandonRepair(gen uint64) {
 // subscribers get insufficient state first, as the check would have given them.
 func (c *channelMedium) failRepairLocked(tail bool) {
 	if tail {
-		c.broadcastTrackedLocked(queuedPub{isInsufficientState: true})
+		c.broadcastTrackedLocked(queuedPub{sp: c.tailTop, isInsufficientState: true})
 		// Subscribers resubscribe at the top: a gap up to it is no longer theirs,
 		// and the next publication must not start another repair for it.
 		if c.tailTop.Epoch == c.lastPosition.Epoch && c.tailTop.Offset > c.lastPosition.Offset {

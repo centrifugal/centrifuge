@@ -109,8 +109,7 @@ type channelMedium struct {
 
 type nodeSubset interface {
 	handlePublication(ch string, sp StreamPosition, pub, prevPub *Publication, localPrevPub *Publication) error
-	streamTop(ch string, historyMetaTTL, historyMetaTTLInitial time.Duration) (StreamPosition, error)
-	mapStreamTop(ch string) (StreamPosition, error)
+	positionCheckTop(ch string, isMap bool, historyMetaTTL, historyMetaTTLInitial time.Duration) (StreamPosition, error)
 	// readStreamSince reads at most limit publications after since, and the stream top.
 	readStreamSince(ctx context.Context, ch string, isMap bool, since StreamPosition, limit int, historyMetaTTL time.Duration) ([]*Publication, StreamPosition, error)
 	incGapRepair(ch string, result string, publications int)
@@ -158,7 +157,13 @@ func (c *channelMedium) broadcastPublication(pub *Publication, sp StreamPosition
 }
 
 func (c *channelMedium) broadcastInsufficientState() {
-	bp := queuedPub{prevPub: nil, isInsufficientState: true}
+	c.broadcastInsufficientStateAt(StreamPosition{})
+}
+
+// broadcastInsufficientStateAt is broadcastInsufficientState with the stream top
+// read, for subscribers to see if the stream went back (see errStreamWentBack).
+func (c *channelMedium) broadcastInsufficientStateAt(streamTop StreamPosition) {
+	bp := queuedPub{prevPub: nil, sp: streamTop, isInsufficientState: true}
 	c.mu.Lock()
 	c.positionCheckTime = c.nowFn().UnixNano()
 	c.mu.Unlock()
@@ -177,7 +182,9 @@ func (c *channelMedium) broadcast(qp queuedPub) {
 	if qp.isInsufficientState {
 		// using math.MaxUint64 as a special offset to trigger insufficient state.
 		pubToBroadcast = &Publication{Offset: math.MaxUint64}
-		spToBroadcast.Offset = math.MaxUint64
+		if spToBroadcast.Epoch == "" {
+			spToBroadcast.Offset = math.MaxUint64
+		}
 	}
 
 	prevPub := qp.prevPub
@@ -249,7 +256,7 @@ func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time
 		if c.verifyReceivedTop(streamTop, clientPosition) {
 			return false, nil
 		}
-		c.broadcastInsufficientState()
+		c.broadcastInsufficientStateAt(streamTop)
 		return false, nil
 	}
 	c.mu.Lock()
@@ -285,13 +292,7 @@ func (c *channelMedium) checkPositionWithRetry(historyMetaTTL, historyMetaTTLIni
 }
 
 func (c *channelMedium) checkPositionOnce(historyMetaTTL, historyMetaTTLInitial time.Duration, clientPosition StreamPosition) (StreamPosition, bool, error) {
-	var streamTop StreamPosition
-	var err error
-	if c.isMap {
-		streamTop, err = c.node.mapStreamTop(c.channel)
-	} else {
-		streamTop, err = c.node.streamTop(c.channel, historyMetaTTL, historyMetaTTLInitial)
-	}
+	streamTop, err := c.node.positionCheckTop(c.channel, c.isMap, historyMetaTTL, historyMetaTTLInitial)
 	if err != nil {
 		return StreamPosition{}, false, err
 	}

@@ -264,6 +264,12 @@ type Config struct {
 	// not set then no batching is used on per-channel level. This function may be called in the hot
 	// broadcast path, so must be fast. This is an EXPERIMENTAL feature.
 	GetChannelBatchConfig func(channel string) ChannelBatchConfig
+	// GetInsufficientStateMaxDelay returns up to how long a subscription with
+	// positioning which lost publications may wait before the client is told, to
+	// spread the load of many clients resubscribing or reconnecting at once. The
+	// delay is random. The subscription gets no publications meanwhile, the client
+	// recovers them afterwards. Nil or zero: told at once.
+	GetInsufficientStateMaxDelay func(channel string) time.Duration
 	// DictionaryCompression enables connection-level frame compression against a
 	// shared dictionary. Nil - the default - disables it entirely: nothing is
 	// allocated and no compression code path is entered.

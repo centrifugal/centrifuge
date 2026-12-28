@@ -186,6 +186,10 @@ const (
 	// tags filter. Such a subscriber is refused history: history is not filtered,
 	// so it would hand out the publications the filter withholds (see handleHistory).
 	flagServerTagsFilter
+	// flagInsufficientState marks a subscription which lost publications and
+	// waits to be ended, see insufficient_state_spread.go. It gets no
+	// publications.
+	flagInsufficientState
 )
 
 // ChannelContext contains extra context for channel connection subscribed to.
@@ -336,6 +340,7 @@ type Client struct {
 	eventHub               *clientEventHub
 	timer                  *time.Timer
 	timerCanceler          TimerCanceler // TimerCanceler if TimerScheduler is used.
+	insufficientStateAt    time.Time     // When disconnectInsufficientState runs, zero: not planned.
 	startWriterOnce        sync.Once
 	pingPongLatency        atomic.Int64
 	connectedAtMS          int64
@@ -1320,7 +1325,7 @@ func channelTickDuties(chCtx ChannelContext, positionCheckEnabled, sharedPollEna
 	if channelHasFlag(chCtx.flags, flagKeyed) && sharedPollEnabled {
 		duties |= dutyTrackExpire
 	}
-	if channelHasFlag(chCtx.flags, flagPositioning) && positionCheckEnabled {
+	if channelHasFlag(chCtx.flags, flagPositioning) && positionCheckEnabled && !channelHasFlag(chCtx.flags, flagInsufficientState) {
 		duties |= dutyPosition
 	}
 	return duties
@@ -1534,7 +1539,8 @@ func (c *Client) checkPosition(checkDelay time.Duration, ch string, chCtx Channe
 
 	isMap := channelHasFlag(chCtx.flags, flagMap)
 	validPosition, err := c.node.checkPosition(ch, position, historyMetaTTL, historyMetaTTLInitial, isMap)
-	if err != nil {
+	wentBack := errors.Is(err, errStreamWentBack)
+	if err != nil && !wentBack {
 		// Check later.
 		return true
 	}
@@ -1550,11 +1556,15 @@ func (c *Client) checkPosition(checkDelay time.Duration, ch string, chCtx Channe
 		c.mu.Unlock()
 		return true
 	}
-	c.mu.RLock()
+	c.mu.Lock()
 	chContext, ok := c.channels[ch]
 	ended := !ok || chContext.subGen != checkedSubGen
 	moved := !ended && chContext.streamPosition != position
-	c.mu.RUnlock()
+	handled := !ended && !moved && !wentBack && c.node.config.GetInsufficientStateMaxDelay != nil
+	if handled {
+		c.insufficientStateLocked(ch, checkedSubGen, channelHasFlag(chContext.flags, flagServerSide))
+	}
+	c.mu.Unlock()
 	if ended {
 		// The subscription ended during the check, the client may have
 		// subscribed again: the result says nothing about it.
@@ -1566,7 +1576,7 @@ func (c *Client) checkPosition(checkDelay time.Duration, ch string, chCtx Channe
 		// again later, the position check time is not moved.
 		return true
 	}
-	return false
+	return handled
 }
 
 // Profile returns the application context this connection belongs to, as
@@ -4400,7 +4410,7 @@ func (c *Client) connectCmd(req *protocol.ConnectRequest, cmd *protocol.Command,
 			continue
 		}
 		if c.pubSubSync.StopBuffering(subCtx.pubSubBuffer, c.writePendingPublication) {
-			go c.handleInsufficientState(channel, 0, true)
+			go c.handleInsufficientState(channel, subCtx.channelContext.subGen, true)
 		}
 	}
 
@@ -4744,7 +4754,7 @@ func (c *Client) Subscribe(channel string, opts ...SubscribeOption) error {
 	}
 	// Publications which came since the sync point follow the recovered ones.
 	if c.pubSubSync.StopBuffering(subCtx.pubSubBuffer, c.writePendingPublication) {
-		go c.handleInsufficientState(channel, 0, true)
+		go c.handleInsufficientState(channel, subCtx.channelContext.subGen, true)
 	}
 	// Only now release an unsubscribe waiting for this subscribe: its push must
 	// not come before the publications queued since the sync point.
@@ -5883,6 +5893,16 @@ func (c *Client) getSubscribeCommandReply(res *protocol.SubscribeResult) (*proto
 // insufficient: the async unsubscribe is restricted to it, so a fresh
 // subscription that replaced it in the meantime is left alone.
 func (c *Client) handleInsufficientState(ch string, subGen uint64, serverSide bool) {
+	if c.node.config.GetInsufficientStateMaxDelay == nil {
+		c.tellInsufficientState(ch, subGen, serverSide)
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.insufficientStateLocked(ch, subGen, serverSide)
+}
+
+func (c *Client) tellInsufficientState(ch string, subGen uint64, serverSide bool) {
 	if c.isAsyncUnsubscribe(serverSide) {
 		c.handleAsyncUnsubscribe(ch, subGen, unsubscribeInsufficientState)
 	} else {
@@ -5941,6 +5961,9 @@ func (c *Client) publicationDataUpdatePositionLocked(
 	if !ok || !channelHasFlag(channelContext.flags, flagSubscribed) {
 		return nil, false
 	}
+	if c.heldByInsufficientStateLocked(ch, channelContext, pub, sp, maxLagExceeded) {
+		return nil, false
+	}
 	deltaAllowed := channelHasFlag(channelContext.flags, flagDeltaAllowed)
 	if pub.Offset == 0 || !channelHasFlag(channelContext.flags, flagPositioning) {
 		// Publication without offset (queued while the client subscribed), or
@@ -5974,16 +5997,12 @@ func (c *Client) publicationDataUpdatePositionLocked(
 	pubEpoch := sp.Epoch
 	if maxLagExceeded {
 		// PUB/SUB lag is too big.
-		// We can introduce an option to mark connection with insufficient state flag instead
-		// of disconnecting it immediately. In that case connection will eventually reconnect
-		// due to periodic sync. While connection channel is in the insufficient state we must
-		// skip publications coming to it. This mode may be useful to spread the resubscribe load.
 		if c.node.logger.enabled(LogLevelDebug) {
 			c.node.logger.log(newLogEntry(LogLevelDebug, "client insufficient state (lag)", map[string]any{"channel": ch, "user": c.user, "client": c.uid}))
 		}
 		// Tell client about insufficient state, can reconnect/resubscribe to recover the state.
 		subGen := channelContext.subGen
-		go func() { c.handleInsufficientState(ch, subGen, serverSide) }()
+		c.insufficientStateLocked(ch, subGen, serverSide)
 		return nil, false
 	}
 	if pubEpoch != channelContext.streamPosition.Epoch {
@@ -6002,22 +6021,18 @@ func (c *Client) publicationDataUpdatePositionLocked(
 				c.node.logger.log(newLogEntry(LogLevelDebug, "client insufficient state (epoch)", map[string]any{"channel": ch, "user": c.user, "client": c.uid, "epoch": pubEpoch, "expectedEpoch": channelContext.streamPosition.Epoch}))
 			}
 			subGen := channelContext.subGen
-			go func() { c.handleInsufficientState(ch, subGen, serverSide) }()
+			c.insufficientStateLocked(ch, subGen, serverSide)
 			return nil, false
 		}
 	}
 	if pubOffset > nextExpectedOffset {
 		// Missed message detected.
-		// We can introduce an option to mark connection with insufficient state flag instead
-		// of disconnecting it immediately. In that case connection will eventually reconnect
-		// due to periodic sync. While connection channel is in the insufficient state we must
-		// skip publications coming to it. This mode may be useful to spread the resubscribe load.
 		if c.node.logger.enabled(LogLevelDebug) {
 			c.node.logger.log(newLogEntry(LogLevelDebug, "client insufficient state (offset)", map[string]any{"channel": ch, "user": c.user, "client": c.uid, "offset": pubOffset, "expectedOffset": nextExpectedOffset}))
 		}
 		// Tell client about insufficient state, can reconnect/resubscribe to recover the state.
 		subGen := channelContext.subGen
-		go func() { c.handleInsufficientState(ch, subGen, serverSide) }()
+		c.insufficientStateLocked(ch, subGen, serverSide)
 		return nil, false
 	} else if pubOffset < nextExpectedOffset {
 		// Epoch is correct, but due to the lag in PUB/SUB processing we received non-actual update
@@ -6102,7 +6117,7 @@ func (c *Client) writeOffsetlessPublication(ch string, pub *protocol.Publication
 	c.mu.RLock()
 	channelContext, ok := c.channels[ch]
 	c.mu.RUnlock()
-	if !ok || !channelHasFlag(channelContext.flags, flagSubscribed) {
+	if !ok || !channelHasFlag(channelContext.flags, flagSubscribed) || channelHasFlag(channelContext.flags, flagInsufficientState) {
 		return nil
 	}
 
