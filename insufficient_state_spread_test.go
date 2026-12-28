@@ -183,7 +183,6 @@ func TestInsufficientStateSpread_Causes(t *testing.T) {
 				StreamPosition{Offset: sp.Offset + 1, Epoch: "new"}, false, nil))
 		},
 		"lag": func(s *spreadTest, sp StreamPosition) {
-			s.node.config.ClientChannelPositionMaxTimeLag = time.Second
 			require.NoError(s.t, s.node.HandlePublication("ch", &Publication{Offset: sp.Offset + 1, Data: []byte(`{}`), Time: time.Now().Add(-time.Hour).UnixMilli()},
 				StreamPosition{Offset: sp.Offset + 1, Epoch: sp.Epoch}, false, nil))
 		},
@@ -435,6 +434,92 @@ func testInsufficientStateSpreadWentBack(t *testing.T, shared, serverSide, waiti
 		u, d := s.events()
 		return !serverSide && len(u) == 1 || serverSide && len(d) == 1
 	}, 5*time.Second, time.Millisecond)
+}
+
+// The stream went back while a subscription waits, which no position check would
+// find: a publication with an offset the client has already shows it.
+func TestInsufficientStateSpread_StreamWentBackWhileWaiting(t *testing.T) {
+	t.Parallel()
+	for _, serverSide := range []bool{false, true} {
+		t.Run(fmt.Sprintf("server_%v", serverSide), func(t *testing.T) {
+			t.Parallel()
+			var subs map[string]SubscribeOptions
+			if serverSide {
+				subs = map[string]SubscribeOptions{"ch": {EnableRecovery: true}}
+			}
+			s := newSpreadTest(t, subs, constDelay(1000*time.Hour))
+			if !serverSide {
+				subscribeClientV2(t, s.client, "ch")
+			}
+			told := func() bool {
+				u, d := s.events()
+				return len(u)+len(d) > 0
+			}
+			sp := s.publish("ch")
+			send := func(offset uint64, lagged bool) {
+				pub := &Publication{Offset: offset, Data: []byte(`{}`)}
+				if lagged {
+					pub.Time = time.Now().Add(-time.Hour).UnixMilli()
+				}
+				require.NoError(t, s.node.HandlePublication("ch", pub, StreamPosition{Offset: offset, Epoch: sp.Epoch}, false, nil))
+			}
+			send(2, false)
+			send(3, false)
+			send(5, false)
+			require.True(t, s.waits("ch"))
+			// PUB/SUB which lags delivers old publications: the wait goes on.
+			send(3, true)
+			send(6, false)
+			require.Never(t, told, 50*time.Millisecond, time.Millisecond)
+			require.True(t, s.waits("ch"))
+			send(3, false)
+			require.Eventually(t, told, 5*time.Second, time.Millisecond)
+			require.Equal(t, []uint64{1, 2, 3}, s.received("ch"))
+		})
+	}
+}
+
+// A repair started by a position check failed, while the stream went back below
+// what another subscriber has: that one is told at once, the one behind waits.
+func TestInsufficientStateSpread_StreamWentBackRepairFailed(t *testing.T) {
+	t.Parallel()
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared_%v", shared), func(t *testing.T) {
+			t.Parallel()
+			node := defaultTestNodeT(t)
+			node.config.GetChannelMediumOptions = func(string) ChannelMediumOptions {
+				return ChannelMediumOptions{SharedPositionSync: shared, GapRepair: true}
+			}
+			node.config.ClientChannelPositionCheckDelay = time.Nanosecond
+			s := newSpreadTestNode(t, node, nil, constDelay(1000*time.Hour))
+			sp := s.publish("ch")
+			subscribeClientV2(t, s.client, "ch")
+			ahead := newTestSubscribedClientV2(t, node, "43", "ch")
+			setPosition := func(c *Client, offset uint64) {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				chCtx := c.channels["ch"]
+				chCtx.streamPosition.Offset = offset
+				chCtx.positionCheckTime = 0
+				c.channels["ch"] = chCtx
+			}
+			for range 3 {
+				s.lose("ch")
+			}
+			setPosition(ahead, 6) // The stream is at 4, it was at 6 before.
+			// The publications after 1 are gone from history: nothing to repair from.
+			require.NoError(t, node.RemoveHistory("ch"))
+			res, err := node.History("ch")
+			require.NoError(t, err)
+			require.Equal(t, StreamPosition{Offset: 4, Epoch: sp.Epoch}, res.StreamPosition)
+
+			setPosition(s.client, 1)
+			s.client.updatePresence()
+			require.Eventually(t, func() bool { return !ahead.IsSubscribed("ch") }, 5*time.Second, time.Millisecond)
+			require.True(t, s.waits("ch"))
+			require.True(t, s.client.IsSubscribed("ch"))
+		})
+	}
 }
 
 // A late insufficient state of a subscription which ended is not of the next one.

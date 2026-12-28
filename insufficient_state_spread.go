@@ -29,7 +29,8 @@ import (
 // same epoch (Redis lost writes) and gives the offsets out again. The client is
 // told at once, while recovery still sees that its position does not exist. After
 // a wait the stream could have passed the position, and the client would count as
-// recovered without the new publications at the offsets it has.
+// recovered without the new publications at the offsets it has. If the stream goes
+// back during a wait, a publication with an offset the client has already ends it.
 
 // errStreamWentBack: the position is invalid as it is ahead of the stream top.
 // Only returned with Config.GetInsufficientStateMaxDelay.
@@ -43,12 +44,24 @@ func (s StreamPosition) isAheadOf(top StreamPosition) bool {
 // the publication. With insufficient state of the whole channel (broadcast with
 // the offset math.MaxUint64 and the stream top read) it also ends the wait of a
 // subscription which is ahead of the top, or tells the client without a wait.
-func (c *Client) heldByInsufficientStateLocked(ch string, chCtx ChannelContext, pub *protocol.Publication, sp StreamPosition) bool {
-	if pub.Offset == math.MaxUint64 && channelHasFlag(chCtx.flags, flagPositioning) && chCtx.streamPosition.isAheadOf(sp) {
+//
+// A publication with an offset the client has already ends the wait too: the
+// stream went back, or PUB/SUB delivered an old publication late, then the client
+// is only told earlier. Not one which exceeds the max lag: PUB/SUB which lags
+// delivers many old ones, to all clients which wait because of the lag.
+func (c *Client) heldByInsufficientStateLocked(ch string, chCtx ChannelContext, pub *protocol.Publication, sp StreamPosition, maxLagExceeded bool) bool {
+	waits := channelHasFlag(chCtx.flags, flagInsufficientState)
+	wentBack := false
+	if pub.Offset == math.MaxUint64 {
+		wentBack = channelHasFlag(chCtx.flags, flagPositioning) && chCtx.streamPosition.isAheadOf(sp)
+	} else if waits && pub.Offset > 0 && !maxLagExceeded {
+		wentBack = sp.Epoch == chCtx.streamPosition.Epoch && pub.Offset <= chCtx.streamPosition.Offset
+	}
+	if wentBack {
 		go c.tellInsufficientState(ch, chCtx.subGen, channelHasFlag(chCtx.flags, flagServerSide))
 		return true
 	}
-	return channelHasFlag(chCtx.flags, flagInsufficientState)
+	return waits
 }
 
 // insufficientStateLocked is handleInsufficientState for callers holding c.mu.

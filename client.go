@@ -5955,7 +5955,7 @@ func (c *Client) publicationDataUpdatePositionLocked(
 	if !ok || !channelHasFlag(channelContext.flags, flagSubscribed) {
 		return nil, false
 	}
-	if c.heldByInsufficientStateLocked(ch, channelContext, pub, sp) {
+	if c.heldByInsufficientStateLocked(ch, channelContext, pub, sp, maxLagExceeded) {
 		return nil, false
 	}
 	deltaAllowed := channelHasFlag(channelContext.flags, flagDeltaAllowed)
