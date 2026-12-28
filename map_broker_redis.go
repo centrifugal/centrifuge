@@ -350,7 +350,6 @@ func NewRedisMapBroker(n *Node, conf RedisMapBrokerConfig) (*RedisMapBroker, err
 
 	if e.conf.CleanupInterval > 0 {
 		go e.runCleanupWorker(context.Background())
-		go e.runCleanupLagWorker(context.Background())
 	}
 
 	return e, nil
@@ -2588,57 +2587,6 @@ const cleanupChannelBatchSize = 10000
 // network round-trip overhead from N sequential calls to ~N/concurrency batches.
 const cleanupChannelConcurrency = 64
 
-// runCleanupLagWorker periodically checks the oldest expired entry across all
-// cleanup ZSETs and reports it as a lag metric. This runs in a separate goroutine
-// to avoid adding extra Redis calls to the hot cleanup path.
-func (e *RedisMapBroker) runCleanupLagWorker(ctx context.Context) {
-	interval := e.conf.CleanupInterval
-	if interval <= 0 {
-		interval = time.Second
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-e.closeCh:
-			return
-		case <-ticker.C:
-			e.updateCleanupLag(ctx)
-		}
-	}
-}
-
-func (e *RedisMapBroker) updateCleanupLag(ctx context.Context) {
-	if e.node.metrics == nil {
-		return
-	}
-	now := time.Now().UnixMilli()
-	var maxLagMs int64
-
-	for _, wrapper := range e.shards {
-		shard := wrapper.shard
-		for _, cleanupKey := range e.cleanupRegistrationKeys(shard) {
-			cmd := shard.client.B().Arbitrary("ZRANGE").Keys(cleanupKey).Args("0", "0", "WITHSCORES").Build()
-			if arr, err := shard.client.Do(ctx, cmd).AsStrSlice(); err == nil && len(arr) >= 2 {
-				if oldestScore, parseErr := strconv.ParseFloat(arr[1], 64); parseErr == nil {
-					if lagMs := now - int64(oldestScore); lagMs > maxLagMs {
-						maxLagMs = lagMs
-					}
-				}
-			}
-		}
-	}
-
-	if maxLagMs > 0 {
-		e.node.metrics.setMapBrokerCleanupLag(e.conf.Name, float64(maxLagMs)/1000.0)
-	} else {
-		e.node.metrics.setMapBrokerCleanupLag(e.conf.Name, 0)
-	}
-}
-
 // runCleanupWorker runs the background cleanup worker that generates LEAVE events
 // for expired presence entries. This ensures guaranteed delivery of LEAVE events
 // even when clients disconnect without explicit leave.
@@ -2666,6 +2614,20 @@ func (e *RedisMapBroker) runCleanupWorker(ctx context.Context) {
 func (e *RedisMapBroker) runCleanupCycle(ctx context.Context) {
 	now := time.Now().UnixMilli()
 
+	// The lag metric is the oldest registration due among the partitions read
+	// in this cycle. It is set as each shard is read, before the cleanup: a
+	// long cleanup is when the lag matters.
+	var lagMu sync.Mutex
+	var maxLagMs int64
+	onLag := func(lagMs int64) {
+		lagMu.Lock()
+		defer lagMu.Unlock()
+		maxLagMs = max(maxLagMs, lagMs)
+		if e.node.metrics != nil {
+			e.node.metrics.setMapBrokerCleanupLag(e.conf.Name, float64(maxLagMs)/1000.0)
+		}
+	}
+
 	var wg sync.WaitGroup
 	for _, wrapper := range e.shards {
 		if ctx.Err() != nil {
@@ -2675,84 +2637,99 @@ func (e *RedisMapBroker) runCleanupCycle(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			e.cleanupShard(ctx, shard, now)
+			e.cleanupShard(ctx, shard, now, onLag)
 		}()
 	}
 	wg.Wait()
 }
 
-// cleanupShard processes all partitions within a shard in parallel.
-func (e *RedisMapBroker) cleanupShard(ctx context.Context, shard *RedisShard, now int64) {
-	cleanupKeys := e.cleanupRegistrationKeys(shard)
+// cleanupKeysNow returns the cleanup registration keys of a shard this node
+// reads in this cleanup cycle (see redis_shared_reads.go).
+func (e *RedisMapBroker) cleanupKeysNow(s *RedisShard) []string {
+	return slices.DeleteFunc(e.cleanupRegistrationKeys(s), func(string) bool {
+		return !e.node.sharedReadTurn()
+	})
+}
+
+// cleanupShard processes the partitions of a shard this node reads now
+// (cleanupKeysNow): reads them in one pipeline per Redis node, then cleans up
+// those with expired entries in parallel.
+func (e *RedisMapBroker) cleanupShard(ctx context.Context, shard *RedisShard, now int64, onLag func(lagMs int64)) {
+	cleanupKeys := e.cleanupKeysNow(shard)
+	if len(cleanupKeys) == 0 {
+		onLag(0)
+		return
+	}
+	cmds := make(rueidis.Commands, 0, len(cleanupKeys))
+	for _, key := range cleanupKeys {
+		cmds = append(cmds, cleanupReadCommand(shard.client, key, now))
+	}
+	due := make([][]string, len(cleanupKeys))
+	var lagMs int64
+	var failed int
+	var firstErr error
+	for i, res := range shard.client.DoMulti(ctx, cmds...) {
+		channels, oldest, err := parseCleanupRead(res)
+		if err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if len(channels) > 0 {
+			due[i] = channels
+			lagMs = max(lagMs, now-oldest)
+		}
+	}
+	if failed > 0 {
+		e.cleanupReadFailed(firstErr, failed)
+	}
+	if failed < len(cleanupKeys) {
+		onLag(lagMs)
+	}
 
 	var wg sync.WaitGroup
-	for _, cleanupKey := range cleanupKeys {
-		if ctx.Err() != nil {
-			return
+	for i, channels := range due {
+		if len(channels) == 0 {
+			continue
 		}
 		wg.Add(1)
-		go func(key string) {
+		go func(key string, channels []string) {
 			defer wg.Done()
-			e.cleanupPartition(ctx, shard, key, now)
-		}(cleanupKey)
+			e.cleanupChannels(ctx, shard, channels, key, now)
+			if len(channels) == cleanupChannelBatchSize {
+				e.cleanupPartition(ctx, shard, key, now)
+			}
+		}(cleanupKeys[i], channels)
 	}
 	wg.Wait()
 }
 
+func (e *RedisMapBroker) cleanupReadFailed(err error, partitions int) {
+	if e.node.logEnabled(LogLevelError) {
+		e.node.logger.log(newLogEntry(LogLevelError, "cleanup: failed to get channels", map[string]any{
+			"error": err.Error(), "partitions": partitions,
+		}))
+	}
+	if e.node.metrics != nil {
+		e.node.metrics.incMapBrokerCleanupErrors(e.conf.Name)
+	}
+}
+
 // cleanupPartition processes all expired channels within a single partition.
 // It loops until all expired channels are handled (no artificial cap).
-// Within each batch, channels are processed concurrently for pipelining.
 func (e *RedisMapBroker) cleanupPartition(ctx context.Context, shard *RedisShard, cleanupKey string, now int64) {
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-
-		channels, err := e.getChannelsForCleanup(ctx, shard.client, cleanupKey, now)
+		channels, _, err := parseCleanupRead(shard.client.Do(ctx, cleanupReadCommand(shard.client, cleanupKey, now)))
 		if err != nil {
-			if e.node.logEnabled(LogLevelError) {
-				e.node.logger.log(newLogEntry(LogLevelError, "cleanup: failed to get channels", map[string]any{
-					"error": err.Error(),
-				}))
-			}
-			if e.node.metrics != nil {
-				e.node.metrics.incMapBrokerCleanupErrors(e.conf.Name)
-			}
+			e.cleanupReadFailed(err, 1)
 			return
 		}
-		if len(channels) == 0 {
-			return
-		}
-
-		// Process channels concurrently. Goroutines pipeline over rueidis's
-		// multiplexed connection, turning N sequential round-trips into
-		// ~N/cleanupChannelConcurrency pipelined batches.
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, cleanupChannelConcurrency)
-		for _, ch := range channels {
-			if ctx.Err() != nil {
-				break
-			}
-			wg.Add(1)
-			sem <- struct{}{}
-			go func(ch string) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				if err := e.cleanupChannel(ctx, shard, ch, cleanupKey, now); err != nil {
-					if e.node.logEnabled(LogLevelError) {
-						e.node.logger.log(newLogEntry(LogLevelError, "cleanup: failed to cleanup channel", map[string]any{
-							"channel": ch,
-							"error":   err.Error(),
-						}))
-					}
-					if e.node.metrics != nil {
-						e.node.metrics.incMapBrokerCleanupErrors(e.conf.Name)
-					}
-				}
-			}(ch)
-		}
-		wg.Wait()
-
+		e.cleanupChannels(ctx, shard, channels, cleanupKey, now)
 		// A partial batch held every channel due at now. Channels still due
 		// are left for the next cycle, which reads the time again.
 		if len(channels) < cleanupChannelBatchSize {
@@ -2761,14 +2738,55 @@ func (e *RedisMapBroker) cleanupPartition(ctx context.Context, shard *RedisShard
 	}
 }
 
-// getChannelsForCleanup returns channels that have expired entries (score <= now).
-func (e *RedisMapBroker) getChannelsForCleanup(ctx context.Context, client rueidis.Client, cleanupKey string, now int64) ([]string, error) {
-	cmd := client.B().Zrangebyscore().Key(cleanupKey).Min("0").Max(strconv.FormatInt(now, 10)).Limit(0, cleanupChannelBatchSize).Build()
-	result, err := client.Do(ctx, cmd).AsStrSlice()
-	if err != nil {
-		return nil, err
+// cleanupChannels cleans up channels of one partition concurrently: goroutines
+// pipeline over rueidis's multiplexed connection, turning N sequential
+// round-trips into ~N/cleanupChannelConcurrency pipelined batches.
+func (e *RedisMapBroker) cleanupChannels(ctx context.Context, shard *RedisShard, channels []string, cleanupKey string, now int64) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, cleanupChannelConcurrency)
+	for _, ch := range channels {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(ch string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := e.cleanupChannel(ctx, shard, ch, cleanupKey, now); err != nil {
+				if e.node.logEnabled(LogLevelError) {
+					e.node.logger.log(newLogEntry(LogLevelError, "cleanup: failed to cleanup channel", map[string]any{
+						"channel": ch,
+						"error":   err.Error(),
+					}))
+				}
+				if e.node.metrics != nil {
+					e.node.metrics.incMapBrokerCleanupErrors(e.conf.Name)
+				}
+			}
+		}(ch)
 	}
-	return result, nil
+	wg.Wait()
+}
+
+// cleanupReadCommand reads the channels of a partition with expired entries
+// (score <= now), the longest expired first.
+func cleanupReadCommand(client rueidis.Client, cleanupKey string, now int64) rueidis.Completed {
+	return client.B().Zrangebyscore().Key(cleanupKey).Min("0").Max(strconv.FormatInt(now, 10)).
+		Withscores().Limit(0, cleanupChannelBatchSize).Build()
+}
+
+// parseCleanupRead returns the channels read and the earliest expiry (Unix ms).
+func parseCleanupRead(res rueidis.RedisResult) (channels []string, oldest int64, err error) {
+	scores, err := res.AsZScores()
+	if err != nil || len(scores) == 0 {
+		return nil, 0, err
+	}
+	channels = make([]string, len(scores))
+	for i, z := range scores {
+		channels[i] = z.Member
+	}
+	return channels, int64(scores[0].Score), nil
 }
 
 // cleanupChannel runs the 2-phase cleanup for a single channel:

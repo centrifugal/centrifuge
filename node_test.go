@@ -3326,3 +3326,22 @@ func TestClientJoinLeaveOnlyChannel(t *testing.T) {
 func containsJoinPush(data []byte) bool {
 	return bytes.Contains(data, []byte(`"join":`))
 }
+
+func TestNodeSharedReadTurn(t *testing.T) {
+	n, err := New(Config{})
+	require.NoError(t, err)
+	for num := 0; num <= 50; num++ {
+		if num > 0 {
+			n.nodes.add(&controlpb.Node{Uid: fmt.Sprintf("node%d", num)})
+		}
+		const tries = 20000
+		turns := 0
+		for range tries {
+			if n.sharedReadTurn() {
+				turns++
+			}
+		}
+		want := min(1, float64(sharedReadsPerInterval)/float64(max(num, 1)))
+		require.InDelta(t, want, float64(turns)/tries, 0.03, "%d nodes", num)
+	}
+}

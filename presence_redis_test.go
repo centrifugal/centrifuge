@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/centrifugal/centrifuge/internal/controlpb"
 	"github.com/google/uuid"
 	"github.com/redis/rueidis"
 	"github.com/stretchr/testify/require"
@@ -655,7 +656,7 @@ func TestNewRedisPresenceManagerErrors(t *testing.T) {
 	}{
 		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}}, OrderedPresence: ordered, UseHashFieldTTL: true}, "UseHashFieldTTL"},
 		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}, {isCluster: true}}, OrderedPresence: ordered}, "NumShardedPubSubPartitions"},
-		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}}, OrderedPresence: ordered, sweepInterval: -1}, "sweep"},
+		{RedisPresenceManagerConfig{Shards: []*RedisShard{{}}, OrderedPresence: ordered, SweepInterval: -1}, "sweep"},
 	} {
 		_, err = NewRedisPresenceManager(node, c.conf)
 		require.Error(t, err)
@@ -1744,7 +1745,7 @@ func newRedisSweepManager(t *testing.T, c redisJoinLeaveCase, prefix string, h P
 		UseHashFieldTTL:             c.fieldTTL,
 		NumShardedPubSubPartitions:  c.partitions,
 		UsePrecomputedPartitionTags: c.precomputed,
-		sweepInterval:               sweepInterval,
+		SweepInterval:               sweepInterval,
 		OrderedPresence:             c.ordered,
 		sweepIdleWaitMax:            fastSweepIdleWait(sweepInterval),
 	})
@@ -1990,7 +1991,7 @@ func TestRedisPresenceSweepHeldAtStart(t *testing.T) {
 	node, err := New(Config{LogLevel: LogLevelNone})
 	require.NoError(t, err)
 	s := newStandaloneTestShard(t)
-	pm, err := NewRedisPresenceManager(node, RedisPresenceManagerConfig{Prefix: getUniquePrefix(), Shards: []*RedisShard{s}, sweepInterval: time.Hour})
+	pm, err := NewRedisPresenceManager(node, RedisPresenceManagerConfig{Prefix: getUniquePrefix(), Shards: []*RedisShard{s}, SweepInterval: time.Hour})
 	require.NoError(t, err)
 	addCleanup(t, func() { _ = pm.Close(context.Background()) })
 	var clock atomic.Int64
@@ -2475,4 +2476,135 @@ func TestRedisCallsUseContext(t *testing.T) {
 	pubs, _, err := b.History(context.Background(), ch, HistoryOptions{Filter: HistoryFilter{Limit: -1}})
 	require.NoError(t, err)
 	require.Empty(t, pubs)
+}
+
+// callCounter counts the calls of one command made through a client: exact,
+// also when others use the same Redis.
+type callCounter struct {
+	rueidis.Client
+	command string
+	calls   *atomic.Int64
+}
+
+func (c callCounter) Do(ctx context.Context, cmd rueidis.Completed) rueidis.RedisResult {
+	if cmd.Commands()[0] == c.command {
+		c.calls.Add(1)
+	}
+	return c.Client.Do(ctx, cmd)
+}
+
+func (c callCounter) DoMulti(ctx context.Context, cmds ...rueidis.Completed) []rueidis.RedisResult {
+	for _, cmd := range cmds {
+		if cmd.Commands()[0] == c.command {
+			c.calls.Add(1)
+		}
+	}
+	return c.Client.DoMulti(ctx, cmds...)
+}
+
+// knowNodes makes the node know num nodes, itself included.
+func knowNodes(n *Node, num int) {
+	n.nodes.add(&controlpb.Node{Uid: n.ID()})
+	for i := 1; i < num; i++ {
+		n.nodes.add(&controlpb.Node{Uid: "other-" + strconv.Itoa(i)})
+	}
+}
+
+// newSharedSweepManagers are managers of num nodes, each knowing known nodes,
+// the sweep not started.
+func newSharedSweepManagers(t *testing.T, num, known, partitions int, interval, ttl time.Duration) ([]*RedisPresenceManager, *atomic.Int64) {
+	t.Helper()
+	calls := &atomic.Int64{}
+	prefix := "shared_sweep_" + uuid.NewString()
+	pms := make([]*RedisPresenceManager, num)
+	for i := range pms {
+		node, err := New(Config{LogLevel: LogLevelNone})
+		require.NoError(t, err)
+		knowNodes(node, known)
+		s, err := NewRedisShard(node, RedisShardConfig{ClusterAddresses: []string{"127.0.0.1:7001", "127.0.0.1:7002", "127.0.0.1:7003"}, IOTimeout: 10 * time.Second})
+		require.NoError(t, err)
+		s.client = callCounter{s.client, "ZRANGE", calls}
+		pm, err := NewRedisPresenceManager(node, RedisPresenceManagerConfig{
+			Prefix: prefix, Shards: []*RedisShard{s}, PresenceTTL: ttl, NumShardedPubSubPartitions: partitions, SweepInterval: interval,
+		})
+		require.NoError(t, err)
+		addCleanup(t, func() {
+			_ = pm.Close(context.Background())
+			s.Close()
+		})
+		pms[i] = pm
+	}
+	return pms, calls
+}
+
+func startSweepNotHeld(pms []*RedisPresenceManager) {
+	for _, pm := range pms {
+		pm.startSweep()
+		pm.sweepHold[pm.shards[0]].Store(0)
+	}
+}
+
+// The reads of the sweep index do not grow with nodes: 8 nodes together read a
+// partition about sharedReadsPerInterval times an interval, not 8 times.
+func TestRedisPresenceSweepReadsDoNotGrowWithNodes(t *testing.T) {
+	const partitions, intervals, nodes = 64, 4, 8
+	pms, reads := newSharedSweepManagers(t, nodes, nodes, partitions, time.Second, time.Minute)
+	pm, s := pms[0], pms[0].shards[0]
+	// Live channels: in every partition some are due in each interval.
+	ctx, now := context.Background(), time.Now().Unix()
+	for i := range partitions * 60 {
+		ch := "ch" + strconv.Itoa(i)
+		_, err := pm.AddPresence(ctx, ch, &ClientInfo{ClientID: "c1"}, AddPresenceOptions{EmitJoin: true})
+		require.NoError(t, err)
+		due := s.client.B().Zadd().Key(pm.sweepIndexKey(s, ch)).ScoreMember().ScoreMember(float64(now+int64(i/partitions)%20), ch).Build()
+		require.NoError(t, s.client.Do(ctx, due).Error())
+	}
+	reads.Store(0)
+	startSweepNotHeld(pms)
+	<-time.After(intervals * time.Second)
+	perInterval := float64(reads.Load()) / intervals
+	t.Logf("%.0f reads per interval of %d partitions, %d nodes", perInterval, partitions, nodes)
+	require.Greater(t, perInterval, 0.5*partitions, "partitions not read")
+	require.Less(t, perInterval, 1.5*sharedReadsPerInterval*partitions)
+}
+
+// Expired entries are swept while most of the nodes known do not sweep (just
+// gone, or without such manager), before their keys expire.
+func TestRedisPresenceSweepOtherNodesDoNotSweep(t *testing.T) {
+	pms, _ := newSharedSweepManagers(t, 2, 10, 16, 100*time.Millisecond, time.Second)
+	pm, s := pms[0], pms[0].shards[0]
+	ctx := context.Background()
+	var keys []string
+	for i := range 100 {
+		ch := "ch" + strconv.Itoa(i)
+		_, err := pm.AddPresence(ctx, ch, &ClientInfo{ClientID: "c1"}, AddPresenceOptions{EmitJoin: true})
+		require.NoError(t, err)
+		keys = append(keys, string(pm.presenceHashKey(s, ch)))
+	}
+	startSweepNotHeld(pms)
+	require.Eventually(t, func() bool {
+		keys = slices.DeleteFunc(keys, func(key string) bool {
+			n, err := s.client.Do(ctx, s.client.B().Exists().Key(key).Build()).AsInt64()
+			return err == nil && n == 0
+		})
+		return len(keys) == 0
+	}, time.Duration(pm.sweepKeyExpireSeconds()-3)*time.Second, 50*time.Millisecond)
+}
+
+// A longer SweepInterval leaves the sweep time to see an entry expire before
+// Redis drops its keys.
+func TestRedisPresenceSweepKeyExpire(t *testing.T) {
+	for _, tt := range []struct {
+		ttl, interval time.Duration
+		want          int
+	}{
+		{60 * time.Second, 0, 120},
+		{60 * time.Second, 5 * time.Second, 120},
+		{60 * time.Second, 20 * time.Second, 260},
+		{5 * time.Second, time.Second, 15},
+		{60 * time.Second, -1, 120},
+	} {
+		pm := &RedisPresenceManager{config: RedisPresenceManagerConfig{PresenceTTL: tt.ttl, SweepInterval: tt.interval}}
+		require.Equal(t, tt.want, pm.sweepKeyExpireSeconds(), "%v", tt)
+	}
 }

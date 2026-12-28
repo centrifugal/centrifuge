@@ -11,15 +11,17 @@ import (
 
 // The presence expiry sweep of RedisPresenceManager.
 //
-// Every node removes expired presence entries and publishes the leaves of
-// the entries added with join/leave (the mark), so the clients of a crashed
-// node leave, up to TTL + sweep interval late. A sweep index (a zset of
+// The nodes remove expired presence entries and publish the leaves of the
+// entries added with join/leave (the mark), so the clients of a crashed node
+// leave, up to TTL + a few sweep intervals late. A sweep index (a zset of
 // channels, scored no later than the channel's earliest expiry the sweep is
 // responsible for) tells which channels are due; presence_sweep.lua does a
 // channel in one call (find, delete, publish, rescore), so concurrent
-// sweepers and a sweeper crashing are safe. A node reads an index once per
-// interval while it has due channels, otherwise it waits for the earliest
-// one, at most a presence TTL: an idle index costs one read per TTL. Reads
+// sweepers and a sweeper crashing are safe. The nodes share the reads of an
+// index (sharedReadTurn), so their number, and the channels swept by several
+// nodes at once, do not grow with nodes. After a read a node waits for the
+// earliest channel, at most a presence TTL: an idle index costs a node one read
+// per TTL. Reads
 // then only leave expired entries out: a read deleting an entry would be a
 // removal without a leave, and the next presence update would publish a
 // second join.
@@ -32,7 +34,7 @@ import (
 // before, and the clients of a crashed node get no leave.
 
 const (
-	// defaultPresenceSweepInterval is how often a node sweeps.
+	// defaultPresenceSweepInterval is the default SweepInterval.
 	defaultPresenceSweepInterval = time.Second
 	// presenceSweepChannelBatch is the most due channels taken from an index
 	// per round; the round repeats while it gets that many.
@@ -55,7 +57,7 @@ func (m *RedisPresenceManager) sweepEnabled(s *RedisShard) bool {
 // the co-located sweep index, which a Redis Cluster only has with sharded
 // PUB/SUB partitions.
 func redisPresenceSweeps(s *RedisShard, config RedisPresenceManagerConfig) bool {
-	if config.sweepInterval < 0 {
+	if config.SweepInterval < 0 {
 		return false
 	}
 	return !s.isCluster || config.NumShardedPubSubPartitions > 0
@@ -63,10 +65,11 @@ func redisPresenceSweeps(s *RedisShard, config RedisPresenceManagerConfig) bool 
 
 // sweepKeyExpireSeconds is the expiry of a channel's presence keys with the
 // sweep: they outlive the last entry by a grace, so the sweep sees it expire
-// and publishes its leave before Redis drops the keys.
+// and publishes its leave before Redis drops the keys. An index not read for
+// many intervals in a row is very unlikely (sharedReadTurn).
 func (m *RedisPresenceManager) sweepKeyExpireSeconds() int {
 	ttl := int(m.config.PresenceTTL.Seconds())
-	return ttl + max(ttl, 10)
+	return ttl + max(ttl, 10, 10*int(m.config.SweepInterval.Seconds()))
 }
 
 // sweepOnlyExpireSeconds is the expiry of what only the sweep removes: a
@@ -120,7 +123,7 @@ func (m *RedisPresenceManager) sweepIndexKeys(s *RedisShard) []string {
 // didn't see, while the clients of other nodes have not updated their expired
 // entries yet.
 func (m *RedisPresenceManager) startSweep() {
-	interval := m.config.sweepInterval
+	interval := m.config.SweepInterval
 	if interval < 0 {
 		return
 	}
@@ -175,7 +178,7 @@ func (m *RedisPresenceManager) sweepHoldDuration() time.Duration {
 	if m.node != nil && m.node.config.ClientPresenceUpdateInterval > 0 {
 		updateInterval = m.node.config.ClientPresenceUpdateInterval
 	}
-	sweepInterval := m.config.sweepInterval
+	sweepInterval := m.config.SweepInterval
 	if sweepInterval <= 0 {
 		sweepInterval = defaultPresenceSweepInterval
 	}
@@ -198,6 +201,10 @@ func (m *RedisPresenceManager) runSweep(s *RedisShard, indexKey string, interval
 			timer.Stop()
 			return
 		case <-timer.C:
+		}
+		if !m.node.sharedReadTurn() {
+			wait = interval
+			continue
 		}
 		wait = m.sweepIndex(s, indexKey, interval)
 	}
