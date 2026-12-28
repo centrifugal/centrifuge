@@ -3,9 +3,11 @@ package centrifuge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -650,6 +652,143 @@ func TestSharedPositionSyncReadInFlight(t *testing.T) {
 	})
 }
 
+// duringRead calls f while the next check reads the stream top.
+func (s *sharedSyncTest) duringRead(f func()) {
+	node := s.medium.node.(*mockNode)
+	streamTop, mapStreamTop := node.streamTopFunc, node.mapStreamTopFunc
+	called := false
+	once := func() {
+		if !called {
+			called = true
+			f()
+		}
+	}
+	node.streamTopFunc = func(ch string, metaTTL time.Duration) (StreamPosition, error) {
+		once()
+		return streamTop(ch, metaTTL)
+	}
+	node.mapStreamTopFunc = func(ch string) (StreamPosition, error) {
+		once()
+		return mapStreamTop(ch)
+	}
+}
+
+// receive broadcasts a publication the node received.
+func (s *sharedSyncTest) receive(offset uint64, epoch string) {
+	sp := StreamPosition{Offset: offset, Epoch: epoch}
+	s.medium.broadcastPublication(&Publication{Offset: offset}, sp, false, nil)
+}
+
+// The node received the publication at the stream top while the check read it:
+// the channel lost nothing. Only the client checked is told its position
+// differs (it finds it moved), the others are compared with the top read.
+func TestSharedPositionSyncPublicationDuringRead(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.duringRead(func() {
+			s.top.Offset = 3
+			s.receive(3, "e")
+		})
+		s.requireInvalid(2, "e")
+		require.Zero(t, s.broadcasts, "the channel lost nothing")
+		reads := s.reads
+		s.requireValid(3, "e")
+		s.requireInvalid(2, "e")
+		require.Equal(t, reads, s.reads, "the top read is shared")
+		require.Zero(t, s.broadcasts)
+	})
+}
+
+// Another publication came after the read.
+func TestSharedPositionSyncPublicationAfterRead(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.duringRead(func() {
+			s.top.Offset = 3
+			s.receive(3, "e")
+			s.receive(4, "e")
+		})
+		s.requireInvalid(2, "e")
+		require.Zero(t, s.broadcasts)
+	})
+}
+
+// A late publication does not hide that the node got a newer one.
+func TestSharedPositionSyncLatePublicationDuringRead(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.duringRead(func() {
+			s.top.Offset = 3
+			s.receive(3, "e")
+			s.receive(2, "e")
+		})
+		s.requireInvalid(2, "e")
+		require.Zero(t, s.broadcasts)
+	})
+}
+
+// The stream started a new epoch, and the node received its publication: its
+// clients got insufficient state from it.
+func TestSharedPositionSyncNewEpochDuringRead(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.duringRead(func() {
+			s.top = StreamPosition{Offset: 1, Epoch: "new"}
+			s.receive(1, "new")
+		})
+		s.requireInvalid(2, "e")
+		require.Zero(t, s.broadcasts)
+	})
+}
+
+// Losses which a publication received during the read does not explain: the
+// channel gets insufficient state at once, as without the publication.
+func TestSharedPositionSyncLossDespitePublicationDuringRead(t *testing.T) {
+	for name, during := range map[string]func(s *sharedSyncTest){
+		"last_lost": func(s *sharedSyncTest) {
+			s.top.Offset = 4
+			s.receive(3, "e")
+		},
+		"late_only": func(s *sharedSyncTest) {
+			s.top.Offset = 3
+			s.receive(2, "e")
+		},
+		"another_epoch": func(s *sharedSyncTest) {
+			s.top = StreamPosition{Offset: 1, Epoch: "new"}
+			s.receive(3, "e")
+		},
+		"no_offset": func(s *sharedSyncTest) {
+			s.top.Offset = 3
+			s.medium.broadcastPublication(&Publication{}, StreamPosition{}, false, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+				s.duringRead(func() { during(s) })
+				s.requireInvalid(2, "e")
+				require.Equal(t, 1, s.broadcasts)
+			})
+		})
+	}
+}
+
+// The node received no publication yet and the stream is gone, its top without
+// an epoch: that is not a top the node received.
+func TestSharedPositionSyncEmptyTopNothingReceived(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.top = StreamPosition{}
+		s.requireInvalid(2, "e")
+		require.Equal(t, 1, s.broadcasts)
+	})
+}
+
+// The stream went back in the same epoch (Redis lost writes): the node received
+// publications past its top, which says nothing about the clients.
+func TestSharedPositionSyncStreamWentBackAfterPublication(t *testing.T) {
+	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
+		s.receive(3, "e")
+		s.elapse()
+		s.requireInvalid(3, "e")
+		require.Equal(t, 1, s.broadcasts)
+	})
+}
+
 func TestSharedPositionSyncPublicationWithoutOffset(t *testing.T) {
 	runSharedSyncTest(t, func(t *testing.T, s *sharedSyncTest) {
 		// Doesn't move positions, so it says nothing about them.
@@ -711,4 +850,84 @@ func TestSharedPositionSyncLostPublication(t *testing.T) {
 	}
 	require.True(t, check(fresh))
 	require.False(t, check(stale))
+}
+
+// Several subscribers of a quiet channel, and a publication while the position
+// check of one of them reads the stream top. If the node received it, nobody
+// lost anything and nobody is unsubscribed. If it was lost, everybody is.
+func TestSharedPositionSyncSubscribersPublicationDuringCheck(t *testing.T) {
+	t.Parallel()
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost_%v", lost), func(t *testing.T) {
+			t.Parallel()
+			node := defaultTestNodeT(t)
+			node.config.GetChannelMediumOptions = func(string) ChannelMediumOptions {
+				return ChannelMediumOptions{SharedPositionSync: true}
+			}
+			memoryBroker := node.broker.(*MemoryBroker)
+			broker := &historyHookBroker{Broker: memoryBroker}
+			node.config.GetBroker = func(string) (Broker, bool) { return broker, true }
+			var insufficient atomic.Int64
+			node.OnConnect(func(client *Client) {
+				client.OnSubscribe(func(_ SubscribeEvent, cb SubscribeCallback) {
+					cb(SubscribeReply{Options: SubscribeOptions{EnablePositioning: true}}, nil)
+				})
+				client.OnUnsubscribe(func(e UnsubscribeEvent) {
+					if e.Code == UnsubscribeCodeInsufficient {
+						insufficient.Add(1)
+					}
+				})
+			})
+
+			const channel = "test"
+			const numClients = 10
+			clients := make([]*Client, numClients)
+			for i := range clients {
+				clients[i] = newTestSubscribedClientV2(t, node, fmt.Sprintf("user%d", i), channel)
+			}
+
+			// The channel was quiet for longer than the check delay.
+			later := func() time.Time { return time.Now().Add(2 * node.config.ClientChannelPositionCheckDelay) }
+			node.mu.Lock()
+			node.nowTimeGetter = later
+			node.mu.Unlock()
+			mu := node.mediumLock(channel)
+			mu.Lock()
+			node.mediumShard(channel)[channel].nowFn = later
+			mu.Unlock()
+
+			published := false
+			broker.onHistory = func() {
+				if published {
+					return
+				}
+				published = true
+				if lost {
+					handler := memoryBroker.eventHandler
+					memoryBroker.eventHandler = droppingEventHandler{}
+					defer func() { memoryBroker.eventHandler = handler }()
+				}
+				_, err := node.Publish(channel, []byte(`{}`), WithHistory(10, time.Minute))
+				require.NoError(t, err)
+			}
+			clients[0].updatePresence()
+			require.True(t, published, "published during the check")
+
+			if lost {
+				require.Eventually(t, func() bool { return insufficient.Load() == numClients },
+					5*time.Second, 5*time.Millisecond)
+				return
+			}
+			for _, c := range clients[1:] {
+				c.updatePresence()
+			}
+			require.Never(t, func() bool { return insufficient.Load() > 0 }, 200*time.Millisecond, 5*time.Millisecond)
+			for _, c := range clients {
+				c.mu.RLock()
+				offset := c.channels[channel].streamPosition.Offset
+				c.mu.RUnlock()
+				require.Equal(t, uint64(1), offset)
+			}
+		})
+	}
 }
