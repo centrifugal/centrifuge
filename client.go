@@ -860,6 +860,30 @@ type joinGate struct {
 	mu     sync.Mutex
 	joined bool
 	left   bool
+	added  bool
+}
+
+// setAdded notes that the client was added to presence, see presenceAdded.
+func (g *joinGate) setAdded() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.added = true
+}
+
+// presenceAdded reports whether the client was added to presence already. Until
+// then an add of the presence tick is not a refresh (AddPresenceOptions.Refresh):
+// it comes before the add of the subscribe, or that one failed, and must publish
+// the join.
+func (g *joinGate) presenceAdded() bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.added
 }
 
 // join is called by the subscribe after its presence add and join (or where it
@@ -1083,12 +1107,14 @@ func (c *Client) updateChannelPresence(ch string, chCtx ChannelContext) error {
 	}
 
 	if channelHasFlag(chCtx.flags, flagEmitPresence) {
-		// With join/leave a client whose entry vanished (eviction) is added
-		// back with a join; a present one is touched silently.
-		err := c.node.addPresence(ch, info, AddPresenceOptions{EmitJoin: channelHasFlag(chCtx.flags, flagEmitJoinLeave), Refresh: true})
+		// A present client is touched silently. One whose entry vanished is
+		// added back, with a join if a leave may have been published for it
+		// (see AddPresenceOptions.Refresh).
+		err := c.node.addPresence(ch, info, AddPresenceOptions{EmitJoin: channelHasFlag(chCtx.flags, flagEmitJoinLeave), Refresh: chCtx.joinGate.presenceAdded()})
 		if err != nil {
 			return err
 		}
+		chCtx.joinGate.setAdded()
 	}
 
 	if channelHasFlag(chCtx.flags, flagMapClientPresence) || channelHasFlag(chCtx.flags, flagMapUserPresence) {
@@ -5729,7 +5755,7 @@ func (c *Client) subscribeCmd(req *protocol.SubscribeRequest, reply SubscribeRep
 	}
 	if reply.Options.EmitJoinLeave || reply.Options.MapClientPresenceChannel != "" {
 		// Join and map presence are done after the commit.
-		channelContext.joinGate = &joinGate{}
+		channelContext.joinGate = &joinGate{added: true} // Presence was added before the commit.
 	}
 
 	if !serverSide {

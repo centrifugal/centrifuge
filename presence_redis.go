@@ -103,6 +103,11 @@ type RedisPresenceManagerConfig struct {
 	// to tens of seconds after PresenceTTL, and a presence update costs Redis
 	// more. OrderedPresence requires it. In Redis Cluster it requires
 	// NumShardedPubSubPartitions.
+	//
+	// All nodes should have the same value: a node without it deletes expired
+	// entries when it reads presence, with no leave. With UseHashFieldTTL, after
+	// it is turned off, reads may return clients of nodes which crashed shortly
+	// before for up to about an hour.
 	LeaveOnExpire bool
 
 	// LoadSHA1 enables loading SHA1 from Redis via SCRIPT LOAD instead of calculating
@@ -165,9 +170,8 @@ type RedisPresenceManagerConfig struct {
 	// OrderedPresence when returns true turns on ordered presence for the
 	// channel: entries get a join time and can be read ordered by it (see
 	// PresenceOptions.Ordered), at the cost of one more sorted set per
-	// channel and a ZSCORE per presence refresh. Requires the expiry sweep,
-	// so it is refused with UseHashFieldTTL and in Redis Cluster without
-	// NumShardedPubSubPartitions. Turned on for a channel with members, it
+	// channel and a ZSCORE per presence refresh. Requires LeaveOnExpire,
+	// refused with UseHashFieldTTL. Turned on for a channel with members, it
 	// gives them a join time at their next presence refresh: ordered reads
 	// leave them out until then.
 	OrderedPresence func(channel string) bool
@@ -655,10 +659,13 @@ func parseJoinTime(score string) (int64, error) {
 func (m *RedisPresenceManager) presenceScriptKeysArgs(s *RedisShard, ch string) ([]string, []string, error) {
 	setKey := m.presenceSetKey(s, ch)
 	hashKey := m.presenceHashKey(s, ch)
-	keys := []string{string(setKey), string(hashKey), string(m.markKey(s, ch))}
+	keys := []string{string(setKey), string(hashKey)}
 
 	now := int(m.now().Unix())
-	args := []string{strconv.Itoa(now), m.useHashFieldTTLArg(), boolArg(m.sweepEnabled(s))}
+	args := []string{strconv.Itoa(now), m.useHashFieldTTLArg()}
+	if m.sweepEnabled(s) {
+		keys, args = append(keys, string(m.markKey(s, ch))), append(args, "1")
+	}
 
 	return keys, args, nil
 }
@@ -668,10 +675,13 @@ func (m *RedisPresenceManager) presenceStatsScriptKeysArgs(s *RedisShard, ch str
 	hashKey := m.presenceHashKey(s, ch)
 	userSetKey := m.userSetKey(s, ch)
 	userHashKey := m.userHashKey(s, ch)
-	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey), string(m.markKey(s, ch))}
+	keys := []string{string(setKey), string(hashKey), string(userSetKey), string(userHashKey)}
 
 	now := int(m.now().Unix())
-	args := []string{strconv.Itoa(now), m.useHashFieldTTLArg(), boolArg(m.sweepEnabled(s))}
+	args := []string{strconv.Itoa(now), m.useHashFieldTTLArg()}
+	if m.sweepEnabled(s) {
+		keys, args = append(keys, string(m.markKey(s, ch))), append(args, "1")
+	}
 
 	return keys, args, nil
 }

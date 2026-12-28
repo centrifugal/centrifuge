@@ -7,7 +7,7 @@
 -- ARGV[1] - current timestamp in seconds
 -- ARGV[2] - use hash field TTL "0" or "1"
 -- ARGV[3] - sweep "0" or "1" (see presence_get.lua)
-local sweep = ARGV[3] ~= '0'
+local sweep = ARGV[3] == '1'
 if sweep then
     -- Read-only: expired entries the sweep has not removed yet are not counted.
     local expiryKey = KEYS[1]

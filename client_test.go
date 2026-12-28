@@ -7951,6 +7951,89 @@ func TestClientMapSubscribeConcurrentUnsubscribeOrder(t *testing.T) {
 	require.False(t, client.IsSubscribed(ch))
 }
 
+// firstAddPresenceManager records the Refresh option of the presence adds of a
+// client, and fails the first add if failFirst.
+type firstAddPresenceManager struct {
+	PresenceManager
+	mu        sync.Mutex
+	failFirst bool
+	refresh   []bool
+}
+
+func (m *firstAddPresenceManager) AddPresence(ctx context.Context, ch string, info *ClientInfo, opts AddPresenceOptions) (AddPresenceResult, error) {
+	m.mu.Lock()
+	m.refresh = append(m.refresh, opts.Refresh)
+	fail := m.failFirst && len(m.refresh) == 1
+	m.mu.Unlock()
+	if fail {
+		return AddPresenceResult{}, errors.New("boom")
+	}
+	return m.PresenceManager.AddPresence(ctx, ch, info, opts)
+}
+
+// The presence tick of a map subscription may come between its commit and its
+// first presence add, or that add may fail: the tick's add is not a refresh then,
+// as a refresh may publish no join, and nobody else would.
+func TestClientMapPresenceTickBeforeFirstAdd(t *testing.T) {
+	setIsInTest(t)
+	for _, failFirst := range []bool{false, true} {
+		t.Run("fail_first="+strconv.FormatBool(failFirst), func(t *testing.T) {
+			ch := testChannelRecoveryOrderingPrefix + "_map_presence_tick_" + strconv.FormatBool(failFirst)
+			node, err := New(Config{
+				LogLevel:   LogLevelTrace,
+				LogHandler: func(entry LogEntry) {},
+				Map: MapConfig{
+					GetMapChannelOptions: func(channel string) MapChannelOptions {
+						return MapChannelOptions{Mode: MapModeRecoverable, KeyTTL: time.Minute, MinPageSize: 1}
+					},
+				},
+			})
+			require.NoError(t, err)
+			mapBroker, err := NewMemoryMapBroker(node, MemoryMapBrokerConfig{})
+			require.NoError(t, err)
+			node.SetMapBroker(mapBroker)
+			memory, err := NewMemoryPresenceManager(node, MemoryPresenceManagerConfig{})
+			require.NoError(t, err)
+			pm := &firstAddPresenceManager{PresenceManager: memory, failFirst: failFirst}
+			node.SetPresenceManager(pm)
+			node.OnConnect(func(c *Client) {
+				c.OnSubscribe(func(e SubscribeEvent, cb SubscribeCallback) {
+					cb(SubscribeReply{Options: SubscribeOptions{Type: SubscriptionTypeMap, EmitPresence: true, EmitJoinLeave: true}}, nil)
+				})
+			})
+			require.NoError(t, node.Run())
+			defer func() { _ = node.Shutdown(context.Background()) }()
+			res, err := node.MapPublish(context.Background(), ch, "key", MapPublishOptions{Data: []byte(`{}`)})
+			require.NoError(t, err)
+			client := newTestConnectedClientV2(t, node, "42")
+
+			tick := func() {
+				client.mu.RLock()
+				chCtx := client.channels[ch]
+				client.mu.RUnlock()
+				require.NoError(t, client.updateChannelPresence(ch, chCtx))
+			}
+			if !failFirst {
+				afterCommit := func(string) { tick() }
+				testAfterMapCommit.Store(&afterCommit)
+				defer testAfterMapCommit.Store(nil)
+			}
+			require.NoError(t, client.handleSubscribe(&protocol.SubscribeRequest{
+				Channel: ch, Type: int32(SubscriptionTypeMap), Phase: MapPhaseLive,
+				Recover: true, Offset: res.Position.Offset, Epoch: res.Position.Epoch,
+			}, &protocol.Command{Id: 2}, time.Now(), testReplyWriterWrapper().rw))
+			if failFirst {
+				tick()
+			}
+			tick()
+			pm.mu.Lock()
+			defer pm.mu.Unlock()
+			// The subscribe's add and the first tick's (in either order), then a refresh.
+			require.Equal(t, []bool{false, false, true}, pm.refresh)
+		})
+	}
+}
+
 // A join and a leave of another client coming between the go-live commit of
 // a map subscribe and its reply come after the subscribe result: the
 // subscription still buffers, and they are queued as its publications are.

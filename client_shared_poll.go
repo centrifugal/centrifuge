@@ -240,7 +240,7 @@ func (c *Client) handleSharedPollSubscribe(req *protocol.SubscribeRequest, cmd *
 		defer c.finishJoin(channel, chCtx)
 
 		c.node.keyedManager.getOrCreateChannel(channel, opts.toKeyedChannelOptions())
-		c.setupMapPresenceAndJoin(channel, reply.Options)
+		c.setupMapPresenceAndJoin(channel, reply.Options, chCtx.joinGate)
 	})
 	return nil
 }

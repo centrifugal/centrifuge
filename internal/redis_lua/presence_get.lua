@@ -7,7 +7,7 @@
 -- ARGV[3] - sweep "0" or "1": the sweep removes expired entries, the read
 --           only leaves them out (read-only). Without the sweep the read
 --           deletes them.
-local sweep = ARGV[3] ~= '0'
+local sweep = ARGV[3] == '1'
 if not sweep then
     if ARGV[2] == '0' then
         local expired = redis.call("zrangebyscore", KEYS[1], "0", ARGV[1])

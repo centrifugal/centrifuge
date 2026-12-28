@@ -1262,7 +1262,7 @@ func (c *Client) handleMapTransitionToLive(
 	}
 
 	// Add presence and join handling.
-	c.setupMapPresenceAndJoin(channel, opts)
+	c.setupMapPresenceAndJoin(channel, opts, channelContext.joinGate)
 	c.finishJoin(channel, channelContext)
 
 	return nil
@@ -1718,7 +1718,7 @@ func (c *Client) buildMapChannelFlags(deltaEnabled bool, delta string, isPresenc
 }
 
 // setupMapPresenceAndJoin handles presence and join event setup for map subscriptions.
-func (c *Client) setupMapPresenceAndJoin(channel string, opts SubscribeOptions) {
+func (c *Client) setupMapPresenceAndJoin(channel string, opts SubscribeOptions, gate *joinGate) {
 	info := &ClientInfo{
 		ClientID: c.uid,
 		UserID:   c.user,
@@ -1732,6 +1732,8 @@ func (c *Client) setupMapPresenceAndJoin(channel string, opts SubscribeOptions) 
 			c.node.logger.log(newErrorLogEntry(err, "error adding client presence", map[string]any{
 				"channel": channel, "user": c.user, "client": c.uid,
 			}))
+		} else {
+			gate.setAdded()
 		}
 	}
 
@@ -1760,7 +1762,9 @@ func (c *Client) setupMapPresenceAndJoin(channel string, opts SubscribeOptions) 
 	// on the wire, corrupting any membership state derived from join/leave
 	// events.
 	if opts.EmitJoinLeave {
-		if err := c.node.addPresence(channel, info, AddPresenceOptions{EmitJoin: true, SkipStore: !opts.EmitPresence}); err != nil && opts.EmitPresence {
+		if err := c.node.addPresence(channel, info, AddPresenceOptions{EmitJoin: true, SkipStore: !opts.EmitPresence}); err == nil {
+			gate.setAdded()
+		} else if opts.EmitPresence {
 			c.node.logger.log(newErrorLogEntry(err, "error adding client presence", map[string]any{
 				"channel": channel, "user": c.user, "client": c.uid,
 			}))
