@@ -49,16 +49,12 @@ func (m *mockNode) handlePublication(channel string, sp StreamPosition, pub, pre
 	return nil
 }
 
-func (m *mockNode) streamTop(ch string, historyMetaTTL, _ time.Duration) (StreamPosition, error) {
-	if m.streamTopFunc != nil {
-		return m.streamTopFunc(ch, historyMetaTTL)
-	}
-	return StreamPosition{}, nil
-}
-
-func (m *mockNode) mapStreamTop(ch string) (StreamPosition, error) {
-	if m.mapStreamTopFunc != nil {
+func (m *mockNode) positionCheckTop(ch string, isMap bool, historyMetaTTL, _ time.Duration) (StreamPosition, error) {
+	if isMap && m.mapStreamTopFunc != nil {
 		return m.mapStreamTopFunc(ch)
+	}
+	if !isMap && m.streamTopFunc != nil {
+		return m.streamTopFunc(ch, historyMetaTTL)
 	}
 	return StreamPosition{}, nil
 }

@@ -2042,6 +2042,14 @@ func (n *Node) mapStreamTop(ch string) (StreamPosition, error) {
 	return streamResult.Position, nil
 }
 
+// positionCheckTop reads the stream top of a channel for a position check.
+func (n *Node) positionCheckTop(ch string, isMap bool, historyMetaTTL, historyMetaTTLInitial time.Duration) (StreamPosition, error) {
+	if isMap {
+		return n.mapStreamTop(ch)
+	}
+	return n.streamTop(ch, historyMetaTTL, historyMetaTTLInitial)
+}
+
 // readStreamSince reads at most limit publications of the channel stream after
 // since, for a gap repair. It waits for a free repair slot until ctx is done.
 func (n *Node) readStreamSince(ctx context.Context, ch string, isMap bool, since StreamPosition, limit int, historyMetaTTL time.Duration) ([]*Publication, StreamPosition, error) {
@@ -2149,13 +2157,7 @@ func (n *Node) checkPosition(ch string, clientPosition StreamPosition, historyMe
 			return false, errPositionNotChecked
 		}
 	}
-	var streamTop StreamPosition
-	var err error
-	if isMap {
-		streamTop, err = n.mapStreamTop(ch)
-	} else {
-		streamTop, err = n.streamTop(ch, historyMetaTTL, historyMetaTTLInitial)
-	}
+	streamTop, err := n.positionCheckTop(ch, isMap, historyMetaTTL, historyMetaTTLInitial)
 	if err != nil {
 		return false, err
 	}

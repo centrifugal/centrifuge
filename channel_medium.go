@@ -109,8 +109,7 @@ type channelMedium struct {
 
 type nodeSubset interface {
 	handlePublication(ch string, sp StreamPosition, pub, prevPub *Publication, localPrevPub *Publication) error
-	streamTop(ch string, historyMetaTTL, historyMetaTTLInitial time.Duration) (StreamPosition, error)
-	mapStreamTop(ch string) (StreamPosition, error)
+	positionCheckTop(ch string, isMap bool, historyMetaTTL, historyMetaTTLInitial time.Duration) (StreamPosition, error)
 	// readStreamSince reads at most limit publications after since, and the stream top.
 	readStreamSince(ctx context.Context, ch string, isMap bool, since StreamPosition, limit int, historyMetaTTL time.Duration) ([]*Publication, StreamPosition, error)
 	incGapRepair(ch string, result string, publications int)
@@ -293,13 +292,7 @@ func (c *channelMedium) checkPositionWithRetry(historyMetaTTL, historyMetaTTLIni
 }
 
 func (c *channelMedium) checkPositionOnce(historyMetaTTL, historyMetaTTLInitial time.Duration, clientPosition StreamPosition) (StreamPosition, bool, error) {
-	var streamTop StreamPosition
-	var err error
-	if c.isMap {
-		streamTop, err = c.node.mapStreamTop(c.channel)
-	} else {
-		streamTop, err = c.node.streamTop(c.channel, historyMetaTTL, historyMetaTTLInitial)
-	}
+	streamTop, err := c.node.positionCheckTop(c.channel, c.isMap, historyMetaTTL, historyMetaTTLInitial)
 	if err != nil {
 		return StreamPosition{}, false, err
 	}
