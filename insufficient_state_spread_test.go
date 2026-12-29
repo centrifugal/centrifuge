@@ -3,6 +3,7 @@ package centrifuge
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,6 +104,19 @@ func (s *spreadTest) received(ch string) []uint64 {
 	}
 }
 
+// receivedUpTo waits for the publication of ch with the offset last, as clients
+// are written to asynchronously, and returns the offsets received, with any
+// which came after it.
+func (s *spreadTest) receivedUpTo(ch string, last uint64) []uint64 {
+	s.t.Helper()
+	var offsets []uint64
+	require.Eventually(s.t, func() bool {
+		offsets = append(offsets, s.received(ch)...)
+		return slices.Contains(offsets, last)
+	}, 5*time.Second, time.Millisecond, "no publication %d in %s", last, ch)
+	return offsets
+}
+
 func (s *spreadTest) waits(ch string) bool {
 	s.client.mu.RLock()
 	defer s.client.mu.RUnlock()
@@ -134,7 +148,7 @@ func TestInsufficientStateSpread_NoPublicationsWhileWaiting(t *testing.T) {
 	subscribeClientV2(t, s.client, "ch")
 	subscribeClientV2(t, s.client, "other")
 	s.publish("ch")
-	require.Equal(t, []uint64{2}, s.received("ch"))
+	require.Equal(t, []uint64{2}, s.receivedUpTo("ch", 2))
 
 	s.lose("ch")    // 3
 	s.publish("ch") // 4 shows the gap
@@ -148,7 +162,7 @@ func TestInsufficientStateSpread_NoPublicationsWhileWaiting(t *testing.T) {
 		StreamPosition{Offset: 3, Epoch: first.Epoch}, false, nil))
 	require.Empty(t, s.received("ch"))
 	s.publish("other")
-	require.Equal(t, []uint64{1}, s.received("other"), "other channels go on")
+	require.Equal(t, []uint64{1}, s.receivedUpTo("other", 1), "other channels go on")
 	unsubscribed, _ := s.events()
 	require.Empty(t, unsubscribed)
 
@@ -171,7 +185,7 @@ func TestInsufficientStateSpread_NoPublicationsWhileWaiting(t *testing.T) {
 	require.Equal(t, []uint64{3, 4, 5}, recovered)
 	require.False(t, s.waits("ch"))
 	s.publish("ch")
-	require.Equal(t, []uint64{6}, s.received("ch"))
+	require.Equal(t, []uint64{6}, s.receivedUpTo("ch", 6))
 }
 
 // Every way a loss is found makes the subscription wait.
@@ -255,7 +269,7 @@ func TestInsufficientStateSpread_ResubscribedMeanwhile(t *testing.T) {
 	time.Sleep(2100 * time.Millisecond)
 	require.True(t, s.client.IsSubscribed("ch"))
 	s.publish("ch")
-	require.Equal(t, []uint64{4}, s.received("ch"))
+	require.Equal(t, []uint64{4}, s.receivedUpTo("ch", 4))
 }
 
 func TestInsufficientStateSpread_ServerSide(t *testing.T) {
@@ -287,7 +301,7 @@ func TestInsufficientStateSpread_ServerSide(t *testing.T) {
 	s.publish("ch0")
 	require.Empty(t, s.received("ch0"))
 	s.publish("ch19")
-	require.Equal(t, []uint64{1}, s.received("ch19"), "other channels go on")
+	require.Equal(t, []uint64{1}, s.receivedUpTo("ch19", 1), "other channels go on")
 	require.Eventually(t, func() bool { return asked.Load() == 19 }, 5*time.Second, time.Millisecond)
 	time.Sleep(50 * time.Millisecond)
 	require.Equal(t, first, at(), "one wait for the connection")
@@ -419,7 +433,7 @@ func testInsufficientStateSpreadWentBack(t *testing.T, shared, serverSide, waiti
 		require.NoError(t, s.node.HandlePublication("ch", &Publication{Offset: o, Data: []byte(`{}`)},
 			StreamPosition{Offset: o, Epoch: sp.Epoch}, false, nil))
 	}
-	require.Equal(t, []uint64{1, 2, 3}, s.received("ch"))
+	require.Equal(t, []uint64{1, 2, 3}, s.receivedUpTo("ch", 3))
 	if waiting {
 		require.NoError(t, s.node.HandlePublication("ch", &Publication{Offset: 5, Data: []byte(`{}`)},
 			StreamPosition{Offset: 5, Epoch: sp.Epoch}, false, nil))
@@ -480,7 +494,7 @@ func TestInsufficientStateSpread_StreamWentBackWhileWaiting(t *testing.T) {
 			require.True(t, s.waits("ch"))
 			send(3, false)
 			require.Eventually(t, told, 5*time.Second, time.Millisecond)
-			require.Equal(t, []uint64{1, 2, 3}, s.received("ch"))
+			require.Equal(t, []uint64{1, 2, 3}, s.receivedUpTo("ch", 3))
 		})
 	}
 }
@@ -629,8 +643,7 @@ func TestInsufficientStateSpread_NothingAfterLoss(t *testing.T) {
 			}
 			wg.Wait()
 
-			got := s.received("ch")
-			require.NotEmpty(t, got)
+			got := s.receivedUpTo("ch", start+lost-1)
 			for i, o := range got {
 				require.Greater(t, o, start, "without offset")
 				require.Less(t, o, start+lost, "after the lost one")

@@ -352,6 +352,10 @@ func (s *WebsocketHandler) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		go handleConn()
 	} else {
 		// HTTP/2 and above - execute directly, otherwise underlying stream is being closed.
+		// The stream must not be used after the handler returned. The client is closed
+		// at that point, but a frame ping may be running: closing the connection waits
+		// for it.
+		defer func() { _ = conn.Close() }()
 		handleConn()
 	}
 }
