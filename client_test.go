@@ -11633,3 +11633,129 @@ func TestClientPositionRecheckWithOtherOptions(t *testing.T) {
 		})
 	})
 }
+
+// setOffset moves a client's position to offset of the same epoch.
+func (s *positionRecheckTest) setOffset(client *Client, offset uint64) {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	chCtx := client.channels[positionRecheckTestChannel]
+	chCtx.streamPosition.Offset = offset
+	client.channels[positionRecheckTestChannel] = chCtx
+}
+
+// The stream went back below what a client has. The shared check of another
+// client, which is behind, tells it at once: also with a max delay, and also if
+// it waits already.
+func TestClientPositionRecheckTellsClientsAhead(t *testing.T) {
+	t.Parallel()
+	for _, isMap := range []bool{false, true} {
+		for _, mode := range []string{"no_delay", "delay", "waiting"} {
+			t.Run(fmt.Sprintf("%s_map_%v", mode, isMap), func(t *testing.T) {
+				t.Parallel()
+				s := newPositionRecheckTest(t, isMap, ChannelMediumOptions{SharedPositionSync: true}, func(c *Config) {
+					if mode != "no_delay" {
+						c.GetInsufficientStateMaxDelay = func(string) time.Duration { return time.Hour }
+					}
+				})
+				s.publish()
+				ahead := s.clients[1]
+				s.setOffset(ahead, 5)
+				if mode == "waiting" {
+					ahead.mu.Lock()
+					ahead.insufficientStateLocked(positionRecheckTestChannel, 0, false)
+					ahead.mu.Unlock()
+				}
+				s.clients[0].updatePresence()
+				s.requireTold(1)
+				require.Eventually(t, func() bool { return !ahead.IsSubscribed(positionRecheckTestChannel) }, 5*time.Second, time.Millisecond)
+				require.Equal(t, int64(2), s.reads.Load())
+			})
+		}
+	}
+}
+
+// A client which subscribed after the check read the top is ahead of that top,
+// but not of the stream.
+func TestClientPositionRecheckSubscribedAfterRead(t *testing.T) {
+	t.Parallel()
+	for _, isMap := range []bool{false, true} {
+		s := newPositionRecheckTest(t, isMap, ChannelMediumOptions{SharedPositionSync: true}, nil)
+		s.publish()
+		top := s.position(s.clients[0])
+		top.Offset = 1
+		s.publish()
+		s.setOffset(s.clients[1], 2)
+		reads := 0
+		s.node.tellAhead(positionRecheckTestChannel, top, func() (StreamPosition, error) {
+			reads++
+			return StreamPosition{Offset: 2, Epoch: top.Epoch}, nil
+		})
+		require.Equal(t, 1, reads)
+		s.requireNobodyTold()
+
+		// Nobody is ahead: no read.
+		s.setOffset(s.clients[1], 1)
+		s.node.tellAhead(positionRecheckTestChannel, top, func() (StreamPosition, error) {
+			reads++
+			return top, nil
+		})
+		require.Equal(t, 1, reads)
+
+		// The read failed: nothing is known.
+		s.setOffset(s.clients[1], 2)
+		s.node.tellAhead(positionRecheckTestChannel, top, func() (StreamPosition, error) {
+			return StreamPosition{}, errors.New("boom")
+		})
+		s.requireNobodyTold()
+	}
+}
+
+func (s *positionRecheckTest) position(client *Client) StreamPosition {
+	client.mu.RLock()
+	defer client.mu.RUnlock()
+	return client.channels[positionRecheckTestChannel].streamPosition
+}
+
+// The whole way of a loss with a max delay: the pause, the random delay, the
+// unsubscribe, and the client recovers what it lost.
+func TestClientPositionRecheckMaxDelayRecovers(t *testing.T) {
+	t.Parallel()
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared_%v", shared), func(t *testing.T) {
+			t.Parallel()
+			node := defaultTestNodeT(t)
+			node.positionRecheckPause = func(f func()) { time.AfterFunc(20*time.Millisecond, f) }
+			node.config.GetChannelMediumOptions = func(string) ChannelMediumOptions {
+				return ChannelMediumOptions{SharedPositionSync: shared}
+			}
+			node.config.ClientChannelPositionCheckDelay = time.Nanosecond
+			s := newSpreadTestNode(t, node, nil, constDelay(20*time.Millisecond))
+			sp := s.publish("ch")
+			subscribeClientV2(t, s.client, "ch")
+			s.lose("ch")
+			s.client.mu.Lock()
+			chCtx := s.client.channels["ch"]
+			chCtx.positionCheckTime = 0
+			s.client.channels["ch"] = chCtx
+			s.client.mu.Unlock()
+			s.client.updatePresence()
+			require.Eventually(t, func() bool {
+				unsubscribed, _ := s.events()
+				return len(unsubscribed) > 0
+			}, 5*time.Second, time.Millisecond)
+			unsubscribed, disconnected := s.events()
+			require.Len(t, unsubscribed, 1)
+			require.Equal(t, UnsubscribeCodeInsufficient, unsubscribed[0].Code)
+			require.Empty(t, disconnected)
+
+			rw := testReplyWriterWrapper()
+			require.NoError(t, s.client.handleSubscribe(&protocol.SubscribeRequest{
+				Channel: "ch", Recover: true, Offset: sp.Offset, Epoch: sp.Epoch,
+			}, &protocol.Command{Id: 1}, time.Now(), rw.rw))
+			require.Nil(t, rw.replies[0].Error)
+			require.True(t, rw.replies[0].Subscribe.Recovered)
+			require.Len(t, rw.replies[0].Subscribe.Publications, 1)
+			require.Equal(t, sp.Offset+1, rw.replies[0].Subscribe.Publications[0].Offset)
+		})
+	}
+}

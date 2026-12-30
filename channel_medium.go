@@ -116,6 +116,7 @@ type nodeSubset interface {
 	incGapRepair(ch string, result string, publications int)
 	afterPositionRecheckPause(f func())
 	recheckPositions(ch string, top StreamPosition)
+	tellAhead(ch string, top StreamPosition, readTop func() (StreamPosition, error))
 }
 
 func newChannelMedium(channel string, node nodeSubset, options ChannelMediumOptions) *channelMedium {
@@ -268,6 +269,9 @@ func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time
 				c.verifiedTop, c.hasVerifiedTop = streamTop, true
 				c.mu.Unlock()
 				c.node.afterPositionRecheckPause(func() { c.recheckTop(streamTop) })
+				c.node.tellAhead(c.channel, streamTop, func() (StreamPosition, error) {
+					return c.node.positionCheckTop(c.channel, c.isMap, historyMetaTTL, historyMetaTTLInitial)
+				})
 			}
 			return false, errPositionBehind{top: streamTop}
 		}

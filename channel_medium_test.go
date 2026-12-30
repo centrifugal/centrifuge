@@ -40,6 +40,8 @@ func (m *mockNode) recheckPositions(ch string, top StreamPosition) {
 	}
 }
 
+func (m *mockNode) tellAhead(string, StreamPosition, func() (StreamPosition, error)) {}
+
 // positionPauses holds what waits for the pause of a position recheck until a
 // test ends the pause.
 type positionPauses struct {

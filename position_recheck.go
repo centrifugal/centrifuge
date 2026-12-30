@@ -12,7 +12,9 @@ import "time"
 //
 // With SharedPositionSync the channel's other subscribers are compared after the
 // pause too, if the node has not received the publication at the top by then
-// (channelMedium.recheckTop).
+// (channelMedium.recheckTop). A subscriber ahead of the top does not wait for
+// that, nor for its own check: the stream went back (Redis lost writes), and once
+// it passes the position again the client would miss the reused offsets (tellAhead).
 //
 // A position in another epoch, or ahead of the top, is no matter of delivery:
 // the client is told at once.
@@ -43,6 +45,48 @@ func (n *Node) afterPositionRecheckPause(f func()) {
 func (n *Node) recheckPositions(ch string, top StreamPosition) {
 	for _, c := range n.hub.subscriberClients(ch) {
 		c.comparePosition(ch, 0, top)
+	}
+}
+
+// aheadSubscription is a subscription which was ahead of a stream top.
+type aheadSubscription struct {
+	client   *Client
+	subGen   uint64
+	position StreamPosition
+}
+
+// tellAhead tells the channel's subscribers on the node which are ahead of the
+// stream, without a delay also if they wait already (see insufficient_state_spread.go).
+// A client ahead of top may just have subscribed after top was read: readTop reads
+// the top again, only if there are such clients, after their positions were taken.
+func (n *Node) tellAhead(ch string, top StreamPosition, readTop func() (StreamPosition, error)) {
+	var ahead []aheadSubscription
+	for _, c := range n.hub.subscriberClients(ch) {
+		c.mu.RLock()
+		chCtx, ok := c.channels[ch]
+		c.mu.RUnlock()
+		if ok && channelHasFlag(chCtx.flags, flagSubscribed) && channelHasFlag(chCtx.flags, flagPositioning) &&
+			chCtx.streamPosition.isAheadOf(top) {
+			ahead = append(ahead, aheadSubscription{client: c, subGen: chCtx.subGen, position: chCtx.streamPosition})
+		}
+	}
+	if len(ahead) == 0 {
+		return
+	}
+	top, err := readTop()
+	if err != nil {
+		return // found by their own checks
+	}
+	for _, sub := range ahead {
+		if !sub.position.isAheadOf(top) {
+			continue
+		}
+		sub.client.mu.RLock()
+		chCtx, ok := sub.client.channels[ch]
+		sub.client.mu.RUnlock()
+		if ok && chCtx.subGen == sub.subGen {
+			go sub.client.tellInsufficientState(ch, sub.subGen, channelHasFlag(chCtx.flags, flagServerSide))
+		}
 	}
 }
 
@@ -130,14 +174,7 @@ func (c *Client) comparePosition(ch string, subGen uint64, top StreamPosition) {
 		return
 	}
 	serverSide := channelHasFlag(chCtx.flags, flagServerSide)
-	if channelHasFlag(chCtx.flags, flagInsufficientState) {
-		if chCtx.streamPosition.isAheadOf(top) {
-			// The stream went back while it waits, see heldByInsufficientStateLocked.
-			go c.tellInsufficientState(ch, chCtx.subGen, serverSide)
-		}
-		return
-	}
-	if !chCtx.streamPosition.isBehind(top) {
+	if channelHasFlag(chCtx.flags, flagInsufficientState) || !chCtx.streamPosition.isBehind(top) {
 		return
 	}
 	if c.node.logger.enabled(LogLevelDebug) {
