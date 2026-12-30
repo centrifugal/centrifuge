@@ -10823,12 +10823,14 @@ func TestClientCheckPositionMovedDuringCheck(t *testing.T) {
 		valid bool
 
 		unsubscribe bool
+		// pause: the position is compared again after a pause.
+		pause bool
 	}{
 		{name: "moved", valid: true, move: func(c ChannelContext, top StreamPosition) ChannelContext {
 			c.streamPosition = top
 			return c
 		}},
-		{name: "not_moved", valid: false},
+		{name: "not_moved", valid: true, pause: true},
 		{name: "resubscribed", valid: true, move: func(c ChannelContext, _ StreamPosition) ChannelContext {
 			c.subGen++
 			return c
@@ -10840,7 +10842,7 @@ func TestClientCheckPositionMovedDuringCheck(t *testing.T) {
 			node := defaultTestNodeT(t)
 			broker := &historyHookBroker{Broker: node.broker}
 			node.config.GetBroker = func(string) (Broker, bool) { return broker, true }
-			client := newTestClient(t, node, "42")
+			client := newTestConnectedClientV2(t, node, "42")
 			var top StreamPosition
 			for i := 0; i < 2; i++ {
 				res, err := node.Publish("ch", []byte(`{}`), WithHistory(10, time.Minute))
@@ -10870,7 +10872,10 @@ func TestClientCheckPositionMovedDuringCheck(t *testing.T) {
 					client.mu.Unlock()
 				}
 			}
+			var pauses positionPauses
+			node.positionRecheckPause = pauses.add
 			require.Equal(t, tc.valid, client.checkPosition(time.Second, "ch", chCtx))
+			require.Equal(t, tc.pause, pauses.end() > 0)
 		})
 	}
 }
@@ -11277,4 +11282,354 @@ func TestClientSubscribePresenceJoinLeaveEveryExit(t *testing.T) {
 			}, 5*time.Second, time.Millisecond, "joins and leaves must pair")
 		})
 	}
+}
+
+// holdingEventHandler holds publications between the stream and the node, like
+// ones on their way in PUB/SUB, until deliver.
+type holdingEventHandler struct {
+	BrokerEventHandler
+	mu   sync.Mutex
+	held []func()
+}
+
+func (h *holdingEventHandler) HandlePublication(ch string, pub *Publication, sp StreamPosition, delta bool, prevPub *Publication) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.held = append(h.held, func() { _ = h.BrokerEventHandler.HandlePublication(ch, pub, sp, delta, prevPub) })
+	return nil
+}
+
+func (h *holdingEventHandler) deliver() {
+	h.mu.Lock()
+	held := h.held
+	h.held = nil
+	h.mu.Unlock()
+	for _, f := range held {
+		f()
+	}
+}
+
+// positionRecheckTest has positioned subscribers of a channel which was quiet for
+// longer than the position check delay. Its publications are held on their way.
+type positionRecheckTest struct {
+	t       *testing.T
+	node    *Node
+	isMap   bool
+	clients []*Client
+	handler *holdingEventHandler
+	pauses  positionPauses
+	reads   atomic.Int64
+
+	insufficient atomic.Int64
+}
+
+const positionRecheckTestChannel = "test"
+
+type countingReadStreamBroker struct {
+	MapBroker
+	reads *atomic.Int64
+}
+
+func (b *countingReadStreamBroker) ReadStream(ctx context.Context, ch string, opts MapReadStreamOptions) (MapStreamResult, error) {
+	b.reads.Add(1)
+	return b.MapBroker.ReadStream(ctx, ch, opts)
+}
+
+func newPositionRecheckTest(t *testing.T, isMap bool, medium ChannelMediumOptions, configure func(*Config)) *positionRecheckTest {
+	t.Helper()
+	s := &positionRecheckTest{t: t, node: defaultTestNodeT(t), isMap: isMap}
+	s.node.positionRecheckPause = s.pauses.add
+	if medium.isMediumEnabled() {
+		s.node.config.GetChannelMediumOptions = func(string) ChannelMediumOptions { return medium }
+	}
+	if configure != nil {
+		configure(&s.node.config)
+	}
+	if isMap {
+		s.node.config.Map.GetMapChannelOptions = func(string) MapChannelOptions {
+			return MapChannelOptions{Mode: MapModeRecoverable, KeyTTL: time.Minute}
+		}
+		broker := s.node.mapBroker.(*MemoryMapBroker)
+		s.handler = &holdingEventHandler{BrokerEventHandler: broker.eventHandler}
+		broker.eventHandler = s.handler
+		counting := &countingReadStreamBroker{MapBroker: broker, reads: &s.reads}
+		s.node.config.Map.GetMapBroker = func(string) (MapBroker, bool) { return counting, true }
+	} else {
+		broker := s.node.broker.(*MemoryBroker)
+		s.handler = &holdingEventHandler{BrokerEventHandler: broker.eventHandler}
+		broker.eventHandler = s.handler
+		counting := &historyHookBroker{Broker: broker, onHistory: func() { s.reads.Add(1) }}
+		s.node.config.GetBroker = func(string) (Broker, bool) { return counting, true }
+	}
+	s.node.OnConnect(func(client *Client) {
+		client.OnSubscribe(func(_ SubscribeEvent, cb SubscribeCallback) {
+			opts := SubscribeOptions{EnablePositioning: true}
+			if isMap {
+				opts.Type = SubscriptionTypeMap
+			}
+			cb(SubscribeReply{Options: opts}, nil)
+		})
+		client.OnUnsubscribe(func(e UnsubscribeEvent) {
+			if e.Code == UnsubscribeCodeInsufficient {
+				s.insufficient.Add(1)
+			}
+		})
+	})
+	for i := range 5 {
+		client := newTestConnectedClientV2(t, s.node, fmt.Sprintf("user%d", i))
+		s.subscribe(client)
+		s.clients = append(s.clients, client)
+	}
+	s.elapse(1)
+	s.reads.Store(0)
+	return s
+}
+
+func (s *positionRecheckTest) subscribe(client *Client) {
+	s.t.Helper()
+	if s.isMap {
+		subscribeMapClient(s.t, client, &protocol.SubscribeRequest{
+			Channel: positionRecheckTestChannel, Type: int32(SubscriptionTypeMap), Phase: MapPhaseState, Limit: 100,
+		})
+	} else {
+		subscribeClientV2(s.t, client, positionRecheckTestChannel)
+	}
+	require.True(s.t, client.IsSubscribed(positionRecheckTestChannel))
+}
+
+// elapse moves the clock to n times two position check delays from now.
+func (s *positionRecheckTest) elapse(n int) {
+	later := func() time.Time {
+		return time.Now().Add(time.Duration(2*n) * s.node.config.ClientChannelPositionCheckDelay)
+	}
+	s.node.mu.Lock()
+	s.node.nowTimeGetter = later
+	s.node.mu.Unlock()
+	mu := s.node.mediumLock(positionRecheckTestChannel)
+	mu.Lock()
+	defer mu.Unlock()
+	if medium, ok := s.node.mediumShard(positionRecheckTestChannel)[positionRecheckTestChannel]; ok {
+		medium.nowFn = later
+	}
+}
+
+// publish publishes to the stream, the publication is held on its way.
+func (s *positionRecheckTest) publish() {
+	s.t.Helper()
+	var err error
+	if s.isMap {
+		_, err = s.node.MapPublish(context.Background(), positionRecheckTestChannel, "key", MapPublishOptions{Data: []byte(`{}`)})
+	} else {
+		_, err = s.node.Publish(positionRecheckTestChannel, []byte(`{}`), WithHistory(10, time.Minute))
+	}
+	require.NoError(s.t, err)
+}
+
+// tick runs the periodic tick of all clients.
+func (s *positionRecheckTest) tick() {
+	for _, c := range s.clients {
+		c.updatePresence()
+	}
+}
+
+func (s *positionRecheckTest) requireNobodyTold() {
+	s.t.Helper()
+	require.Never(s.t, func() bool { return s.insufficient.Load() > 0 }, 50*time.Millisecond, 5*time.Millisecond)
+	for _, c := range s.clients {
+		require.True(s.t, c.IsSubscribed(positionRecheckTestChannel))
+	}
+}
+
+func (s *positionRecheckTest) requireTold(n int) {
+	s.t.Helper()
+	require.Eventually(s.t, func() bool { return s.insufficient.Load() == int64(n) }, 5*time.Second, time.Millisecond)
+}
+
+func runPositionRecheckTest(t *testing.T, test func(t *testing.T, isMap bool, medium ChannelMediumOptions)) {
+	t.Parallel()
+	for _, isMap := range []bool{false, true} {
+		for name, medium := range map[string]ChannelMediumOptions{
+			"no_medium": {}, "shared": {SharedPositionSync: true},
+		} {
+			t.Run(fmt.Sprintf("%s_map_%v", name, isMap), func(t *testing.T) {
+				t.Parallel()
+				test(t, isMap, medium)
+			})
+		}
+	}
+}
+
+// A publication is in the stream when the position checks read its top, and
+// reaches the node after they compared it: nothing was lost.
+func TestClientPositionRecheckPublicationOnItsWay(t *testing.T) {
+	runPositionRecheckTest(t, func(t *testing.T, isMap bool, medium ChannelMediumOptions) {
+		s := newPositionRecheckTest(t, isMap, medium, nil)
+		s.publish()
+		s.tick()
+		s.requireNobodyTold()
+		s.handler.deliver()
+		s.publish() // a newer one, still on its way when the pause ends
+		require.Positive(t, s.pauses.end())
+		s.requireNobodyTold()
+	})
+}
+
+// The publication never comes: every subscriber is told, once, after the pause.
+func TestClientPositionRecheckLoss(t *testing.T) {
+	runPositionRecheckTest(t, func(t *testing.T, isMap bool, medium ChannelMediumOptions) {
+		s := newPositionRecheckTest(t, isMap, medium, nil)
+		s.publish()
+		s.tick()
+		s.requireNobodyTold()
+		s.pauses.end()
+		s.requireTold(len(s.clients))
+	})
+}
+
+// With SharedPositionSync the check of one client finds a loss for the channel.
+func TestClientPositionRecheckSharedLossFoundByOneClient(t *testing.T) {
+	t.Parallel()
+	for _, isMap := range []bool{false, true} {
+		s := newPositionRecheckTest(t, isMap, ChannelMediumOptions{SharedPositionSync: true}, nil)
+		s.publish()
+		s.clients[0].updatePresence()
+		s.requireNobodyTold()
+		s.pauses.end()
+		s.requireTold(len(s.clients))
+	}
+}
+
+// A client which subscribed again during the pause, at the top or after it, lost
+// nothing. The others of the channel are still told.
+func TestClientPositionRecheckResubscribed(t *testing.T) {
+	runPositionRecheckTest(t, func(t *testing.T, isMap bool, medium ChannelMediumOptions) {
+		s := newPositionRecheckTest(t, isMap, medium, nil)
+		s.publish()
+		s.tick()
+		for i, c := range s.clients[:2] {
+			c.Unsubscribe(positionRecheckTestChannel)
+			s.subscribe(c)
+			if i == 0 {
+				s.publish()
+			}
+		}
+		s.pauses.end()
+		s.requireTold(len(s.clients) - 2)
+		require.Never(t, func() bool { return s.insufficient.Load() != int64(len(s.clients)-2) }, 50*time.Millisecond, 5*time.Millisecond)
+		require.True(t, s.clients[0].IsSubscribed(positionRecheckTestChannel))
+		require.True(t, s.clients[1].IsSubscribed(positionRecheckTestChannel))
+	})
+}
+
+// The recheck of a client concerns the subscription checked only, also if a new
+// one is behind that top.
+func TestClientPositionRecheckOtherSubscription(t *testing.T) {
+	t.Parallel()
+	s := newPositionRecheckTest(t, false, ChannelMediumOptions{}, nil)
+	s.publish()
+	s.tick()
+	client := s.clients[0]
+	client.mu.Lock()
+	chCtx := client.channels[positionRecheckTestChannel]
+	chCtx.subGen++
+	client.channels[positionRecheckTestChannel] = chCtx
+	client.mu.Unlock()
+	s.pauses.end()
+	s.requireTold(len(s.clients) - 1)
+	require.True(t, client.IsSubscribed(positionRecheckTestChannel))
+}
+
+// Another epoch, or a position ahead of the top, is told without a pause.
+func TestClientPositionRecheckNotForStreamChange(t *testing.T) {
+	runPositionRecheckTest(t, func(t *testing.T, isMap bool, medium ChannelMediumOptions) {
+		for name, change := range map[string]func(sp *StreamPosition){
+			"epoch": func(sp *StreamPosition) { sp.Epoch = "old" },
+			"ahead": func(sp *StreamPosition) { sp.Offset += 5 },
+		} {
+			t.Run(name, func(t *testing.T) {
+				s := newPositionRecheckTest(t, isMap, medium, nil)
+				for _, c := range s.clients {
+					c.mu.Lock()
+					chCtx := c.channels[positionRecheckTestChannel]
+					change(&chCtx.streamPosition)
+					c.channels[positionRecheckTestChannel] = chCtx
+					c.mu.Unlock()
+				}
+				s.tick()
+				s.requireTold(len(s.clients))
+				require.Zero(t, s.pauses.end())
+			})
+		}
+	})
+}
+
+// A check reads the top once, whether the client is at the top or behind it, and
+// a client which reached it is not checked again before the check delay.
+func TestClientPositionRecheckReads(t *testing.T) {
+	runPositionRecheckTest(t, func(t *testing.T, isMap bool, medium ChannelMediumOptions) {
+		s := newPositionRecheckTest(t, isMap, medium, nil)
+		expected := int64(len(s.clients))
+		if medium.SharedPositionSync {
+			expected = 1
+		}
+		s.tick()
+		require.Equal(t, expected, s.reads.Load())
+		require.Zero(t, s.pauses.end())
+
+		s.elapse(2)
+		s.publish()
+		s.tick()
+		require.Equal(t, 2*expected, s.reads.Load())
+		s.handler.deliver()
+		s.pauses.end()
+		require.Equal(t, 2*expected, s.reads.Load())
+	})
+}
+
+// With GapRepair the publication is fetched, or was on its way, and with a max
+// delay the subscriptions which lost it wait after the pause.
+func TestClientPositionRecheckWithOtherOptions(t *testing.T) {
+	runPositionRecheckTest(t, func(t *testing.T, isMap bool, medium ChannelMediumOptions) {
+		t.Run("gap_repair", func(t *testing.T) {
+			medium := medium
+			medium.GapRepair = true
+			s := newPositionRecheckTest(t, isMap, medium, nil)
+			s.publish()
+			s.tick()
+			require.Eventually(t, func() bool {
+				for _, c := range s.clients {
+					c.mu.RLock()
+					offset := c.channels[positionRecheckTestChannel].streamPosition.Offset
+					c.mu.RUnlock()
+					if offset != 1 {
+						return false
+					}
+				}
+				return true
+			}, 5*time.Second, time.Millisecond)
+			s.pauses.end()
+			s.requireNobodyTold()
+		})
+		t.Run("max_delay", func(t *testing.T) {
+			s := newPositionRecheckTest(t, isMap, medium, func(c *Config) {
+				c.GetInsufficientStateMaxDelay = func(string) time.Duration { return time.Hour }
+			})
+			s.publish()
+			s.tick()
+			waiting := func() (n int) {
+				for _, c := range s.clients {
+					c.mu.RLock()
+					if channelHasFlag(c.channels[positionRecheckTestChannel].flags, flagInsufficientState) {
+						n++
+					}
+					c.mu.RUnlock()
+				}
+				return n
+			}
+			require.Zero(t, waiting())
+			s.pauses.end()
+			require.Equal(t, len(s.clients), waiting())
+			s.requireNobodyTold()
+		})
+	})
 }

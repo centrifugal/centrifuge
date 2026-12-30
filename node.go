@@ -116,6 +116,9 @@ type Node struct {
 	// channels see gaps at once (a PUB/SUB reconnect) the broker gets them a few
 	// at a time, and the ones waiting too long give up.
 	gapRepairSlots chan struct{}
+	// positionRecheckPause calls the function given after the pause of a position
+	// recheck, see position_recheck.go. Tests replace it to end the pause themselves.
+	positionRecheckPause func(func())
 
 	timerScheduler TimerScheduler
 
@@ -231,6 +234,8 @@ func New(c Config) (*Node, error) {
 		mediumLocks:    mediumLocks,
 		gapRepairSlots: make(chan struct{}, numGapRepairSlots),
 		timerScheduler: c.ClientTimerScheduler,
+
+		positionRecheckPause: func(f func()) { time.AfterFunc(positionRecheckDelay, f) },
 	}
 	n.emulationSurveyHandler = newEmulationSurveyHandler(n)
 	n.keyedManager = newKeyedManager(n)
@@ -2119,6 +2124,9 @@ func (n *Node) observeSubscribedPosition(ch string, sp StreamPosition) {
 	medium.observeSubscribedPosition(sp)
 }
 
+// checkPosition compares a client's position with the stream top. The result is
+// final, except errPositionBehind: the client may just not have got the last
+// publications yet.
 func (n *Node) checkPosition(ch string, clientPosition StreamPosition, historyMetaTTL, historyMetaTTLInitial time.Duration, isMap bool) (bool, error) {
 	if isMap {
 		mapBroker := n.getMapBroker(ch)
@@ -2171,6 +2179,9 @@ func (n *Node) checkPosition(ch string, clientPosition StreamPosition, historyMe
 	}
 	if n.config.GetInsufficientStateMaxDelay != nil && clientPosition.isAheadOf(streamTop) {
 		return false, errStreamWentBack
+	}
+	if clientPosition.isBehind(streamTop) {
+		return false, errPositionBehind{top: streamTop}
 	}
 	return valid, nil
 }

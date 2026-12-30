@@ -1532,6 +1532,9 @@ func (c *Client) updatePresence() {
 	}
 }
 
+// checkPosition returns false if the caller must end the subscription with
+// insufficient state. A position behind the stream top is compared again after a
+// pause, see position_recheck.go.
 func (c *Client) checkPosition(checkDelay time.Duration, ch string, chCtx ChannelContext) bool {
 	if !channelHasFlag(chCtx.flags, flagPositioning) {
 		return true
@@ -1566,6 +1569,11 @@ func (c *Client) checkPosition(checkDelay time.Duration, ch string, chCtx Channe
 	isMap := channelHasFlag(chCtx.flags, flagMap)
 	validPosition, err := c.node.checkPosition(ch, position, historyMetaTTL, historyMetaTTLInitial, isMap)
 	wentBack := errors.Is(err, errStreamWentBack)
+	if behind, ok := errors.AsType[errPositionBehind](err); ok {
+		// Not a loss yet: the publications may be on their way.
+		c.startPositionRecheck(ch, checkedSubGen, position, behind.top, nowUnix)
+		return true
+	}
 	if err != nil && !wentBack {
 		// Check later.
 		return true

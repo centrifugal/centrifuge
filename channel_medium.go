@@ -24,7 +24,8 @@ type ChannelMediumOptions struct {
 	// stream top is normally read once in Config.ClientChannelPositionCheckDelay thus reducing the load on
 	// broker in cases when channel has many subscribers, and position of each connection is compared with it.
 	// When the read detects message loss medium layer tells caller about this and also marks all channel
-	// subscribers with insufficient state flag. A connection behind the top read is marked alone. By default,
+	// subscribers with insufficient state flag. For a connection behind the top read, only connections which
+	// are still behind it after a short pause are marked: publications may be on their way. By default,
 	// medium is not used for sync – in that case each individual connection syncs position independently.
 	SharedPositionSync bool
 
@@ -113,6 +114,8 @@ type nodeSubset interface {
 	// readStreamSince reads at most limit publications after since, and the stream top.
 	readStreamSince(ctx context.Context, ch string, isMap bool, since StreamPosition, limit int, historyMetaTTL time.Duration) ([]*Publication, StreamPosition, error)
 	incGapRepair(ch string, result string, publications int)
+	afterPositionRecheckPause(f func())
+	recheckPositions(ch string, top StreamPosition)
 }
 
 func newChannelMedium(channel string, node nodeSubset, options ChannelMediumOptions) *channelMedium {
@@ -213,7 +216,7 @@ var errPositionNotChecked = errors.New("position not checked")
 // CheckPosition checks position of one connection. When check delay passed it reads stream top, otherwise
 // it compares with the top verified by the last read:
 //   - same position is valid;
-//   - behind in the same epoch is invalid, for this connection only;
+//   - behind in the same epoch is errPositionBehind, for this connection only;
 //   - ahead or in another epoch can't be decided without reading again. While that read is in flight, or
 //     if it fails, there is no verified top, so such positions do not multiply reads.
 func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time.Duration, clientPosition StreamPosition, checkDelay time.Duration) (bool, error) {
@@ -232,7 +235,10 @@ func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time
 		top := c.verifiedTop
 		if clientPosition.Epoch == top.Epoch && clientPosition.Offset <= top.Offset {
 			c.mu.Unlock()
-			return clientPosition.Offset == top.Offset, nil
+			if clientPosition.isBehind(top) {
+				return false, errPositionBehind{top: top}
+			}
+			return true, nil
 		}
 	}
 	c.positionCheckTime = nowUnixNano
@@ -253,7 +259,19 @@ func (c *channelMedium) CheckPosition(historyMetaTTL, historyMetaTTLInitial time
 			// The last publications were lost: they are being repaired.
 			return false, errPositionNotChecked
 		}
-		if c.verifyReceivedTop(streamTop, clientPosition) {
+		received := c.verifyReceivedTop(streamTop, clientPosition)
+		if clientPosition.isBehind(streamTop) {
+			if !received {
+				// Lost, or on its way to the node: known after a pause. Until then
+				// others are compared with the top too.
+				c.mu.Lock()
+				c.verifiedTop, c.hasVerifiedTop = streamTop, true
+				c.mu.Unlock()
+				c.node.afterPositionRecheckPause(func() { c.recheckTop(streamTop) })
+			}
+			return false, errPositionBehind{top: streamTop}
+		}
+		if received {
 			return false, nil
 		}
 		c.broadcastInsufficientStateAt(streamTop)
@@ -276,16 +294,24 @@ func (c *channelMedium) verifyReceivedTop(streamTop, clientPosition StreamPositi
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.receivedTop.Offset == 0 || c.receivedTop.Epoch != streamTop.Epoch || c.receivedTop.Offset < streamTop.Offset {
+	if !c.receivedLocked(streamTop) {
 		return false
 	}
 	c.verifiedTop, c.hasVerifiedTop = streamTop, true
 	return true
 }
 
+// receivedLocked tells whether the node received the publication at top, or a
+// later one of its epoch. mu must be held.
+func (c *channelMedium) receivedLocked(top StreamPosition) bool {
+	return c.receivedTop.Offset > 0 && c.receivedTop.Epoch == top.Epoch && c.receivedTop.Offset >= top.Offset
+}
+
+// checkPositionWithRetry reads the stream top again after an error or a mismatch,
+// but not for a position behind the top: it is compared again after a pause.
 func (c *channelMedium) checkPositionWithRetry(historyMetaTTL, historyMetaTTLInitial time.Duration, clientPosition StreamPosition) (StreamPosition, bool, error) {
 	sp, validPosition, err := c.checkPositionOnce(historyMetaTTL, historyMetaTTLInitial, clientPosition)
-	if err != nil || !validPosition {
+	if err != nil || !validPosition && !clientPosition.isBehind(sp) {
 		return c.checkPositionOnce(historyMetaTTL, historyMetaTTLInitial, clientPosition)
 	}
 	return sp, validPosition, err

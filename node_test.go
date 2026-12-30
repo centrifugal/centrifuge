@@ -1501,7 +1501,7 @@ func TestNodeCheckPosition(t *testing.T) {
 		Offset: 19,
 		Epoch:  "test",
 	}, 200*time.Second, 0, false)
-	require.NoError(t, err)
+	require.Equal(t, errPositionBehind{top: StreamPosition{Offset: 20, Epoch: "test"}}, err)
 	require.False(t, isValid)
 
 	isValid, err = node.checkPosition("test", StreamPosition{
@@ -1550,7 +1550,7 @@ func TestNodeCheckPositionMap(t *testing.T) {
 		Offset: streamPos.Offset - 1,
 		Epoch:  streamPos.Epoch,
 	}, 200*time.Second, 0, true)
-	require.NoError(t, err)
+	require.Equal(t, errPositionBehind{top: streamPos}, err)
 	require.False(t, isValid)
 
 	// Check with wrong epoch - should be invalid.
@@ -1570,7 +1570,7 @@ func TestNodeCheckPositionMap(t *testing.T) {
 
 	// Old position should now be invalid.
 	isValid, err = node.checkPosition(channel, streamPos, 200*time.Second, 0, true)
-	require.NoError(t, err)
+	require.Equal(t, errPositionBehind{top: streamPos2}, err)
 	require.False(t, isValid)
 
 	// New position should be valid.

@@ -684,7 +684,7 @@ func TestGapRepairSharedPositionCheckTailRepairFails(t *testing.T) {
 	}
 }
 
-// A loss history can't fill is marked by the check at once.
+// A loss history can't fill is marked after the pause.
 func TestGapRepairSharedPositionCheckStillDetectsLoss(t *testing.T) {
 	t.Parallel()
 	s := newPositionCheckRepairTest(t, ChannelMediumOptions{SharedPositionSync: true, gapRepairMaxPublications: 2})
@@ -693,9 +693,62 @@ func TestGapRepairSharedPositionCheckStillDetectsLoss(t *testing.T) {
 	s.top.Store(4) // more lost than a repair reads
 	s.now = s.now.Add(2 * delay)
 	valid, err := s.medium.CheckPosition(0, 0, StreamPosition{Offset: 1, Epoch: "e"}, delay)
-	require.NoError(t, err)
+	top := StreamPosition{Offset: 4, Epoch: "e"}
+	require.Equal(t, errPositionBehind{top: top}, err)
 	require.False(t, valid)
-	require.Equal(t, []uint64{1, math.MaxUint64}, s.broadcasted(t, 2))
+	node := s.medium.node.(*mockNode)
+	var rechecks []StreamPosition
+	node.recheckPositionsFunc = func(_ string, top StreamPosition) { rechecks = append(rechecks, top) }
+	require.Equal(t, 1, node.pauses.end())
+	require.Equal(t, []StreamPosition{top}, rechecks)
+}
+
+// A repair running when the pause ends holds publications: the comparison waits
+// for its end, for the channel and for a client.
+func TestGapRepairPositionRecheckWaitsForRepair(t *testing.T) {
+	t.Parallel()
+	node := defaultTestNodeT(t)
+	node.config.GetChannelMediumOptions = func(string) ChannelMediumOptions { return ChannelMediumOptions{GapRepair: true} }
+	// The client is only marked: an unsubscribe would close the medium.
+	node.config.GetInsufficientStateMaxDelay = func(string) time.Duration { return time.Hour }
+	var clientPauses positionPauses
+	node.positionRecheckPause = clientPauses.add
+	s := newPositionCheckRepairTest(t, ChannelMediumOptions{SharedPositionSync: true})
+	mu := node.mediumLock(s.medium.channel)
+	mu.Lock()
+	node.mediumShard(s.medium.channel)[s.medium.channel] = s.medium
+	mu.Unlock()
+	mock := s.medium.node.(*mockNode)
+	rechecks := 0
+	mock.recheckPositionsFunc = func(string, StreamPosition) { rechecks++ }
+	client := newTestConnectedClientV2(t, node, "42")
+	client.mu.Lock()
+	client.channels[s.medium.channel] = ChannelContext{
+		flags: flagSubscribed | flagPositioning, subGen: 1, streamPosition: StreamPosition{Offset: 1, Epoch: "e"},
+	}
+	client.mu.Unlock()
+	waits := func() bool {
+		client.mu.RLock()
+		defer client.mu.RUnlock()
+		return channelHasFlag(client.channels[s.medium.channel].flags, flagInsufficientState)
+	}
+
+	s.publish(1)
+	s.publish(3) // repair starts, its read waits
+	top := StreamPosition{Offset: 4, Epoch: "e"}
+	s.medium.recheckTop(top)
+	client.recheckPosition(s.medium.channel, 1, top)
+	require.Zero(t, rechecks)
+	require.False(t, waits())
+
+	close(s.release)
+	s.broadcasted(t, 3)
+	require.Equal(t, 1, mock.pauses.end())
+	require.Equal(t, 1, rechecks)
+	client.recheckPosition(s.medium.channel, 2, top) // of another subscription
+	require.False(t, waits())
+	require.Equal(t, 1, clientPauses.end())
+	require.True(t, waits())
 }
 
 // The per-client position check, which reads the stream top over the broker, is
