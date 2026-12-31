@@ -703,6 +703,21 @@ func TestGapRepairSharedPositionCheckStillDetectsLoss(t *testing.T) {
 	require.Equal(t, []StreamPosition{top}, rechecks)
 }
 
+// setNodeMedium makes m the medium of its channel on the node until the test
+// ends: the test closes m itself, and a client closed by the node's shutdown may
+// still lead to an unsubscribe which closes the channel's medium.
+func setNodeMedium(t *testing.T, node *Node, m *channelMedium) {
+	mu := node.mediumLock(m.channel)
+	mu.Lock()
+	defer mu.Unlock()
+	node.mediumShard(m.channel)[m.channel] = m
+	addCleanup(t, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		delete(node.mediumShard(m.channel), m.channel)
+	})
+}
+
 // A repair running when the pause ends holds publications: the comparison waits
 // for its end, for the channel and for a client.
 func TestGapRepairPositionRecheckWaitsForRepair(t *testing.T) {
@@ -714,10 +729,7 @@ func TestGapRepairPositionRecheckWaitsForRepair(t *testing.T) {
 	var clientPauses positionPauses
 	node.positionRecheckPause = clientPauses.add
 	s := newPositionCheckRepairTest(t, ChannelMediumOptions{SharedPositionSync: true})
-	mu := node.mediumLock(s.medium.channel)
-	mu.Lock()
-	node.mediumShard(s.medium.channel)[s.medium.channel] = s.medium
-	mu.Unlock()
+	setNodeMedium(t, node, s.medium)
 	mock := s.medium.node.(*mockNode)
 	rechecks := 0
 	mock.recheckPositionsFunc = func(string, StreamPosition) { rechecks++ }
@@ -757,10 +769,7 @@ func TestGapRepairClientPositionCheckDuringRepair(t *testing.T) {
 	t.Parallel()
 	node := defaultTestNodeT(t)
 	s := newPositionCheckRepairTest(t, ChannelMediumOptions{})
-	mu := node.mediumLock(s.medium.channel)
-	mu.Lock()
-	node.mediumShard(s.medium.channel)[s.medium.channel] = s.medium
-	mu.Unlock()
+	setNodeMedium(t, node, s.medium)
 	s.publish(1)
 	s.publish(3)
 	// The node's broker has no stream for the channel: its top does not match.
