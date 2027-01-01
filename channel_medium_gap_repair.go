@@ -124,9 +124,8 @@ func (c *channelMedium) repairedSince(seq uint64) bool {
 
 // repairTail starts a repair of publications a position check found in the
 // stream top but the channel never got, with nothing after them to show the
-// gap: the last ones published. It tells whether a repair runs. The check runs
-// after the channel was quiet for the check delay, so they are lost, not on
-// their way; a late one is skipped by subscribers anyway.
+// gap: the last ones published. It tells whether a repair runs. They may also be
+// still on their way: then subscribers skip them when they come after the repair.
 func (c *channelMedium) repairTail(top StreamPosition) bool {
 	if !c.options.GapRepair {
 		return false
