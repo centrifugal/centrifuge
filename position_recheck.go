@@ -167,18 +167,16 @@ func (c *Client) recheckPosition(ch string, subGen uint64, top StreamPosition) {
 // behind top. A non-zero subGen restricts it to that subscription.
 func (c *Client) comparePosition(ch string, subGen uint64, top StreamPosition) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	chCtx, ok := c.channels[ch]
 	if c.status == statusClosed || !ok || subGen != 0 && chCtx.subGen != subGen ||
-		!channelHasFlag(chCtx.flags, flagSubscribed) || !channelHasFlag(chCtx.flags, flagPositioning) {
+		!channelHasFlag(chCtx.flags, flagSubscribed) || !channelHasFlag(chCtx.flags, flagPositioning) ||
+		channelHasFlag(chCtx.flags, flagInsufficientState) || !chCtx.streamPosition.isBehind(top) {
+		c.mu.Unlock()
 		return
 	}
-	serverSide := channelHasFlag(chCtx.flags, flagServerSide)
-	if channelHasFlag(chCtx.flags, flagInsufficientState) || !chCtx.streamPosition.isBehind(top) {
-		return
-	}
+	c.insufficientStateLocked(ch, chCtx.subGen, channelHasFlag(chCtx.flags, flagServerSide))
+	c.mu.Unlock()
 	if c.node.logger.enabled(LogLevelDebug) {
 		c.node.logger.log(newLogEntry(LogLevelDebug, "client insufficient state from periodic check", map[string]any{"channel": ch, "user": c.user, "client": c.uid, "offset": chCtx.streamPosition.Offset, "topOffset": top.Offset}))
 	}
-	c.insufficientStateLocked(ch, chCtx.subGen, serverSide)
 }
