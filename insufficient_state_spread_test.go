@@ -536,7 +536,8 @@ func TestInsufficientStateSpread_StreamWentBackRepairFailed(t *testing.T) {
 			setPosition(s.client, 1)
 			s.client.updatePresence()
 			require.Eventually(t, func() bool { return !ahead.IsSubscribed("ch") }, 5*time.Second, time.Millisecond)
-			require.True(t, s.waits("ch"))
+			// Subscribers are told one by one, this one may come after the one ahead.
+			require.Eventually(t, func() bool { return s.waits("ch") }, 5*time.Second, time.Millisecond)
 			require.True(t, s.client.IsSubscribed("ch"))
 		})
 	}
