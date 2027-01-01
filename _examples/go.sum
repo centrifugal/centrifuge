@@ -16,8 +16,8 @@ github.com/centrifugal/centrifuge-go v0.13.2 h1:r5jYrv8LXiFw0j2nVEFxnVXJx5bsD9Fc
 github.com/centrifugal/centrifuge-go v0.13.2/go.mod h1:+iUsebu/TCjgsnTRQ8C1e18E+q7Mfz10K7+m3zhXIpw=
 github.com/centrifugal/fdelta v0.0.3 h1:sYD/zCXH2xYDcELPPztXsF7VCZb6vtiRBEVCYjgzHj4=
 github.com/centrifugal/fdelta v0.0.3/go.mod h1:9coq4YBCDBGhScGS9KcKeGSW9xQ+Kzq3tcFiK0n5OcE=
-github.com/centrifugal/protocol v0.23.2-0.20261223190753-a60f6b1c9920 h1:UdE9zIb5mF4jl0RJJnmavkOYdFFgy0e8JTpQfCPGtqA=
-github.com/centrifugal/protocol v0.23.2-0.20261223190753-a60f6b1c9920/go.mod h1:K8qKv/y8ujLbYYN/orINUBaKDMmjTrpE9++vFT6x68E=
+github.com/centrifugal/protocol v0.23.2-0.20270101120721-2a6423649bc6 h1:hEABlaYl/CYGpCMM5dF4oJIZGOtdgG/lNRSqHjlvEdo=
+github.com/centrifugal/protocol v0.23.2-0.20270101120721-2a6423649bc6/go.mod h1:K8qKv/y8ujLbYYN/orINUBaKDMmjTrpE9++vFT6x68E=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
 github.com/charmbracelet/bubbletea v1.3.11 h1:WwUn0joW0ZisQUYyXsBHcl2LJTOzq9vSevGgDLe0KXk=
@@ -36,8 +36,8 @@ github.com/clipperhouse/displaywidth v0.11.0 h1:lBc6kY44VFw+TDx4I8opi/EtL9m20WSE
 github.com/clipperhouse/displaywidth v0.11.0/go.mod h1:bkrFNkf81G8HyVqmKGxsPufD3JhNl3dSqnGhOoSD/o0=
 github.com/clipperhouse/uax29/v2 v2.7.0 h1:+gs4oBZ2gPfVrKPthwbMzWZDaAFPGYK72F0NJv2v7Vk=
 github.com/clipperhouse/uax29/v2 v2.7.0/go.mod h1:EFJ2TJMRUaplDxHKj1qAEhCtQPW2tJSwu5BF98AuoVM=
-github.com/cloudwego/base64x v0.1.7 h1:NppS+Fgzg5ovhn4NkUXaDT3x9jldgH5ToMCqzBSi2zI=
-github.com/cloudwego/base64x v0.1.7/go.mod h1:Cu1PV9zfrSf7ET2tIbWbbEy7jO7HHJ13q4X2SQ8aWYg=
+github.com/cloudwego/base64x v0.1.8 h1:c54PeTWOfpVYC6e42dLgEbDbvAZ/6dNGGL4wbbNpmgo=
+github.com/cloudwego/base64x v0.1.8/go.mod h1:VEYEol/x0xA9P93z6mwf9YjxIvHJxPcm0xAhfFvjOkQ=
 github.com/cristalhq/jwt/v5 v5.4.0 h1:Wxi1TocFHaijyV608j7v7B9mPc4ZNjvWT3LKBO0d4QI=
 github.com/cristalhq/jwt/v5 v5.4.0/go.mod h1:+b/BzaCWEpFDmXxspJ5h4SdJ1N/45KMjKOetWzmHvDA=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
@@ -51,8 +51,8 @@ github.com/gabriel-vasile/mimetype v1.4.17 h1:asIKbm1+9cHXIqSH3c0TgmSTXocBxqpOAu
 github.com/gabriel-vasile/mimetype v1.4.17/go.mod h1:3oFFwxX8kTklZwzIl2aQEDZT0lKY8xH92ST88bAwba4=
 github.com/gin-contrib/sessions v1.1.7 h1:MSyRmaHmW1f3mzsAtHcqqC5PTgFn7vM9OubetD3Y8kU=
 github.com/gin-contrib/sessions v1.1.7/go.mod h1:zuHV33hV1fylZaQSw/Sxn9CI/Ojwg4SEUn1qYVYmy8I=
-github.com/gin-contrib/sse v1.2.1 h1:VAN6YEQlc6DbKmGYzSHZ72JWk5fp4gZaDwie4+bXx7s=
-github.com/gin-contrib/sse v1.2.1/go.mod h1:9ivB3pROCxcwnwHvAoYaHLwNQMGmzCjgriA04TuNIAc=
+github.com/gin-contrib/sse v1.3.0 h1:rk+s/VcdRk2wKTHX8gXh8ZfiHRvMXYkD3je4e/rT5Xo=
+github.com/gin-contrib/sse v1.3.0/go.mod h1:O90YBGH2yKIqfke/5bQsWlEEw73kwCTBxw+Ku9jOUpw=
 github.com/gin-gonic/gin v1.13.0 h1:a8uvyImj3VM1vHlkAuJB8f4/pr9CnhLzMrtb2+k3pM8=
 github.com/gin-gonic/gin v1.13.0/go.mod h1:DijFdufvGXd3nufnURJANBPLspsNSKf0Rsvc0ATWeRQ=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=
@@ -178,8 +178,8 @@ github.com/twitchyliquid64/golang-asm v0.15.1 h1:SU5vSMR7hnwNxj24w34ZyCi/FmDZTkS
 github.com/twitchyliquid64/golang-asm v0.15.1/go.mod h1:a1lVb/DtPvCB8fslRZhAngC2+aY1QWCk3Cedj/Gdt08=
 github.com/ugorji/go/codec v1.3.2 h1:zkEASHHyEClGeURfgNT9PJZVfAbs9oEX9QXggwWNJbc=
 github.com/ugorji/go/codec v1.3.2/go.mod h1:pRBVtBSKl77K30Bv8R2P+cLSGaTtex6fsA2Wjqmfxj4=
-github.com/xo/terminfo v1.4.0 h1:g3NthUACLiA3HoCctKPBxind2HldVJYNciI30qXR88Q=
-github.com/xo/terminfo v1.4.0/go.mod h1:lGzkSo8Fe7IRh/w+Gqz7n5mDog4FVXCj3gy/DYTBqio=
+github.com/xo/terminfo v1.7.0 h1:Ptj4o7KpgDeaDtIrZWRj/tg7c4fVcMztY1U5QhIwqNI=
+github.com/xo/terminfo v1.7.0/go.mod h1:lGzkSo8Fe7IRh/w+Gqz7n5mDog4FVXCj3gy/DYTBqio=
 go.mongodb.org/mongo-driver/v2 v2.11.0 h1:phnmiCQ98UlYgwhH+xKdK6db6LOnYo4zFDJ0hrfRtiw=
 go.mongodb.org/mongo-driver/v2 v2.11.0/go.mod h1:EfSUvHutRLXJCQhZWwMUvYmzyMcrD3ml1onMeskjhpA=
 go.opentelemetry.io/auto/sdk v1.2.2 h1:ErNn7NW2t1F9CFBLb9iyPMyLRbcEd07l5m/StCe9AEE=
