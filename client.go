@@ -6635,7 +6635,10 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 	// a wait for the subscribe timed out (the client is being disconnected then):
 	// the subscribe fails, nothing of the channel may come before its result.
 	pushUnsubscribe := push && (removedMapLoad || channelHasFlag(chCtx.flags, flagSubscribed))
-	if removedNow && disconnect == nil && c.perChannelWriter != nil {
+	// The channel's batch writer is removed again below: a new subscribe to the
+	// channel waits for that too, or it would lose its own writer.
+	removesWriter := disconnect == nil && c.perChannelWriter != nil
+	if removedNow && removesWriter {
 		c.perChannelWriter.delWriter(channel, false)
 	}
 	// Remove presence, run map cleanup and publish leave below, unless the
@@ -6665,7 +6668,7 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 				leaveNow = false
 			}
 		}
-		if push {
+		if push || removesWriter {
 			c.addPendingLeaveLocked(channel)
 		}
 	}
@@ -6708,7 +6711,7 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 	}
 
 	err := c.node.removeSubscription(channel, c, removedSubGen)
-	if disconnect == nil && c.perChannelWriter != nil {
+	if removesWriter {
 		// A broadcast between the removal from c.channels and from the hub could
 		// create the channel's writer again: drop it before the unsubscribe push,
 		// its publications belong to the removed subscription.
@@ -6718,6 +6721,8 @@ func (c *Client) unsubscribeWaiting(channel string, unsubscribe Unsubscribe, dis
 		if err == nil && pushUnsubscribe {
 			_ = c.sendUnsubscribe(channel, unsubscribe)
 		}
+	}
+	if push || removesWriter {
 		c.finishPendingLeave(channel)
 	}
 	if err != nil {

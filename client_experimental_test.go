@@ -11,6 +11,7 @@ import (
 	"github.com/centrifugal/centrifuge/internal/queue"
 
 	"github.com/centrifugal/protocol"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -667,6 +668,42 @@ func TestPerChannelWriterAddAfterDelWriter(t *testing.T) {
 			require.Equal(t, []string{"new"}, get())
 		})
 	}
+}
+
+// TestClientSubscribeWaitsForBatchWriterRemoval checks a server-side subscribe
+// waits until a client unsubscribe in progress is done with the channel's batch
+// writer: the unsubscribe would remove the new subscription's writer, with
+// publications which its position covers already.
+func TestClientSubscribeWaitsForBatchWriterRemoval(t *testing.T) {
+	t.Parallel()
+	node := defaultTestNode()
+	node.config.GetChannelBatchConfig = func(string) ChannelBatchConfig {
+		return ChannelBatchConfig{MaxDelay: 10 * time.Millisecond}
+	}
+	defer func() { _ = node.Shutdown(context.Background()) }()
+	client := newTestSubscribedClientV2(t, node, "42", "ch")
+	hasChannel := func() bool {
+		client.mu.RLock()
+		defer client.mu.RUnlock()
+		_, ok := client.channels["ch"]
+		return ok
+	}
+
+	// Stops the unsubscribe after it removed the channel from the client, before
+	// it removes the writer for the last time.
+	mu := node.subLock("ch")
+	mu.Lock()
+	unsubscribed := make(chan error, 1)
+	go func() { unsubscribed <- client.unsubscribe("ch", unsubscribeClient, nil) }()
+	require.Eventually(t, func() bool { return !hasChannel() }, 5*time.Second, time.Millisecond)
+	subscribed := make(chan error, 1)
+	go func() { subscribed <- client.Subscribe("ch") }()
+	assert.Never(t, hasChannel, 100*time.Millisecond, time.Millisecond)
+	mu.Unlock()
+
+	require.NoError(t, <-unsubscribed)
+	require.NoError(t, <-subscribed)
+	require.True(t, client.IsSubscribed("ch"))
 }
 
 // TestChannelBatchWindow_Concurrent adds items to many writers of a few
