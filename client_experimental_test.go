@@ -11,6 +11,7 @@ import (
 	"github.com/centrifugal/centrifuge/internal/queue"
 
 	"github.com/centrifugal/protocol"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -642,6 +643,67 @@ func TestChannelBatchWindow_ClosedWriterNotFlushed(t *testing.T) {
 
 	require.Eventually(t, func() bool { return len(getOpen()) == 1 }, 5*time.Second, time.Millisecond)
 	require.Empty(t, getClosed())
+}
+
+// TestPerChannelWriterAddAfterDelWriter checks a broadcast which got the writer
+// of a channel before an unsubscribe removed it does not write with it later:
+// the client may have subscribed again and recovered that publication.
+func TestPerChannelWriterAddAfterDelWriter(t *testing.T) {
+	t.Parallel()
+	channel := "window-removed-" + t.Name()
+	for name, config := range map[string]ChannelBatchConfig{
+		"delay":  {MaxDelay: 10 * time.Millisecond},
+		"size":   {MaxSize: 1},
+		"latest": {MaxDelay: 10 * time.Millisecond, FlushLatestPublication: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pcw, get := collectingWriter()
+			removed := pcw.getWriter(channel)
+			pcw.delWriter(channel, false)
+			removed.Add(pubItem("late"), config)
+			// The same channel's new writer shares the window of a late item.
+			pcw.Add(pubItem("new"), channel, config)
+			require.Eventually(t, func() bool { return len(get()) > 0 }, 5*time.Second, time.Millisecond)
+			require.Never(t, func() bool { return len(get()) != 1 }, 50*time.Millisecond, 5*time.Millisecond)
+			require.Equal(t, []string{"new"}, get())
+		})
+	}
+}
+
+// TestClientSubscribeWaitsForBatchWriterRemoval checks a server-side subscribe
+// waits until a client unsubscribe in progress is done with the channel's batch
+// writer: the unsubscribe would remove the new subscription's writer, with
+// publications which its position covers already.
+func TestClientSubscribeWaitsForBatchWriterRemoval(t *testing.T) {
+	t.Parallel()
+	node := defaultTestNode()
+	node.config.GetChannelBatchConfig = func(string) ChannelBatchConfig {
+		return ChannelBatchConfig{MaxDelay: 10 * time.Millisecond}
+	}
+	defer func() { _ = node.Shutdown(context.Background()) }()
+	client := newTestSubscribedClientV2(t, node, "42", "ch")
+	hasChannel := func() bool {
+		client.mu.RLock()
+		defer client.mu.RUnlock()
+		_, ok := client.channels["ch"]
+		return ok
+	}
+
+	// Stops the unsubscribe after it removed the channel from the client, before
+	// it removes the writer for the last time.
+	mu := node.subLock("ch")
+	mu.Lock()
+	unsubscribed := make(chan error, 1)
+	go func() { unsubscribed <- client.unsubscribe("ch", unsubscribeClient, nil) }()
+	require.Eventually(t, func() bool { return !hasChannel() }, 5*time.Second, time.Millisecond)
+	subscribed := make(chan error, 1)
+	go func() { subscribed <- client.Subscribe("ch") }()
+	assert.Never(t, hasChannel, 100*time.Millisecond, time.Millisecond)
+	mu.Unlock()
+
+	require.NoError(t, <-unsubscribed)
+	require.NoError(t, <-subscribed)
+	require.True(t, client.IsSubscribed("ch"))
 }
 
 // TestChannelBatchWindow_Concurrent adds items to many writers of a few

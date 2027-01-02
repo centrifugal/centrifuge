@@ -147,6 +147,8 @@ type channelWriter struct {
 	// Items are ordered by last-update time so that offsets are emitted in ascending order.
 	// For non-map publications (Key=""), all collapse into a single entry under "".
 	latestPubs []queue.Item
+	// closed is set once the writer is removed: it takes no items anymore.
+	closed bool
 }
 
 // newChannelWriter creates a new channelWriter with the given flush callback.
@@ -164,6 +166,7 @@ func (w *channelWriter) close(flushRemaining bool) {
 	}
 	w.buffer = nil
 	w.latestPubs = nil
+	w.closed = true
 	w.mu.Unlock()
 }
 
@@ -184,9 +187,16 @@ func (w *channelWriter) flushWindow() {
 // into a single entry. Items are ordered by last-update time so offsets stay ascending.
 // It flushes immediately if the batch size is reached, otherwise the writer joins the
 // batch window of its channel, which flushes it once the delay has passed.
+//
+// A closed writer drops the item: a broadcast may have got the writer just before
+// an unsubscribe removed it. Flushed later, the item could come after the client
+// subscribed again and recovered it, so the client would get it twice.
 func (w *channelWriter) Add(item queue.Item, config ChannelBatchConfig) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
 	w.latestOnly = config.FlushLatestPublication
 
 	if config.FlushLatestPublication && item.FrameType == protocol.FrameTypePushPublication {
