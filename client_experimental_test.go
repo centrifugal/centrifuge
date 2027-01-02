@@ -644,6 +644,31 @@ func TestChannelBatchWindow_ClosedWriterNotFlushed(t *testing.T) {
 	require.Empty(t, getClosed())
 }
 
+// TestPerChannelWriterAddAfterDelWriter checks a broadcast which got the writer
+// of a channel before an unsubscribe removed it does not write with it later:
+// the client may have subscribed again and recovered that publication.
+func TestPerChannelWriterAddAfterDelWriter(t *testing.T) {
+	t.Parallel()
+	channel := "window-removed-" + t.Name()
+	for name, config := range map[string]ChannelBatchConfig{
+		"delay":  {MaxDelay: 10 * time.Millisecond},
+		"size":   {MaxSize: 1},
+		"latest": {MaxDelay: 10 * time.Millisecond, FlushLatestPublication: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pcw, get := collectingWriter()
+			removed := pcw.getWriter(channel)
+			pcw.delWriter(channel, false)
+			removed.Add(pubItem("late"), config)
+			// The same channel's new writer shares the window of a late item.
+			pcw.Add(pubItem("new"), channel, config)
+			require.Eventually(t, func() bool { return len(get()) > 0 }, 5*time.Second, time.Millisecond)
+			require.Never(t, func() bool { return len(get()) != 1 }, 50*time.Millisecond, 5*time.Millisecond)
+			require.Equal(t, []string{"new"}, get())
+		})
+	}
+}
+
 // TestChannelBatchWindow_Concurrent adds items to many writers of a few
 // channels from many goroutines. Every item must be flushed exactly once, and
 // each writer's items in the order it received them.
